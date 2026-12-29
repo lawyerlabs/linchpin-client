@@ -8,7 +8,7 @@ Chromium and openssl. Build the programs first:
     cargo test -p linchpin-app -p linchpin-draft-service --test it --no-run
     cargo build -p linchpin-draft-service
 
---app-tests is the "it" test program of linchpin-app. --editor-dir is the bundle of linchpinDocs
+--app-tests is the "it" test program of linchpin-app. --editor-dir is the bundle of linchpin-draft
 (docs/operations/dev-images.md). This is browser automation, not a check by a person.
 
 Each part has its own app, browser and document, so one run shows every part that fails. --only

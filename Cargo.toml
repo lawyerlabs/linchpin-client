@@ -26,7 +26,7 @@ craft-window = { git = "https://github.com/storytold/craft-libs", rev = "21804e1
 craft-ui-shell = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false, features = ["raster"] }
-# The Draft editor in lawyerlabs/linchpinDocs must use the same craft-libs commit (ADR 0026 decision 8).
+# The Draft editor in lawyerlabs/linchpin-draft must use the same craft-libs commit (ADR 0026 decision 8).
 craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }

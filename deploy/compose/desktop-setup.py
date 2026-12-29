@@ -40,6 +40,8 @@ DRAFT = Path("/instance/draft")
 CANLII, LEGALX = "canlii", "legalx"
 # The services write to these. Setup only makes them private.
 SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
+# The signed Draft package of this image, and the folder where the plugin service reads it.
+SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
@@ -708,6 +710,10 @@ def configure_plugins():
         write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
     for name in ("receipt", "draft-receipt"):
         (PLUGINS_STATE / name).mkdir(exist_ok=True)
+    # The plugin service checks the signature. An image without the package leaves the folder unchanged.
+    for name in ("manifest.json", "manifest.sig"):
+        if (SHIPPED_PACKAGE / name).is_file():
+            write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
     # Only these two services know this credential. Auth does not.
     access = PLUGINS / "draft-access.credential"
     if not access.is_file():

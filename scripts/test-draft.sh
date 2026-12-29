@@ -4,7 +4,7 @@
 #
 #   scripts/test-draft.sh EDITOR_DIR CHROMIUM EVIDENCE_DIR [options of test-draft-browser.py]
 #
-# EDITOR_DIR is the bundle of linchpinDocs (docs/operations/dev-images.md). PYTHON names a Python that
+# EDITOR_DIR is the bundle of linchpin-draft (docs/operations/dev-images.md). PYTHON names a Python that
 # has Playwright and pypdf. The full-disk test needs `unshare`, as in CI.
 set -euo pipefail
 if [ $# -lt 3 ]; then sed -n '2,9s/^# \{0,1\}//p' "$0" >&2; exit 2; fi
