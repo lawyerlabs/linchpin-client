@@ -70,6 +70,7 @@ change(
 )
 shutil.copy2(root / app / "chat-pilot/chat.rs", root / app / "src/router/chat.rs")
 (root / app / "src/router/chat").mkdir(exist_ok=True)
+shutil.copy2(root / app / "chat-pilot/saved.rs", root / app / "src/router/chat/saved.rs")
 shutil.copy2(root / app / "chat-pilot/samples.rs", root / app / "src/router/chat/samples.rs")
 shutil.copy2(root / app / "chat-pilot/tests.rs", root / app / "tests/it/chat.rs")
 change(app + "tests/it/main.rs", "mod assistant;", "mod assistant;\nmod chat;")

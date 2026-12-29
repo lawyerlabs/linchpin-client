@@ -287,3 +287,29 @@ async fn sample_search_and_usage_do_not_resend() {
     assert!(replay.contains("1 of 32 sends reserved") && replay.contains("11 answer bytes accepted") && replay.contains("Sample searches · 1"));
     assert_eq!(calls.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn private_copies_require_explicit_action_and_firm_expiry() {
+    let desk = draft::Desk::new(true);
+    let (app, calls) = fixture(true, &desk).await;
+    let start = ask(&app, HOME, "", 200).await;
+    ask(&app, HOME, &fields(&start, "send", "notice"), 200).await;
+    let ready = wait(&app, "Answer ready").await;
+    if std::env::var_os("LINCHPIN_CHAT_TEST_COPIES").is_none() {
+        assert!(!ready.contains("Save private copy"));
+        ask(&app, HOME, &fields(&ready, "save", ""), 403).await;
+        return;
+    }
+    let list = ask(&app, HOME, &fields(&ready, "copies", ""), 200).await;
+    assert!(list.contains("No private copies."));
+    let saved = ask(&app, HOME, &fields(&list, "save", "draft-only-marker-7"), 200).await;
+    assert!(saved.contains("Private copy saved."));
+    let cleared = ask(&app, HOME, &fields(&saved, "reset", ""), 200).await;
+    assert!(!cleared.contains("30 days [1]"));
+    let view = ask(&app, HOME, &fields(&cleared, "copies", ""), 200).await;
+    assert!(view.contains("30 days [1]") && !view.contains("draft-only-marker-7"));
+    let id = view.split_once("value=\"delete-").unwrap().1.split('"').next().unwrap();
+    let deleted = ask(&app, HOME, &fields(&view, &format!("delete-{id}"), ""), 200).await;
+    assert!(ask(&app, HOME, &fields(&deleted, "copies", ""), 200).await.contains("No private copies."));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}

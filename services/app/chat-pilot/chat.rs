@@ -13,12 +13,14 @@ use axum::{
     routing::get,
 };
 mod samples;
+mod saved;
 use linchpin_assistant::Skill;
 use linchpin_auth_client::Secret;
 use linchpin_chat::Conversation;
 use linchpin_guard::Pipeline;
 use linchpin_html::conversation::{composer, utterance};
 use samples::{AGREEMENT, SAMPLES, Sample};
+use saved::{Action, Archive};
 use std::{
     collections::HashMap,
     sync::{
@@ -79,7 +81,11 @@ pub(super) async fn menu(State(s): State<AppState>, request: Request, next: Next
 }
 
 type Key = (String, String);
-type Store = Arc<Mutex<HashMap<Key, Thread>>>;
+#[derive(Clone)]
+struct Store {
+    threads: Arc<Mutex<HashMap<Key, Thread>>>,
+    archive: Option<Archive>,
+}
 fn configured(s: &AppState) -> bool {
     matches!(s.assistant.as_ref().map(|a| &a.mode), Some(AssistantMode::Loopback { .. }))
 }
@@ -176,7 +182,7 @@ struct SendForm {
 }
 
 pub(super) fn routes() -> Router<AppState> {
-    let store: Store = Arc::default();
+    let store = Store { threads: Arc::default(), archive: Archive::configured() };
     Router::new()
         .route(HOME, get(open).post(change))
         .route(PANEL, get(open).post(change))
@@ -202,7 +208,7 @@ async fn change(
 
 fn forget(store: &Store, headers: &HeaderMap) {
     if let Some(token) = session_cookie(headers)
-        && let Ok(mut all) = store.lock()
+        && let Ok(mut all) = store.threads.lock()
     {
         let tag = session_tag(&token);
         all.retain(|(session, _), _| session != &tag);
@@ -236,15 +242,33 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
         }
         let thread = all.get_mut(&key).ok_or(Code::GONE)?;
         let before = thread.id.clone();
-        let work = if let Some(input) = form { thread.apply(input)? } else { None };
+        if let Some(input) = &form
+            && (matches!(input.action.as_str(), "save" | "copies") || input.action.starts_with("delete-"))
+            && (panel || store.archive.is_none())
+        {
+            return Err(Code::FORBIDDEN);
+        }
+        let mut private = None;
+        let work = if let Some(input) = form { thread.apply(input, &mut private)? } else { None };
+        if private.is_some() {
+            thread.nonce = nonce()?;
+        }
         let reset = fresh || before != thread.id;
-        Ok((thread.id.clone(), thread.render(panel, assistant.label()), work, reset))
+        Ok((
+            thread.id.clone(),
+            if private.is_none() { thread.render(panel, assistant.label(), store.archive.as_ref(), "") } else { String::new() },
+            work,
+            reset,
+            private.map(|op| {
+                (op, thread.nonce.clone(), format!(r#"{}<input type="hidden" name="source" value="{}">"#, thread.controls(), thread.sample.id))
+            }),
+        ))
     };
-    let result = match store.lock() {
+    let result = match store.threads.lock() {
         Ok(mut all) => action(&mut all),
         Err(_) => return Code::SERVICE_UNAVAILABLE.into_response(),
     };
-    let (id, body, work, reset) = match result {
+    let (id, mut body, work, reset, private) = match result {
         Ok(result) => result,
         Err(code) => {
             return refusal(
@@ -263,6 +287,24 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
             );
         }
     };
+    if let Some((op, nonce, controls)) = private {
+        let Some(db) = store.archive.clone() else { return Code::FORBIDDEN.into_response() };
+        let firm = s.auth_installation_id.clone();
+        let owner = key.1.clone();
+        let result = tokio::task::spawn_blocking(move || db.run(&firm, &owner, op, &controls)).await;
+        if authorize(&s, &headers).await.as_ref() != Ok(&key) {
+            forget(&store, &headers);
+            return Code::FORBIDDEN.into_response();
+        }
+        let Ok(Ok(fragment)) = result else {
+            return refusal(false, Code::SERVICE_UNAVAILABLE, "<h1>Private copies unavailable</h1><a href='/app/chat'>Return to Chat</a>");
+        };
+        let Ok(all) = store.threads.lock() else { return Code::SERVICE_UNAVAILABLE.into_response() };
+        let Some(thread) = all.get(&key).filter(|t| t.id == id && t.nonce == nonce && t.expires > Instant::now()) else {
+            return Code::CONFLICT.into_response();
+        };
+        body = thread.render(panel, assistant.label(), store.archive.as_ref(), &fragment);
+    }
     if reset {
         schedule_expiry(&store, &key, &id);
     }
@@ -298,11 +340,11 @@ fn framed(mut response: Response) -> Response {
 }
 
 fn schedule_expiry(store: &Store, key: &Key, id: &str) {
-    let (weak, key, id) = (Arc::downgrade(store), key.clone(), id.to_owned());
+    let (weak, key, id) = (Arc::downgrade(&store.threads), key.clone(), id.to_owned());
     tokio::spawn(async move {
         tokio::time::sleep(TTL).await;
-        if let Some(store) = weak.upgrade()
-            && let Ok(mut all) = store.lock()
+        if let Some(threads) = weak.upgrade()
+            && let Ok(mut all) = threads.lock()
             && all.get(&key).is_some_and(|t| t.id == id && t.expires <= Instant::now())
         {
             all.remove(&key);
@@ -318,7 +360,7 @@ struct Job {
     cancel: Arc<AtomicBool>,
 }
 impl Thread {
-    fn apply(&mut self, mut input: SendForm) -> Result<Option<Job>, Code> {
+    fn apply(&mut self, mut input: SendForm, private: &mut Option<Action>) -> Result<Option<Job>, Code> {
         if input.version != 1
             || (input.source != self.sample.id && !matches!(input.action.as_str(), "new" | "stop" | "reset"))
             || input.question.len() > MAX_INPUT
@@ -344,6 +386,15 @@ impl Thread {
         }
         self.matches = None;
         match input.action.as_str() {
+            "save" => {
+                *private = Some(Action::save(self)?);
+                self.draft = input.question;
+            }
+            "copies" => {
+                *private = Some(Action::List);
+                self.draft = input.question;
+            }
+            action if action.starts_with("delete-") => *private = Some(Action::Delete(action[7..].to_owned())),
             "find" if !input.question.is_empty() && input.question.len() <= 128 => {
                 let term = input.question.to_lowercase();
                 self.matches = Some(
@@ -416,7 +467,17 @@ impl Thread {
         Ok(None)
     }
 
-    fn render(&self, panel: bool, label: &str) -> String {
+    fn controls(&self) -> String {
+        format!(
+            r#"<input type="hidden" name="version" value="1"><input type="hidden" name="thread" value="{}">
+            <input type="hidden" name="revision" value="{}"><input type="hidden" name="request" value="{}">"#,
+            self.id,
+            self.history.revision(),
+            self.nonce
+        )
+    }
+
+    fn render(&self, panel: bool, label: &str, archive: Option<&Archive>, saved: &str) -> String {
         let mut turns = String::new();
         let mut compared = false;
         for turn in self.history.turns() {
@@ -488,13 +549,12 @@ impl Thread {
         }
         let scope =
             format!("<p>Synthetic only · Local runtime · {label}</p><p>{title}. No skipped pages, live modules, model tools or open Draft text.</p>");
-        let controls = format!(
-            r#"<input type="hidden" name="version" value="1"><input type="hidden" name="thread" value="{}">
-            <input type="hidden" name="revision" value="{}"><input type="hidden" name="request" value="{}">"#,
-            self.id,
-            self.history.revision(),
-            self.nonce
-        );
+        let controls = self.controls();
+        let private = if panel {
+            String::new()
+        } else {
+            archive.map(|db| db.controls(self.active.is_none() && self.history.turns().next().is_some())).unwrap_or_default()
+        };
         let choose = format!(
             r#"<form method="post" action="{action}">{controls}<label>Sample for new chat<select name="source">{options}</select></label>
             <p>Starting over clears the current chat and unsent question.</p>{}</form>"#,
@@ -540,7 +600,7 @@ impl Thread {
             r#"<div role="status">{status}</div>{turns}{passages}
         {scope}{history}{skills}<form action="{action}" method="post" autocomplete="off">
         {controls}<label><input type="checkbox" name="source" value="{source}" checked required> Include the selected sample</label>
-        {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>"#
+        {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}{private}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>"#
         );
         if panel {
             return format!("{body}{choose}");
@@ -548,7 +608,7 @@ impl Thread {
         format!(
             r#"<div class="product-grid">
         <section class="product-panel product-workspace" data-product-tabs="chat-setup"><h2>Conversations</h2><details open data-product-tab><summary>Temporary chat</summary><p><strong>{title}</strong></p>{choose}<p>Choose Keep question before opening Draft.</p></details></section>
-        <section class="product-preview"><header class="product-taskbar"><div><h1>Chat</h1><p>Synthetic pilot · Use invented text only</p></div></header><div class="product-preview-content">{body}</div></section>
+        <section class="product-preview"><header class="product-taskbar"><div><h1>Chat</h1><p>Synthetic pilot · Use invented text only</p></div></header><div class="product-preview-content">{saved}{body}</div></section>
         <section class="product-panel product-tools" data-product-tabs="chat-tools"><h2>Sources</h2><details open data-product-tab><summary>Sources</summary>{references}<p>Only the selected sample and recent completed turns accompany your question.</p></details></section></div>"#
         )
     }
@@ -601,7 +661,7 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
         forget(&store, &headers);
         return;
     }
-    if let Ok(mut all) = store.lock()
+    if let Ok(mut all) = store.threads.lock()
         && let Some(thread) = all.get_mut(&key)
         && thread.id == id
         && thread.expires > Instant::now()
