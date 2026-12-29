@@ -3,7 +3,7 @@ use super::{
     AppDestination, AppState, AppTool, Button, Message, Shell, exact_origin, host_ok, html, html_escape, identity, navigation, page, session_cookie,
     session_tag,
 };
-use crate::assistant::{AssistantMode, assistant_entitled};
+use crate::assistant::{AssistantMode, AssistantState, assistant_entitled};
 use axum::{
     Extension, Form, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -82,6 +82,7 @@ type Key = (String, String);
 struct Store {
     threads: Arc<Mutex<HashMap<Key, Thread>>>,
     archive: Option<Archive>,
+    models: Arc<Vec<Arc<AssistantState>>>,
 }
 impl Store {
     fn discard(&self, key: &Key, id: &str) {
@@ -115,6 +116,7 @@ struct Active {
     run: u64,
 }
 struct Thread {
+    model: usize,
     sample: &'static Sample,
     expires: Instant,
     id: String,
@@ -152,6 +154,7 @@ fn nonce() -> Result<String, Code> {
 impl Thread {
     fn new() -> Result<Self, Code> {
         Ok(Self {
+            model: 0,
             sample: &AGREEMENT,
             expires: Instant::now() + TTL,
             id: nonce()?,
@@ -187,8 +190,35 @@ struct SendForm {
     source: String,
 }
 
-pub(super) fn routes() -> Router<AppState> {
-    let store = Store { threads: Arc::default(), archive: Archive::configured() };
+// One immutable registry per router. Only ordinals cross the browser boundary.
+fn local_models(default: Arc<AssistantState>, config: &str) -> Option<Vec<Arc<AssistantState>>> {
+    let entries: Vec<crate::config::AssistantLoopbackConfig> = serde_json::from_str(config).ok()?;
+    let mut models = vec![default];
+    for entry in entries {
+        let state = AssistantState::loopback(&entry.base_url, &entry.model)?;
+        if state.label() != entry.model || models.iter().any(|m| m.label().eq_ignore_ascii_case(state.label())) {
+            return None;
+        }
+        models.push(state);
+    }
+    Some(models)
+}
+
+pub(super) fn routes(state: &AppState) -> Router<AppState> {
+    let models = state
+        .assistant
+        .clone()
+        .filter(|_| configured(state))
+        .and_then(|default| {
+            let config = match std::env::var("LINCHPIN_CHAT_LOCAL_MODELS") {
+                Ok(config) => config,
+                Err(std::env::VarError::NotPresent) => "[]".to_owned(),
+                Err(_) => return None,
+            };
+            local_models(default, &config)
+        })
+        .unwrap_or_default();
+    let store = Store { threads: Arc::default(), archive: Archive::configured(), models: Arc::new(models) };
     Router::new()
         .route(HOME, get(open_home).post(change))
         .route(PANEL, get(open).post(change))
@@ -302,7 +332,9 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
         Ok(key) => key,
         Err(response) => return *response,
     };
-    let Some(assistant) = &s.assistant else { return Code::FORBIDDEN.into_response() };
+    if store.models.is_empty() {
+        return refusal(true, Code::SERVICE_UNAVAILABLE, "<h1>Chat unavailable</h1><p>Check the configured local models.</p>");
+    }
     let action = |all: &mut HashMap<Key, Thread>| -> Result<_, Code> {
         let fresh = !all.contains_key(&key);
         if fresh {
@@ -323,14 +355,14 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
             return Err(Code::FORBIDDEN);
         }
         let mut private = None;
-        let work = if let Some(input) = form { thread.apply(input, &mut private, assistant.label())? } else { None };
+        let work = if let Some(input) = form { thread.apply(input, &mut private, &store.models)? } else { None };
         if private.is_some() {
             thread.nonce = nonce()?;
         }
         let reset = fresh || before != thread.id;
         Ok((
             thread.id.clone(),
-            if private.is_none() { thread.render(assistant.label(), store.archive.as_ref(), "") } else { String::new() },
+            if private.is_none() { thread.render(&store.models, store.archive.as_ref(), "") } else { String::new() },
             work,
             reset,
             private.map(|op| {
@@ -382,13 +414,14 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
             Outcome::Resume { sample, transcript } => {
                 let Ok(mut fresh) = Thread::new() else { return Code::SERVICE_UNAVAILABLE.into_response() };
                 fresh.sample = sample;
+                fresh.model = thread.model;
                 *thread = fresh;
                 id = thread.id.clone();
                 reset = true;
                 transcript
             }
         };
-        body = thread.render(assistant.label(), store.archive.as_ref(), &fragment);
+        body = thread.render(&store.models, store.archive.as_ref(), &fragment);
     }
     if reset {
         schedule_expiry(&store, &key, &id);
@@ -435,6 +468,7 @@ fn pilot_count(_: &str, messages: &[linchpin_guard::Message]) -> Option<usize> {
 }
 
 struct Job {
+    model: usize,
     skill: Skill,
     sample: &'static Sample,
     permit: tokio::sync::SemaphorePermit<'static>,
@@ -442,7 +476,7 @@ struct Job {
     cancel: Stop,
 }
 impl Thread {
-    fn apply(&mut self, mut input: SendForm, private: &mut Option<Action>, model: &str) -> Result<Option<Job>, Code> {
+    fn apply(&mut self, mut input: SendForm, private: &mut Option<Action>, models: &[Arc<AssistantState>]) -> Result<Option<Job>, Code> {
         if input.version != 1
             || (input.source != self.sample.id && !matches!(input.action.as_str(), "new" | "stop" | "reset"))
             || input.question.len() > MAX_INPUT
@@ -509,12 +543,19 @@ impl Thread {
                 });
                 self.draft = input.question;
             }
+            action if action.starts_with("switch-") => {
+                let index = action[7..].parse::<usize>().map_err(|_| Code::BAD_REQUEST)?;
+                if models.get(index).is_none() || index == self.model {
+                    return Err(Code::BAD_REQUEST);
+                }
+                *self = Self::new()?;
+                self.model = index;
+            }
             "new" => {
                 let sample = Sample::resolve(&input.source).ok_or(Code::BAD_REQUEST)?;
-                *self = Self::new()?;
-                self.sample = sample;
+                *self = Self { model: self.model, sample, ..Self::new()? };
             }
-            "reset" => *self = Self::new()?,
+            "reset" => *self = Self { model: self.model, ..Self::new()? },
 
             "stop" => {
                 let active = self.active.take().ok_or(Code::CONFLICT)?;
@@ -541,7 +582,7 @@ impl Thread {
                     instructions: &instructions,
                     question: &input.question,
                     evidence: &evidence,
-                    budget: TokenBudget { model, context: BUDGET, reserve_output: 8192, count: &pilot_count },
+                    budget: TokenBudget { model: models[self.model].label(), context: BUDGET, reserve_output: 8192, count: &pilot_count },
                 };
                 let permit = (!replay).then(|| WORKERS.try_acquire()).transpose().map_err(|_| Code::TOO_MANY_REQUESTS)?;
                 let next = nonce()?;
@@ -568,7 +609,7 @@ impl Thread {
                 self.requests.insert(input.request);
                 self.nonce = next;
                 self.draft.clear();
-                return Ok(Some(Job { permit, request, cancel, skill, sample: self.sample }));
+                return Ok(Some(Job { model: self.model, permit, request, cancel, skill, sample: self.sample }));
             }
             _ => return Err(Code::BAD_REQUEST),
         }
@@ -585,7 +626,7 @@ impl Thread {
         )
     }
 
-    fn render(&self, label: &str, archive: Option<&Archive>, saved: &str) -> String {
+    fn render(&self, models: &[Arc<AssistantState>], archive: Option<&Archive>, saved: &str) -> String {
         let mut turns = String::new();
         let mut compared = false;
         for (position, turn) in self.history.turns().enumerate() {
@@ -640,7 +681,7 @@ impl Thread {
         } else {
             String::new()
         };
-        let label = html_escape(label);
+        let label = html_escape(models[self.model].label());
         let buttons = if self.active.is_some() {
             format!(
                 "{} {}",
@@ -674,6 +715,14 @@ impl Thread {
         let scope =
             format!("<p>Synthetic only · Local runtime · {label}</p><p>{title}. No skipped pages, live modules, model tools or open Draft text.</p>");
         let private = archive.map(|db| db.controls(self.active.is_none() && self.history.turns().next().is_some())).unwrap_or_default();
+        let mut switch = String::new();
+        if models.len() > 1 {
+            switch.push_str(&format!(r#"<form method="post" action="{PANEL}">{controls}<input type="hidden" name="source" value="{source}"><p>Switching starts a fresh chat with the default sample. Your temporary messages and unsent question will be cleared. Nothing is sent until you review and send.</p>"#));
+            for (index, model) in models.iter().enumerate().filter(|(i, _)| *i != self.model) {
+                switch.push_str(&Button::quiet(&format!("Switch to {}", model.label())).sends("action", &format!("switch-{index}")).to_string());
+            }
+            switch.push_str("</form>");
+        }
         let choose = format!(
             r#"<form method="post" action="{PANEL}">{controls}<label>Sample for new chat<select name="source">{options}</select></label>
             <p>Starting over clears the current chat and unsent question.</p>{}</form>"#,
@@ -724,13 +773,13 @@ impl Thread {
             r#"{status}{reuse_notice}{saved}{turns}{passages}
         {scope}{history}{skills}<form id="chat-question" action="{PANEL}" method="post" autocomplete="off">
         {controls}<label><input type="checkbox" name="source" value="{source}" checked required> Include the selected sample</label>
-        {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}{private}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>{choose}"#
+        {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}{private}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>{choose}{switch}"#
         )
     }
 }
 
 async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: String, job: Job) {
-    let Some(AssistantMode::Loopback { client, .. }) = s.assistant.as_ref().map(|a| &a.mode) else { return };
+    let Some(AssistantMode::Loopback { client, .. }) = store.models.get(job.model).map(|a| &a.mode) else { return };
     let client = client.clone();
     let (skill, sample) = (job.skill, job.sample);
     let run = job.request.run;
@@ -809,4 +858,40 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
             thread.feedback = None;
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn switching_requires_a_registered_local_model_and_discards_prior_context() {
+    let default = AssistantState::loopback("http://127.0.0.1:1", "sample").unwrap();
+    for bad in [
+        r#"[{"base_url":"https://example.invalid","model":"other"}]"#,
+        r#"[{"base_url":"http://127.0.0.1:2","model":"SAMPLE"}]"#,
+        r#"[{"base_url":"http://127.0.0.1:2","model":"/hidden/path"}]"#,
+    ] {
+        assert!(local_models(default.clone(), bad).is_none());
+    }
+    let models = local_models(default, r#"[{"base_url":"http://127.0.0.1:2","model":"alternate"}]"#).unwrap();
+    let mut thread = Thread::new().unwrap();
+    thread.sample = &SAMPLES[1];
+    thread.draft = "private draft".into();
+    let id = thread.id.clone();
+    let form = |action: &str| SendForm {
+        version: 1,
+        thread: id.clone(),
+        request: thread.nonce.clone(),
+        action: action.into(),
+        question: String::new(),
+        revision: 0,
+        source: thread.sample.id.into(),
+    };
+    let good = form("switch-1");
+    let bad = form("switch-9");
+    assert!(thread.apply(bad, &mut None, &models).is_err());
+    assert!(thread.apply(good, &mut None, &models).unwrap().is_none());
+    assert_ne!(thread.id, id);
+    assert_eq!(thread.sample.id, AGREEMENT.id);
+    assert_eq!(thread.model, 1);
+    let html = thread.render(&models, None, "");
+    assert!(html.contains("alternate") && !html.contains("private draft") && !html.contains("127.0.0.1"));
 }

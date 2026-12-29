@@ -68,7 +68,7 @@ change(router, "mod capture;", "mod capture;\nmod chat;")
 change(
     router,
     ".merge(draft::routes())",
-    ".merge(draft::routes())\n        .merge(chat::routes())\n        .layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu))",
+    ".merge(draft::routes())\n        .merge(chat::routes(&state))\n        .layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu))",
 )
 change(
     router,
