@@ -144,4 +144,24 @@ mod tests {
             assert_eq!(selected.instructions(Skill::Compare).is_some(), sample.id == "versions-v1-v2-p2");
         }
     }
+
+    #[test]
+    fn module_selection_rejects_stale_or_unapproved_references() {
+        let cases = [
+            ("draft-v3-s1", "draft-v2-s1"),
+            ("versions-v1-v2-p2", "versions-v1-v2-p3"),
+            ("capture-v2-s5", "capture-v2-audio"),
+            ("register-v4-m1", "register-v4-m2"),
+            ("research-v1-s1", "research-live-s1"),
+            ("time-v1-e4", "time-v1-e5"),
+            ("finance-v1-r2", "finance-v1-r3"),
+            ("share-v2-note", "share-v2-recipient"),
+            ("sign-v1-p1", "sign-v2-p1"),
+        ];
+        for (permitted, denied) in cases {
+            let sample = Sample::resolve(permitted).expect(permitted);
+            assert!(!sample.evidence().is_empty(), "{permitted}");
+            assert!(Sample::resolve(denied).is_none(), "{denied}");
+        }
+    }
 }
