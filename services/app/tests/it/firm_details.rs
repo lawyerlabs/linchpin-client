@@ -1,5 +1,5 @@
 use super::*;
-use linchpin_app::firm_settings::{FirmSettingsStore, LawyerDraft};
+use linchpin_app::firm_settings::{FirmDetails, FirmSettingsStore, LawyerDraft};
 
 fn store() -> (Arc<FirmSettingsStore>, std::path::PathBuf) {
     let mut raw = [0u8; 8];
@@ -81,485 +81,339 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     Some(unescape(&tag[i..tag[i..].find('"')? + i]))
 }
 
-/// Extracts the form with `action` from rendered HTML (optionally the one whose
-/// hidden `id` equals `id`), applies `overrides` by field name, returns (action, body).
-fn form(html: &str, action: &str, id: Option<&str>, overrides: &[(&str, &str)]) -> (String, String) {
-    let mut search = html;
-    loop {
-        let Some(fi) = search.find("<form") else { panic!("no form for {action}") };
-        let tag_end = search[fi..].find('>').unwrap() + fi;
-        let tag = &search[fi..=tag_end];
-        let end = search[tag_end..].find("</form>").unwrap() + tag_end;
-        let chunk = &search[fi..end];
-        if attr(tag, "action").as_deref() == Some(action) && id.is_none_or(|want| chunk.contains(&format!("name=\"id\" value=\"{want}\""))) {
-            let mut fields: Vec<(String, String)> = Vec::new();
-            let mut rest = chunk;
-            while let Some(ii) = rest.find("<input") {
-                let te = rest[ii..].find('>').unwrap() + ii;
-                let itag = &rest[ii..=te];
-                if let (Some(n), Some(v)) = (attr(itag, "name"), attr(itag, "value")) {
-                    fields.push((n, v));
-                }
-                rest = &rest[te + 1..];
-            }
-            while let Some(ti) = rest.find("<textarea") {
-                let te = rest[ti..].find('>').unwrap() + ti;
-                let ttag = &rest[ti..=te];
-                let close = rest[te..].find("</textarea>").unwrap() + te;
-                if let Some(n) = attr(ttag, "name") {
-                    fields.push((n, unescape(&rest[te + 1..close])));
-                }
-                rest = &rest[close..];
-            }
-            for (k, v) in overrides {
-                if let Some(f) = fields.iter_mut().find(|(n, _)| n == k) {
-                    f.1 = (*v).to_owned();
-                } else {
-                    fields.push(((*k).to_owned(), (*v).to_owned()));
-                }
-            }
-            let body = fields.iter().map(|(k, v)| format!("{}={}", enc(k), enc(&v.replace('\n', "\r\n")))).collect::<Vec<_>>().join("&");
-            return (action.to_owned(), body);
-        }
-        search = &search[end..];
+/// The fields of the form that a browser sends to `action`, with the `typed` ones changed.
+fn form(html: &str, action: &str, typed: &[(&str, &str)]) -> String {
+    let (_, rest) = html.split_once(&format!("action=\"{action}\"")).unwrap_or_else(|| panic!("no form for {action}: {html}"));
+    let (form, _) = rest.split_once("</form>").unwrap();
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for tag in form.split("<input").skip(1).map(|t| t.split('>').next().unwrap()) {
+        fields.extend(attr(tag, "name").zip(attr(tag, "value")));
     }
+    for area in form.split("<textarea").skip(1) {
+        let (tag, rest) = area.split_once('>').unwrap();
+        // A browser removes the first line break of a text area.
+        let text = rest.split("</textarea>").next().unwrap();
+        fields.push((attr(tag, "name").unwrap(), unescape(text.strip_prefix('\n').unwrap_or(text))));
+    }
+    for (name, value) in typed {
+        let field = fields.iter_mut().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no control {name}"));
+        field.1 = (*value).to_owned();
+    }
+    fields.iter().map(|(k, v)| format!("{}={}", enc(k), enc(&v.replace('\n', "\r\n")))).collect::<Vec<_>>().join("&")
 }
 
-/// GET the firm page, post the named form with overrides, then post its confirm form.
-async fn through_two_steps(app: &axum::Router, action: &str, id: Option<&str>, overrides: &[(&str, &str)]) -> (StatusCode, String) {
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, action, id, overrides);
-    let (st, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::OK, "step 1 for {a}: {confirm}");
-    let (ca, cbody) = form(&confirm, &format!("{action}/confirm"), id, &[]);
-    send_on(app.clone(), post(&ca, &cbody, Some(ORIGIN))).await
+const PAGE: &str = "/app/admin/firm";
+const SAVE: &str = "/app/admin/firm/save";
+const REMOVE: &str = "/app/admin/firm/lawyer/remove";
+
+/// Opens the page, types, and saves.
+async fn save(app: &axum::Router, typed: &[(&str, &str)]) -> (StatusCode, String) {
+    let (_, page) = send_on(app.clone(), get(PAGE)).await;
+    send_on(app.clone(), post(SAVE, &form(&page, SAVE, typed), Some(ORIGIN))).await
 }
 
-fn draft(name: &str, lso: &str, phone: &str, email: &str) -> LawyerDraft {
-    LawyerDraft { name: name.into(), lso_number: lso.into(), phone: phone.into(), email: email.into() }
+fn admin(store: &Arc<FirmSettingsStore>) -> axum::Router {
+    routes(state(Arc::new(Stub(true)), Some(store.clone())))
 }
-fn seed(store: &FirmSettingsStore, name: &str, lso: &str, phone: &str, email: &str) -> String {
-    store.add_lawyer(&draft(name, lso, phone, email), ADMIN_ID).unwrap().1
+
+fn draft(name: &str, lso: &str) -> LawyerDraft {
+    let email = format!("{}@example.com", lso.to_lowercase());
+    LawyerDraft { name: name.into(), lso_number: lso.into(), phone: "416-555-0100".into(), email }
+}
+/// Saves the details as `change` makes them, as another administrator.
+fn change(store: &FirmSettingsStore, add: Option<&LawyerDraft>, change: impl FnOnce(&mut FirmDetails)) {
+    let settings = store.read().unwrap();
+    let was = FirmDetails { name: settings.firm_name, address: settings.firm_address, lawyers: settings.lawyers };
+    let mut new = was.clone();
+    change(&mut new);
+    store.save_details(&was, new, add, "second-admin").unwrap();
+}
+/// A firm with a name, an address and these lawyers. Returns the lawyer IDs.
+fn seed(store: &FirmSettingsStore, lawyers: &[(&str, &str)]) -> Vec<String> {
+    change(store, None, |d| (d.name, d.address) = (Some("Law LLP".into()), Some("1 Main St\nToronto".into())));
+    for (name, lso) in lawyers {
+        change(store, Some(&draft(name, lso)), |_| ());
+    }
+    store.read().unwrap().lawyers.into_iter().map(|l| l.id).collect()
+}
+fn control(id: &str, part: &str) -> String {
+    format!("lawyer.{id}.{part}")
 }
 
 #[tokio::test]
-async fn address_and_lawyer_save_reopen_and_escape() {
+async fn one_save_writes_the_name_the_address_and_a_new_lawyer() {
     let (store, dir) = store();
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (st, body) = through_two_steps(&app, "/app/admin/firm/address", None, &[("address", "1 Main St\nToronto")]).await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(body.contains("role=\"status\""));
-    let (st, _) = through_two_steps(
-        &app,
-        "/app/admin/firm/lawyer/add",
-        None,
-        &[("name", "Ada Lovelace"), ("lso_number", "12345A"), ("phone", "416-555-0100"), ("email", "ada@example.com")],
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
+    let app = admin(&store);
+    let ada = [("new.name", "Ada Lovelace"), ("new.lso_number", "12345A"), ("new.phone", "416-555-0100"), ("new.email", "ada@example.com")];
+    let (_, page) = send_on(app.clone(), get(PAGE)).await;
+    let typed = [&[("name", "Law LLP"), ("address", "1 Main St\nToronto")][..], &ada].concat();
+    let response = app.clone().oneshot(post(SAVE, &form(&page, SAVE, &typed), Some(ORIGIN))).await.unwrap();
+    assert_eq!((response.status(), &response.headers()[header::LOCATION]), (StatusCode::SEE_OTHER, &"/app/admin/firm?done=saved".parse().unwrap()));
     let d = FirmSettingsStore::open(&dir).unwrap().read().unwrap();
+    assert_eq!((d.firm_name.as_deref(), d.firm_name_actor.as_deref()), (Some("Law LLP"), Some(ADMIN_ID)));
     assert_eq!(d.firm_address.as_deref(), Some("1 Main St\nToronto"));
-    assert_eq!(d.lawyers.len(), 1);
-    assert_eq!(d.details_history.len(), 2);
-    let (_, page) = send_on(app, get("/app/admin/firm")).await;
-    assert!(page.contains("Ada Lovelace") && page.contains("ada@example.com"));
+    assert_eq!((d.lawyers.len(), d.details_history.len(), d.firm_name_history.len()), (1, 2, 1));
+    let (_, page) = send_on(app.clone(), get("/app/admin/firm?done=saved")).await;
+    assert!(page.contains("Firm details saved.") && page.contains("class=\"cell-name\">Ada Lovelace<") && page.contains("ada@example.com</td>"));
+    assert_eq!(page.matches("type=\"submit\"").count(), 1, "one Save for the page");
+    // A save with no change adds no history.
+    assert_eq!(save(&app, &[]).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(store.read().unwrap().details_history.len(), 2);
+    // Get started has the same form, and the save returns there.
+    let (_, page) = send_on(app.clone(), get("/app/admin/onboarding")).await;
+    let response = app.oneshot(post(SAVE, &form(&page, SAVE, &[("name", "New LLP")]), Some(ORIGIN))).await.unwrap();
+    assert_eq!(response.headers()[header::LOCATION], "/app/admin/onboarding?done=firm");
+    assert_eq!(store.read().unwrap().firm_name.as_deref(), Some("New LLP"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
-async fn step1_rejects_bad_values_exactly_and_keeps_typed_input() {
+async fn each_bad_field_is_marked_and_nothing_is_saved() {
     let (store, dir) = store();
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(
-        &page,
-        "/app/admin/firm/lawyer/add",
-        None,
-        &[("name", "Ada"), ("lso_number", "bad"), ("phone", "416-555-0100"), ("email", "ada@example.com")],
-    );
-    let (st, text) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(text.contains("LSO number must be 4 to 8 digits"), "{text}");
-    assert!(!text.contains("/lawyer/add/confirm"), "bad value must not reach confirm");
-    assert!(text.contains("value=\"bad\""), "typed input kept");
-    assert!(text.contains("name=\"lso_number\""), "field present");
-    assert!(store.read().unwrap().lawyers.is_empty());
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/address", None, &[("address", "a\nb\nc\nd\ne\nf")]);
-    let (st, text) = send_on(app, post(&a, &body, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(text.contains("Address must be 5 lines or fewer."), "{text}");
+    let ids = seed(&store, &[("Ada", "12345A"), ("Grace", "P67890")]);
+    let before = std::fs::read(dir.join("firm-settings.bin")).unwrap();
+    let (ada_lso, new_lso) = (control(&ids[0], "lso_number"), "new.lso_number");
+    let typed = [("name", ""), ("address", "a\nb\nc\nd\ne\nf"), (&ada_lso, "bad"), ("new.name", "Bob"), (new_lso, "P67890")];
+    let typed = [&typed[..], &[("new.phone", "416-555-0102"), ("new.email", "bob@example.com")]].concat();
+    for from in [PAGE, "/app/admin/onboarding"] {
+        let app = admin(&store);
+        let (_, page) = send_on(app.clone(), get(from)).await;
+        let (st, text) = send_on(app, post(SAVE, &form(&page, SAVE, &typed), Some(ORIGIN))).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        for control in ["name", "address", &ada_lso, new_lso] {
+            assert!(
+                text.contains(&format!("aria-describedby=\"err-firm-{control}\"")) && text.contains(&format!("id=\"err-firm-{control}\"")),
+                "{control}"
+            );
+        }
+        assert_eq!(text.matches("aria-invalid=\"true\"").count(), 4);
+        for message in [
+            "Enter the firm name.",
+            "Address must be 5 lines or fewer.",
+            "LSO number must be 4 to 8 digits",
+            "Another lawyer already has this LSO number.",
+        ] {
+            assert!(text.contains(message), "{message}");
+        }
+        assert!(text.contains("value=\"bad\"") && text.contains("value=\"Bob\"") && text.contains("a\nb\nc\nd\ne\nf"), "the typed values stay");
+        // The typed values and the error are not in a closed section.
+        assert_eq!(text.matches("<details class=\"row-edit\" open>").count(), 1);
+        assert_eq!(text.matches("<details class=\"reveal\" open>").count(), if from == PAGE { 1 } else { 2 });
+        let mut names: Vec<&str> = text.split(" id=\"").skip(1).filter_map(|t| t.split('"').next()).collect();
+        names.sort_unstable();
+        assert!(names.windows(2).all(|w| w[0] != w[1]), "duplicate ids: {names:?}");
+        assert_eq!(std::fs::read(dir.join("firm-settings.bin")).unwrap(), before);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
-async fn staff_and_cross_origin_refused_on_all_eight_routes() {
+async fn the_fields_follow_the_contract_rules() {
     let (store, dir) = store();
-    let paths = [
-        "/app/admin/firm/address",
-        "/app/admin/firm/address/confirm",
-        "/app/admin/firm/lawyer/add",
-        "/app/admin/firm/lawyer/add/confirm",
-        "/app/admin/firm/lawyer/edit",
-        "/app/admin/firm/lawyer/edit/confirm",
-        "/app/admin/firm/lawyer/remove",
-        "/app/admin/firm/lawyer/remove/confirm",
+    let mut lso = 0;
+    let ok = [
+        ("new.lso_number", "P12345"),
+        ("new.lso_number", "12345A"),
+        ("new.lso_number", "12345678A"),
+        ("new.phone", "416.555.0100"),
+        ("new.phone", "416-555-0100 x42"),
     ];
-    const BODY: &str = "address=X&expected_address=&expected_set=0&name=Ada&lso_number=12345A&phone=416-555-0100&email=ada%40example.com&id=x&expected_name=Ada&expected_lso_number=12345A&expected_phone=416-555-0100&expected_email=ada%40example.com&review=r";
-    for p in paths {
-        let s = send_on(routes(state(Arc::new(StaffStub), Some(store.clone()))), post(p, BODY, Some(ORIGIN))).await.0;
-        assert_eq!(s, StatusCode::FORBIDDEN, "staff {p}");
-        let s = send_on(routes(state(Arc::new(Stub(true)), Some(store.clone()))), post(p, BODY, Some("https://evil.example"))).await.0;
-        assert_eq!(s, StatusCode::FORBIDDEN, "cross-origin {p}");
-        let s = send_on(routes(state(Arc::new(Stub(true)), Some(store.clone()))), post(p, BODY, None)).await.0;
-        assert_eq!(s, StatusCode::FORBIDDEN, "no origin {p}");
+    let bad = [
+        ("new.lso_number", "12345"),
+        ("new.lso_number", "123A"),
+        ("new.lso_number", "123456789A"),
+        ("new.phone", "123"),
+        ("new.email", ""),
+        ("name", "A\nB"),
+    ];
+    for (typed, status) in ok.map(|t| (t, StatusCode::SEE_OTHER)).into_iter().chain(bad.map(|t| (t, StatusCode::UNPROCESSABLE_ENTITY))) {
+        lso += 1;
+        let number = format!("9000{lso}B");
+        let mut fields = vec![
+            ("name", "Law LLP"),
+            ("new.name", "Ada"),
+            ("new.lso_number", &number),
+            ("new.phone", "416-555-0100"),
+            ("new.email", "a@example.com"),
+        ];
+        fields.push(typed);
+        assert_eq!(save(&admin(&store), &fields).await.0, status, "{typed:?}");
     }
+    // The address is optional until it is set.
+    assert_eq!(store.read().unwrap().firm_address, None);
+    assert_eq!(save(&admin(&store), &[("address", "1 Main St")]).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(save(&admin(&store), &[("address", "")]).await.0, StatusCode::UNPROCESSABLE_ENTITY);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
-async fn replayed_confirmation_refused() {
+async fn staff_and_other_origins_are_refused() {
     let (store, dir) = store();
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/address", None, &[("address", "1 Main St")]);
-    let (_, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/address/confirm", None, &[]);
-    assert_eq!(send_on(app.clone(), post(&ca, &cbody, Some(ORIGIN))).await.0, StatusCode::OK);
-    assert_eq!(send_on(app, post(&ca, &cbody, Some(ORIGIN))).await.0, StatusCode::CONFLICT);
+    let id = seed(&store, &[("Ada", "12345A")]).remove(0);
+    let before = std::fs::read(dir.join("firm-settings.bin")).unwrap();
+    let app = admin(&store);
+    let staff = routes(state(Arc::new(StaffStub), Some(store.clone())));
+    let (_, page) = send_on(app.clone(), get(PAGE)).await;
+    let confirm = format!("{REMOVE}?id={id}");
+    let (_, removal) = send_on(app.clone(), get(&confirm)).await;
+    for (path, body) in [(SAVE, form(&page, SAVE, &[("name", "X")])), (REMOVE, form(&removal, REMOVE, &[]))] {
+        assert_eq!(send_on(staff.clone(), post(path, &body, Some(ORIGIN))).await.0, StatusCode::FORBIDDEN, "staff {path}");
+        for origin in [Some("https://evil.example"), None] {
+            assert_eq!(send_on(app.clone(), post(path, &body, origin)).await.0, StatusCode::FORBIDDEN, "{origin:?} {path}");
+        }
+    }
+    for path in [PAGE, &confirm] {
+        assert_eq!(send_on(staff.clone(), get(path)).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(std::fs::read(dir.join("firm-settings.bin")).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A save from an old page keeps the changes of both administrators.
 #[tokio::test]
-async fn stale_address_edit_remove_after_second_admin_change_then_409_form_works() {
+async fn a_stale_save_shows_the_current_details_with_the_typed_changes() {
     let (store, dir) = store();
-    store.set_firm_address("1 Main St", &None, ADMIN_ID).unwrap();
-    let id1 = seed(&store, "Ada", "12345A", "416-555-0100", "ada@example.com");
-    let id2 = seed(&store, "Grace", "P67890", "416-555-0101", "grace@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    // Address: review, second admin changes it, confirm -> 409; resubmit 409 form -> OK.
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/address", None, &[("address", "2 New St")]);
-    let (_, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    store.set_firm_address("9 Other St", &Some("1 Main St".into()), "second-admin").unwrap();
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/address/confirm", None, &[]);
-    let (st, page409) = send_on(app.clone(), post(&ca, &cbody, Some(ORIGIN))).await;
+    let ids = seed(&store, &[("Ada", "12345A"), ("Grace", "P67890")]);
+    let app = admin(&store);
+    let (_, page) = send_on(app.clone(), get(PAGE)).await;
+    let body = form(&page, SAVE, &[("address", "2 New St\nOttawa"), (&control(&ids[0], "name"), "Ada Typed")]);
+    change(&store, Some(&draft("Bob", "55555C")), |d| {
+        d.name = Some("Other LLP".into());
+        d.lawyers[0].phone = "647-555-0199".into();
+    });
+    let (st, page) = send_on(app.clone(), post(SAVE, &body, Some(ORIGIN))).await;
     assert_eq!(st, StatusCode::CONFLICT);
-    assert!(page409.contains("2 New St"), "typed input kept on 409");
-    let (a2, body2) = form(&page409, "/app/admin/firm/address", None, &[]);
-    let (_, confirm2) = send_on(app.clone(), post(&a2, &body2, Some(ORIGIN))).await;
-    let (ca2, cb2) = form(&confirm2, "/app/admin/firm/address/confirm", None, &[]);
-    assert_eq!(send_on(app.clone(), post(&ca2, &cb2, Some(ORIGIN))).await.0, StatusCode::OK);
-    assert_eq!(store.read().unwrap().firm_address.as_deref(), Some("2 New St"));
-    // Edit: review, second admin edits same lawyer, confirm -> 409; resubmit 409 edit form -> OK.
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/lawyer/edit", Some(&id1), &[("name", "Ada Typed")]);
-    let (_, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    let cur = store.read().unwrap().lawyers.iter().find(|l| l.id == id1).unwrap().clone();
-    store
-        .update_lawyer(&id1, &LawyerDraft::from_lawyer(&cur), &draft("Ada Other", "12345A", "416-555-0100", "ada@example.com"), "second-admin")
-        .unwrap();
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/lawyer/edit/confirm", Some(&id1), &[]);
-    let (st, page409) = send_on(app.clone(), post(&ca, &cbody, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert!(page409.contains("Ada Typed"), "typed edit kept on 409");
-    let (a2, body2) = form(&page409, "/app/admin/firm/lawyer/edit", Some(&id1), &[]);
-    let (_, confirm2) = send_on(app.clone(), post(&a2, &body2, Some(ORIGIN))).await;
-    let (ca2, cb2) = form(&confirm2, "/app/admin/firm/lawyer/edit/confirm", Some(&id1), &[]);
-    assert_eq!(send_on(app.clone(), post(&ca2, &cb2, Some(ORIGIN))).await.0, StatusCode::OK);
-    // Remove: review, second admin edits lawyer, confirm -> 409; lawyer still present.
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/lawyer/remove", Some(&id2), &[]);
-    let (_, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    let cur = store.read().unwrap().lawyers.iter().find(|l| l.id == id2).unwrap().clone();
-    store
-        .update_lawyer(&id2, &LawyerDraft::from_lawyer(&cur), &draft("Grace Changed", "P67890", "416-555-0101", "grace@example.com"), "second-admin")
-        .unwrap();
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/lawyer/remove/confirm", Some(&id2), &[]);
-    let (st, _) = send_on(app.clone(), post(&ca, &cbody, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert_eq!(store.read().unwrap().lawyers.len(), 2);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn edit_and_remove_one_lawyer_leave_others_unchanged() {
-    let (store, dir) = store();
-    let id1 = seed(&store, "Ada", "12345A", "416-555-0100", "ada@example.com");
-    let id2 = seed(&store, "Grace", "P67890", "416-555-0101", "grace@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (st, _) = through_two_steps(&app, "/app/admin/firm/lawyer/edit", Some(&id1), &[("name", "Ada L.")]).await;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = through_two_steps(&app, "/app/admin/firm/lawyer/remove", Some(&id2), &[]).await;
-    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("Another administrator changed the firm details"));
     let d = store.read().unwrap();
-    assert_eq!(d.lawyers.len(), 1);
-    assert_eq!(d.lawyers[0].name, "Ada L.");
+    assert_eq!((d.firm_address.as_deref(), d.lawyers[0].name.as_str()), (Some("1 Main St\nToronto"), "Ada"), "nothing is saved");
+    // The page has both changes. A second save writes them.
+    assert_eq!(send_on(app, post(SAVE, &form(&page, SAVE, &[]), Some(ORIGIN))).await.0, StatusCode::SEE_OTHER);
+    let d = store.read().unwrap();
+    assert_eq!((d.firm_name.as_deref(), d.firm_address.as_deref()), (Some("Other LLP"), Some("2 New St\nOttawa")));
+    assert_eq!((d.lawyers[0].name.as_str(), d.lawyers[0].phone.as_str(), d.lawyers.len()), ("Ada Typed", "647-555-0199", 3));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
-async fn corrupt_store_shown_unavailable_not_empty() {
+async fn a_changed_lawyer_that_was_removed_becomes_a_new_one() {
     let (store, dir) = store();
-    store.set_firm_address("1 Main St", &None, ADMIN_ID).unwrap();
-    let mut record = std::fs::read(dir.join("firm-settings.bin")).unwrap();
-    let last = record.len() - 1;
-    record[last] ^= 0xff;
-    std::fs::write(dir.join("firm-settings.bin"), record).unwrap();
-    let app = routes(state(Arc::new(Stub(true)), Some(store)));
-    let (status, page) = send_on(app, get("/app/admin/firm")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("unavailable"), "corrupt store must show unavailable");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn html_in_lawyer_name_is_escaped() {
-    let (store, dir) = store();
-    seed(&store, "<b>Ada</b>", "12345A", "416-555-0100", "ada@example.com");
-    let (_, page) = send_on(routes(state(Arc::new(Stub(true)), Some(store))), get("/app/admin/firm")).await;
-    assert!(page.contains("&lt;b&gt;Ada&lt;/b&gt;"));
-    assert!(!page.contains("<b>Ada</b>"));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn two_line_address_change_through_both_steps_and_from_409() {
-    let (store, dir) = store();
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (st, _) = through_two_steps(&app, "/app/admin/firm/address", None, &[("address", "1 Main St\nToronto")]).await;
-    assert_eq!(st, StatusCode::OK);
-    // Change the saved two-line address (hidden expected arrives as CRLF).
-    let (st, _) = through_two_steps(&app, "/app/admin/firm/address", None, &[("address", "2 New St\nOttawa")]).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(store.read().unwrap().firm_address.as_deref(), Some("2 New St\nOttawa"));
-    // Same change, but from a 409 page, through both steps.
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/address", None, &[("address", "3 Third St\nHalifax")]);
-    let (_, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    store.set_firm_address("9 Other St\nNowhere", &Some("2 New St\nOttawa".into()), "second-admin").unwrap();
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/address/confirm", None, &[]);
-    let (st, page409) = send_on(app.clone(), post(&ca, &cbody, Some(ORIGIN))).await;
+    let id = seed(&store, &[("Ada", "12345A")]).remove(0);
+    let app = admin(&store);
+    let (_, page) = send_on(app.clone(), get(PAGE)).await;
+    let body = form(&page, SAVE, &[(&control(&id, "name"), "Ada Typed")]);
+    store.remove_lawyer(&id, &draft("Ada", "12345A"), "second-admin").unwrap();
+    let (st, page) = send_on(app.clone(), post(SAVE, &body, Some(ORIGIN))).await;
     assert_eq!(st, StatusCode::CONFLICT);
-    let (a2, body2) = form(&page409, "/app/admin/firm/address", None, &[]);
-    let (_, confirm2) = send_on(app.clone(), post(&a2, &body2, Some(ORIGIN))).await;
-    let (ca2, cb2) = form(&confirm2, "/app/admin/firm/address/confirm", None, &[]);
-    assert_eq!(send_on(app, post(&ca2, &cb2, Some(ORIGIN))).await.0, StatusCode::OK);
-    assert_eq!(store.read().unwrap().firm_address.as_deref(), Some("3 Third St\nHalifax"));
+    assert!(page.contains("name=\"new.name\"") && page.contains("value=\"Ada Typed\""));
+    assert_eq!(send_on(app, post(SAVE, &form(&page, SAVE, &[]), Some(ORIGIN))).await.0, StatusCode::SEE_OTHER);
+    let d = store.read().unwrap();
+    assert!(d.lawyers.len() == 1 && d.lawyers[0].name == "Ada Typed" && d.lawyers[0].id != id);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
-async fn edit_of_removed_lawyer_offers_add_form_and_completes() {
+async fn removal_needs_a_confirmation_that_works_one_time() {
     let (store, dir) = store();
-    let id1 = seed(&store, "Ada", "12345A", "416-555-0100", "ada@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/lawyer/edit", Some(&id1), &[("name", "Ada Typed")]);
-    let (_, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    let cur = store.read().unwrap().lawyers.iter().find(|l| l.id == id1).unwrap().clone();
-    store.remove_lawyer(&id1, &LawyerDraft::from_lawyer(&cur), "second-admin").unwrap();
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/lawyer/edit/confirm", Some(&id1), &[]);
-    let (st, page409) = send_on(app.clone(), post(&ca, &cbody, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert!(page409.contains("was removed"), "must say the lawyer was removed");
-    assert!(page409.contains("value=\"Ada Typed\""), "typed values in Add form");
-    let (a2, body2) = form(&page409, "/app/admin/firm/lawyer/add", None, &[]);
-    let (_, confirm2) = send_on(app.clone(), post(&a2, &body2, Some(ORIGIN))).await;
-    let (ca2, cb2) = form(&confirm2, "/app/admin/firm/lawyer/add/confirm", None, &[]);
-    assert_eq!(send_on(app, post(&ca2, &cb2, Some(ORIGIN))).await.0, StatusCode::OK);
-    assert_eq!(store.read().unwrap().lawyers.len(), 1);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn refused_first_step_for_removed_lawyer_keeps_typed_values() {
-    let (store, dir) = store();
-    let id = seed(&store, "Ada", "12345A", "416-555-0100", "ada@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/lawyer/edit", Some(&id), &[("name", "Ada Typed"), ("lso_number", "bad")]);
-    let cur = store.read().unwrap().lawyers[0].clone();
-    store.remove_lawyer(&id, &LawyerDraft::from_lawyer(&cur), "second-admin").unwrap();
-    let (st, page) = send_on(app, post(&a, &body, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(page.contains("was removed") && page.contains("id=\"err-lawyer-add-lso_number\""));
-    let (_, body) = form(&page, "/app/admin/firm/lawyer/add", None, &[]);
-    assert!(body.contains("Ada+Typed"), "{body}");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn submitted_lawyer_id_is_escaped_when_settings_are_unreadable() {
-    let (store, dir) = store();
-    std::fs::write(dir.join("firm-settings.bin"), b"junk").unwrap();
-    let app = routes(state(Arc::new(Stub(true)), Some(store)));
-    let body = "id=%22%3E%3Cb%3Ex&name=&lso_number=12345A&phone=416-555-0100&email=a%40example.com&expected_name=&expected_lso_number=&expected_phone=&expected_email=";
-    let (st, page) = send_on(app, post("/app/admin/firm/lawyer/edit", body, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(page.contains("&lt;b&gt;x") && !page.contains("<b>x"));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn error_targets_one_form_with_two_lawyers() {
-    let (store, dir) = store();
-    let id1 = seed(&store, "Ada", "12345A", "416-555-0100", "ada@example.com");
-    seed(&store, "Grace", "P67890", "416-555-0101", "grace@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/lawyer/edit", Some(&id1), &[("lso_number", "bad")]);
-    let (st, text) = send_on(app, post(&a, &body, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(text.matches("aria-invalid=\"true\"").count(), 1, "exactly one invalid field");
-    assert_eq!(text.matches("role=\"alert\"").count(), 1, "exactly one alert");
-    let mut ids: Vec<&str> = text.split("id=\"").skip(1).filter_map(|t| t.split('"').next()).collect();
-    ids.sort_unstable();
-    assert!(ids.windows(2).all(|w| w[0] != w[1]), "duplicate ids: {ids:?}");
-    assert!(text.contains(&format!("err-lawyer-{id1}-lso_number")), "error on the edited lawyer");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn corrupt_store_get_shows_banner_only_and_post_keeps_typed() {
-    let (store, dir) = store();
-    store.set_firm_address("1 Main St", &None, ADMIN_ID).unwrap();
-    let mut record = std::fs::read(dir.join("firm-settings.bin")).unwrap();
-    let last = record.len() - 1;
-    record[last] ^= 0xff;
-    std::fs::write(dir.join("firm-settings.bin"), record).unwrap();
-    let app = routes(state(Arc::new(Stub(true)), Some(store)));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    assert!(page.contains("unavailable"));
-    assert!(!page.contains("No lawyers yet."));
-    assert!(
-        !page.contains("action=\"/app/admin/firm/address\"") && !page.contains("action=\"/app/admin/firm/lawyer/add\""),
-        "no firm-details forms on a plain unavailable GET"
-    );
-    // POST through both steps with typed values: banner plus only the submitted form.
-    let (_, confirm) = send_on(app.clone(), post("/app/admin/firm/address", "address=Typed+St&expected_address=&expected_set=0", Some(ORIGIN))).await;
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/address/confirm", None, &[]);
-    let (st, text) = send_on(app, post(&ca, &cbody, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(text.contains("unavailable") && text.contains("Typed St"), "typed values kept on unavailable");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn duplicate_lso_refused_on_add_and_edit_over_http() {
-    let (store, dir) = store();
-    let id1 = seed(&store, "Ada", "12345A", "416-555-0100", "ada@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (st, _) = through_two_steps(
-        &app,
-        "/app/admin/firm/lawyer/add",
-        None,
-        &[("name", "Bob"), ("lso_number", "12345A"), ("phone", "416-555-0102"), ("email", "bob@example.com")],
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    seed(&store, "Grace", "P67890", "416-555-0101", "grace@example.com");
-    let (st, _) = through_two_steps(&app, "/app/admin/firm/lawyer/edit", Some(&id1), &[("lso_number", "P67890")]).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let ids = seed(&store, &[("Ada", "12345A"), ("Grace", "P67890")]);
+    let app = admin(&store);
+    let confirm = |id: &str| get(&format!("{REMOVE}?id={id}"));
+    let (_, page) = send_on(app.clone(), get(PAGE)).await;
+    assert!(page.contains(&format!("href=\"{REMOVE}?id={}\"", ids[0])));
+    let (st, page) = send_on(app.clone(), confirm(&ids[0])).await;
+    assert!(st == StatusCode::OK && page.contains("Remove this lawyer?") && page.contains("12345A"));
+    let ada = form(&page, REMOVE, &[]);
+    // The confirmation of one lawyer does not remove another.
+    let other = ada.replace(&ids[0], &ids[1]);
+    assert_eq!(send_on(app.clone(), post(REMOVE, &other, Some(ORIGIN))).await.0, StatusCode::CONFLICT);
+    // A change after the confirmation page makes it stale.
+    let (_, page) = send_on(app.clone(), confirm(&ids[1])).await;
+    change(&store, None, |d| d.lawyers[1].name = "Grace Changed".into());
+    assert_eq!(send_on(app.clone(), post(REMOVE, &form(&page, REMOVE, &[]), Some(ORIGIN))).await.0, StatusCode::CONFLICT);
     assert_eq!(store.read().unwrap().lawyers.len(), 2);
+    let (_, page) = send_on(app.clone(), confirm(&ids[0])).await;
+    let ada = form(&page, REMOVE, &[]);
+    assert_eq!(send_on(app.clone(), post(REMOVE, &ada, Some(ORIGIN))).await.0, StatusCode::SEE_OTHER);
+    let (st, page) = send_on(app.clone(), post(REMOVE, &ada, Some(ORIGIN))).await;
+    assert!(st == StatusCode::CONFLICT && page.contains("already been removed"));
+    assert_eq!(send_on(app, confirm(&ids[0])).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(store.read().unwrap().lawyers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Grace Changed"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
-async fn quotes_and_html_escaped_on_list_buttons_and_confirm() {
+async fn html_in_values_and_field_names_is_escaped() {
     let (store, dir) = store();
-    seed(&store, "<b>\"Ada\"</b>", "12345A", "416-555-0100", "ada@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store)));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    assert!(page.contains("&lt;b&gt;&quot;Ada&quot;&lt;/b&gt;"), "escaped on list/buttons");
-    assert!(!page.contains("<b>\"Ada\"</b>"));
-    let (a, body) = form(&page, "/app/admin/firm/lawyer/remove", None, &[]);
-    let (_, confirm) = send_on(app, post(&a, &body, Some(ORIGIN))).await;
-    assert!(confirm.contains("&lt;b&gt;&quot;Ada&quot;&lt;/b&gt;"));
-    assert!(!confirm.contains("<b>\"Ada\"</b>"));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn remove_of_already_removed_lawyer_shows_note_only() {
-    let (store, dir) = store();
-    let id1 = seed(&store, "Ada", "12345A", "416-555-0100", "ada@example.com");
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-    let (a, body) = form(&page, "/app/admin/firm/lawyer/remove", Some(&id1), &[]);
-    let (_, confirm) = send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await;
-    let cur = store.read().unwrap().lawyers.iter().find(|l| l.id == id1).unwrap().clone();
-    store.remove_lawyer(&id1, &LawyerDraft::from_lawyer(&cur), "second-admin").unwrap();
-    let (ca, cbody) = form(&confirm, "/app/admin/firm/lawyer/remove/confirm", Some(&id1), &[]);
-    let (st, text) = send_on(app, post(&ca, &cbody, Some(ORIGIN))).await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert!(text.contains("already been removed"));
-    assert!(!text.contains("value=\"Ada\""), "Add form must not be filled");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[tokio::test]
-async fn message_boundaries_match_contract_rules() {
-    let (store, dir) = store();
-    let app = routes(state(Arc::new(Stub(true)), Some(store)));
-    // Step 1 only: 200 with a confirm form means accepted, 422 means refused.
-    async fn step1(app: &axum::Router, overrides: &[(&str, &str)]) -> StatusCode {
-        let (_, page) = send_on(app.clone(), get("/app/admin/firm")).await;
-        let (a, body) = form(&page, "/app/admin/firm/lawyer/add", None, overrides);
-        send_on(app.clone(), post(&a, &body, Some(ORIGIN))).await.0
+    let id = seed(&store, &[("<b>\"Ada\"</b>", "12345A")]).remove(0);
+    let app = admin(&store);
+    let (_, bad) = save(&app, &[("name", ""), ("address", "</textarea><b>x")]).await;
+    let forged = "lawyers=%22%3E%3Cb%3Ex&name=%22%3E%3Cb%3Ex&was.name=%22%3E%3Cb%3Ex";
+    let (_, forged) = send_on(app.clone(), post(SAVE, forged, Some(ORIGIN))).await;
+    for page in [send_on(app.clone(), get(PAGE)).await.1, send_on(app, get(&format!("{REMOVE}?id={id}"))).await.1, bad, forged] {
+        assert!(page.contains("&lt;b&gt;") && !page.contains("<b>"), "{page}");
     }
-    let base = [("name", "Ada"), ("phone", "416-555-0100"), ("email", "ada@example.com")];
-    let with_lso = |lso: &'static str| [("name", "Ada"), ("lso_number", lso), ("phone", "416-555-0100"), ("email", "ada@example.com")];
-    assert_eq!(step1(&app, &with_lso("12345")).await, StatusCode::UNPROCESSABLE_ENTITY, "bare digits refused");
-    assert_eq!(step1(&app, &with_lso("P12345")).await, StatusCode::OK);
-    assert_eq!(step1(&app, &with_lso("12345A")).await, StatusCode::OK);
-    assert_eq!(step1(&app, &with_lso("123A")).await, StatusCode::UNPROCESSABLE_ENTITY, "3 digits refused");
-    assert_eq!(step1(&app, &with_lso("12345678A")).await, StatusCode::OK, "8 digits + letter allowed");
-    assert_eq!(step1(&app, &with_lso("123456789A")).await, StatusCode::UNPROCESSABLE_ENTITY, "9 digits refused");
-    let with_phone = |p: &'static str| [("name", "Ada"), ("lso_number", "12345A"), ("phone", p), ("email", "ada@example.com")];
-    assert_eq!(step1(&app, &with_phone("416.555.0100")).await, StatusCode::OK, "dots allowed");
-    assert_eq!(step1(&app, &with_phone("416-555-0100 x42")).await, StatusCode::OK, "extension allowed");
-    assert_eq!(step1(&app, &with_phone("123")).await, StatusCode::UNPROCESSABLE_ENTITY, "under 7 digits");
-    let _ = base;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_record_shows_no_empty_form_and_a_save_keeps_the_typed_values() {
+    let (store, dir) = store();
+    seed(&store, &[]);
+    let app = admin(&store);
+    let (_, page) = send_on(app.clone(), get(PAGE)).await;
+    let body = form(&page, SAVE, &[("address", "Typed St")]);
+    std::fs::write(dir.join("firm-settings.bin"), b"junk").unwrap();
+    for path in [PAGE, "/app/admin/onboarding"] {
+        let (st, page) = send_on(app.clone(), get(path)).await;
+        assert!(st == StatusCode::OK && page.contains("cannot read the firm details") && !page.contains(SAVE), "{path}");
+    }
+    let (st, page) = send_on(app, post(SAVE, &body, Some(ORIGIN))).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(page.contains("could not save the firm details") && page.contains("Typed St"));
+    assert_eq!(std::fs::read(dir.join("firm-settings.bin")).unwrap(), b"junk");
+    let (st, page) = send_on(routes(state(Arc::new(Stub(true)), None)), post(SAVE, &body, Some(ORIGIN))).await;
+    assert!(st == StatusCode::SERVICE_UNAVAILABLE && page.contains("not configured on this server"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
 async fn full_record_and_failed_write_give_true_messages() {
     let (store, dir) = store();
+    seed(&store, &[]);
     // History fills the record. A long actor whose characters JSON must escape needs fewer saves.
-    let actor = "\"".repeat(128);
+    let actors = ["\"".repeat(128), ADMIN_ID.to_owned()];
     let long = |i: usize| format!("{i} {}", "x".repeat(380));
-    let mut current = None;
-    for i in 0.. {
-        let next = long(i);
-        if store.set_firm_address(&next, &current, &actor).is_err() {
-            break;
+    let mut was = FirmDetails { name: Some("Law LLP".into()), address: Some("1 Main St\nToronto".into()), lawyers: vec![] };
+    let mut i = 1000;
+    for actor in actors {
+        loop {
+            i += 1;
+            let next = FirmDetails { address: Some(long(i)), ..was.clone() };
+            if store.save_details(&was, next.clone(), None, &actor).is_err() {
+                break;
+            }
+            was = next;
         }
-        current = Some(next);
     }
-    let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
-    let (st, page) = through_two_steps(&app, "/app/admin/firm/address", None, &[("address", &long(9999))]).await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let (st, page) = save(&admin(&store), &[("address", &long(9999))]).await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     assert!(page.contains("The firm settings record is full. Your change was not saved."));
-    assert_eq!(store.read().unwrap().firm_address, current);
+    assert_eq!(store.read().unwrap().firm_address, was.address);
     std::fs::remove_dir_all(&dir).unwrap();
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let (store, dir) = self::store();
-        store.set_firm_address("1 Main St", &None, "admin").unwrap();
-        let app = routes(state(Arc::new(Stub(true)), Some(store.clone())));
+        seed(&store, &[]);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         // Root ignores folder permissions, so the write cannot be made to fail.
         let enforced = std::fs::write(dir.join("probe"), b"").is_err();
-        let (st, page) = through_two_steps(&app, "/app/admin/firm/address", None, &[("address", "2 Main St")]).await;
+        let (st, page) = save(&admin(&store), &[("address", "2 Main St")]).await;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         if enforced {
             assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
-            assert!(page.contains("Could not save. Try again.") && page.contains("2 Main St"));
-            assert_eq!(store.read().unwrap().firm_address.as_deref(), Some("1 Main St"));
+            assert!(page.contains("could not save the firm details") && page.contains("2 Main St"));
+            assert_eq!(store.read().unwrap().firm_address.as_deref(), Some("1 Main St\nToronto"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

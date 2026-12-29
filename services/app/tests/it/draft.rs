@@ -863,7 +863,7 @@ async fn serve_the_browser_test() {
         exchange: Arc::new(ShareAuth(Mutex::new(None))),
         forward: Arc::new(ShareUp { calls: Mutex::new(vec![]), answer: Mutex::new(None) }),
         public_origin: "https://share.firm.example".into(),
-        files: Arc::new(ModuleFiles { js: show.into(), wasm: "\0asm".into() }),
+        files: Arc::new(module_files(show)),
     };
     let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
     plugin.backend.answer(200, &research_card());

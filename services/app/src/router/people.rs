@@ -2,6 +2,7 @@
 //! No translation system; English only.
 
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
+use super::firm_details::From;
 use super::icons::{Icon, Tone, icon, state_html};
 use super::ui::{Button, Column, Message, empty, field, table};
 use super::{AppState, Shell, admin_gate, exact_origin, html_escape, page};
@@ -19,7 +20,9 @@ use linchpin_auth_client::{
 use serde::Deserialize;
 use std::sync::Arc;
 
+use crate::firm_settings::MemberInvite;
 use crate::firm_sign::valid_hex32 as valid_id;
+use crate::member_invite::MemberInvitation;
 use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
 
 fn valid_share_id(s: &str, prefix: &str) -> bool {
@@ -48,11 +51,16 @@ async fn admin_shell(s: &AppState) -> Shell {
 
 /// The checks every People POST starts with: a signed-in administrator, then a same-origin request. Returns the session token.
 async fn admin_post(s: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
-    let (token, _) = admin_gate(s, headers).await?;
+    admin_post_by(s, headers).await.map(|(token, _)| token)
+}
+
+/// As `admin_post`, also returning the ID of the administrator.
+async fn admin_post_by(s: &AppState, headers: &HeaderMap) -> Result<(String, String), Box<Response>> {
+    let admin = admin_gate(s, headers).await?;
     if !exact_origin(headers, &s.expected_hostname) {
         return Err(Box::new((StatusCode::FORBIDDEN, "cross-origin request refused").into_response()));
     }
-    Ok(token)
+    Ok(admin)
 }
 
 /// Runs one blocking Auth call. A call that panics counts as unavailable.
@@ -263,6 +271,8 @@ fn done_message(key: &str) -> Option<&'static str> {
     match key {
         "role_saved" => Some("Role saved."),
         "member_added" => Some("Member added."),
+        "member_invited" => Some("Member added and invited."),
+        "invite_sent" => Some("Invitation sent."),
         "state_saved" => Some("Member state updated."),
         "passkey_removed" => Some("Passkey removed."),
         "policy_saved" => Some("New-device policy saved."),
@@ -274,6 +284,22 @@ fn done_message(key: &str) -> Option<&'static str> {
         "share_device_revoked" => Some("Share device revoked."),
         _ => None,
     }
+}
+
+/// The result of an added member or an invitation. An invitation that failed is a warning.
+pub(super) fn added_message(key: &str) -> Option<Message> {
+    match key {
+        "member_invite_failed" => {
+            Some(Message::warn("Member added, but the invitation was not sent. Check email, then open the member and send it again."))
+        }
+        "invite_failed" => Some(Message::warn("The invitation was not sent. Check email, then send it again.")),
+        "member_added" | "member_invited" | "invite_sent" => done_message(key).map(Message::good),
+        _ => None,
+    }
+}
+
+fn done_html(key: Option<&str>) -> String {
+    key.and_then(|key| added_message(key).or_else(|| done_message(key).map(Message::good))).map(|m| m.to_string()).unwrap_or_default()
 }
 
 fn conflict_message(reason: &str) -> &'static str {
@@ -381,19 +407,11 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     };
     let (policy_state, policy_action, policy_next) = if strict { ("On", "Turn off", "0") } else { ("Off", "Turn on", "1") };
 
-    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| Message::good(&html_escape(msg)).to_string()).unwrap_or_default();
+    let status_msg = done_html(q.done.as_deref());
 
     let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
-    let rows = members.iter().map(|m| {
-        let state = if m.active { state_html("Active", Icon::Check, Tone::Good) } else { state_html("Disabled", Icon::Cross, Tone::Plain) };
-        vec![
-            format!("<a href=\"/app/admin/people/{}\">{}</a><div>{}</div>", html_escape(&m.id), html_escape(&m.display_name), html_escape(&m.email)),
-            if m.is_admin { "Administrator" } else { "Staff" }.to_owned(),
-            state,
-        ]
-    });
-    let members = table("h-people", &[Column::Name("Name"), Column::Fact("Role"), Column::State("State")], rows);
+    let members = member_table("h-people", &members, &invites(&s).await);
 
     let body = format!(
         "<h1 id=\"h-people\">People</h1>\
@@ -401,31 +419,13 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          <section class=\"card\">\
          {members}\
          </section>\
-         <details class=\"card reveal\"><summary class=\"quiet-button\">{plus}Add member</summary>\
-         <form method=\"post\" action=\"/app/admin/people/add\">\
-         {name}{email}\
-         <fieldset><legend>Role</legend>\
-         <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
-         <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\
-         </fieldset>\
-         <p>{add_member}</p>\
-         </form>\
-         </details>\
+         <div class=\"card\">{add}</div>\
          <section class=\"card\" aria-labelledby=\"h-policy\">\
          <h2 id=\"h-policy\">New-device policy</h2>\
          <p>Strict new-device policy: <strong>{policy_state}</strong>.</p>\
          <p><a href=\"/app/admin/people/policy/confirm?enabled={policy_next}\">{policy_action} strict new-device policy</a></p>\
          </section>",
-        plus = icon(Icon::Plus),
-        name = field(
-            "add-name",
-            "Name",
-            "<input id=\"add-name\" name=\"display_name\" type=\"text\" required maxlength=\"128\" autocomplete=\"off\">",
-            ""
-        ),
-        email =
-            field("add-email", "Email", "<input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\">", ""),
-        add_member = Button::main("Add member").submit()
+        add = add_form(s.mail_on(), From::Page)
     );
     page(StatusCode::OK, "People", "/app/admin/people", &shell, &body)
 }
@@ -496,18 +496,87 @@ pub async fn set_policy(State(s): State<AppState>, headers: HeaderMap, Form(form
     }
 }
 
-// ── POST /app/admin/people/add ────────────────────────────────────────────────
+// ── Add a member, and the invitation ─────────────────────────────────────────
+
+/// The members, or `None` when Auth does not answer or is not configured.
+pub(super) async fn members(s: &AppState, token: &str) -> Option<Vec<Member>> {
+    let (m, session) = (s.members.clone()?, Secret::from_string(token.to_owned()));
+    auth_call(move || m.list(&session)).await.ok()
+}
+
+async fn invites(s: &AppState) -> Vec<MemberInvite> {
+    let Some(store) = s.firm_settings.clone() else { return Vec::new() };
+    tokio::task::spawn_blocking(move || store.read()).await.ok().and_then(Result::ok).map(|settings| settings.member_invites).unwrap_or_default()
+}
+
+fn member_state(member: &Member, invites: &[MemberInvite]) -> String {
+    match invites.iter().find(|invite| invite.user_id == member.id) {
+        _ if !member.active => state_html("Disabled", Icon::Cross, Tone::Plain),
+        Some(invite) if invite.sent => state_html("Invited", Icon::Clock, Tone::Info),
+        Some(_) => state_html("Invite failed", Icon::Warn, Tone::Warn),
+        None => state_html("Active", Icon::Check, Tone::Good),
+    }
+}
+
+fn member_table(label: &str, members: &[Member], invites: &[MemberInvite]) -> String {
+    let rows = members.iter().map(|m| {
+        vec![
+            format!("<a href=\"/app/admin/people/{}\">{}</a>", html_escape(&m.id), html_escape(&m.display_name)),
+            html_escape(&m.email),
+            if m.is_admin { "Administrator" } else { "Staff" }.to_owned(),
+            member_state(m, invites),
+        ]
+    });
+    table(label, &[Column::Name("Name"), Column::Detail("Email"), Column::Fact("Role"), Column::State("State")], rows)
+}
+
+/// The members, for Get started.
+pub(super) async fn summary(s: &AppState, members: &[Member]) -> String {
+    format!("<h3 id=\"h-team\">People in Linchpin</h3>{}", member_table("h-team", members, &invites(s).await))
+}
+
+pub(super) fn add_form(mail_on: bool, from: From) -> String {
+    let invite = if mail_on {
+        "<p><label><input type=\"checkbox\" name=\"invite\" value=\"1\" checked> Send an email invitation</label></p>\
+         <p class=\"muted\">The person must already be on your Tailscale network. The email tells them how to sign in.</p>"
+            .to_owned()
+    } else {
+        Message::info("Email is not set up. The person cannot sign in until it is, and Linchpin cannot send an invitation.").to_string()
+    };
+    format!(
+        "<details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add member</summary>\
+         <form method=\"post\" action=\"/app/admin/people/add\" data-guard>{from}<div class=\"field-row\">{name}{email}</div>\
+         <fieldset><legend>Role</legend>\
+         <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
+         <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\
+         </fieldset>{invite}<p>{add_member}</p></form></details>",
+        open = if from == From::Onboarding { " open" } else { "" },
+        plus = icon(Icon::Plus),
+        from = from.field(),
+        name = field(
+            "add-name",
+            "Name",
+            "<input id=\"add-name\" name=\"display_name\" type=\"text\" required maxlength=\"128\" autocomplete=\"off\">",
+            ""
+        ),
+        email =
+            field("add-email", "Email", "<input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\">", ""),
+        add_member = Button::soft("Add member").submit()
+    )
+}
 
 #[derive(Deserialize)]
 pub struct AddForm {
     email: String,
     display_name: String,
     is_admin: String, // "0" or "1" from radio
+    invite: Option<String>,
+    from: Option<String>,
 }
 
 pub async fn add(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<AddForm>) -> Response {
-    let token = match admin_post(&s, &headers).await {
-        Ok(token) => token,
+    let (token, admin) = match admin_post_by(&s, &headers).await {
+        Ok(admin) => admin,
         Err(response) => return *response,
     };
     let shell = admin_shell(&s).await;
@@ -516,13 +585,107 @@ pub async fn add(State(s): State<AppState>, headers: HeaderMap, Form(form): Form
         Err(r) => return *r,
     };
     let is_admin = form.is_admin == "1";
-    let session = Secret::from_string(token);
-    let email = form.email.clone();
-    let name = form.display_name.clone();
-    match auth_call(move || m.add(&session, &email, &name, is_admin)).await {
-        Ok(_) => redirect("/app/admin/people?done=member_added"),
-        Err(e) => members_error(e, &shell),
+    let session = Secret::from_string(token.clone());
+    let (email, name) = (form.email, form.display_name);
+    let user_id = match auth_call(move || m.add(&session, &email, &name, is_admin)).await {
+        Ok(user_id) => user_id,
+        Err(e) => return members_error(e, &shell),
+    };
+    let done = if form.invite.as_deref() != Some("1") {
+        "member_added"
+    } else if invite(&s, &token, &admin, &user_id).await {
+        "member_invited"
+    } else {
+        "member_invite_failed"
+    };
+    redirect(&match From::read(form.from.as_deref()) {
+        From::Page => format!("/app/admin/people?done={done}"),
+        From::Onboarding => format!("/app/admin/onboarding?done={done}"),
+    })
+}
+
+/// The invitation to `user_id` from the administrator `admin`. `None` when a name or address cannot be read.
+async fn invitation(s: &AppState, token: &str, admin: &str, user_id: &str) -> Option<MemberInvitation> {
+    let members = members(s, token).await?;
+    let find = |id: &str| members.iter().find(|member| member.id == id && member.active);
+    let (member, admin) = (find(user_id)?, find(admin)?);
+    let firm_name = match super::read_firm_name(s).await {
+        super::FirmName::Set(name) => Some(name),
+        _ => None,
+    };
+    Some(MemberInvitation {
+        firm_name,
+        hostname: s.expected_hostname.to_string(),
+        name: member.display_name.clone(),
+        email: member.email.clone(),
+        administrator: admin.display_name.clone(),
+        administrator_email: admin.email.clone(),
+    })
+}
+
+/// Sends one invitation and records the result. The log has neither the name nor the address.
+async fn invite(s: &AppState, token: &str, admin: &str, user_id: &str) -> bool {
+    let (invitation, mail, store) = (invitation(s, token, admin, user_id).await, s.mail.clone(), s.firm_settings.clone());
+    let id = user_id.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let sent = invitation.zip(mail).is_some_and(|(invitation, mail)| invitation.send(mail.as_ref()));
+        if let Some(Err(error)) = store.map(|store| store.record_invite(&id, sent)) {
+            log::warn!("the result of an invitation is not saved: {error}");
+        }
+        sent
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// `POST /app/admin/people/{user_id}/invite`
+pub async fn send_invite(State(s): State<AppState>, Path(user_id): Path<String>, headers: HeaderMap) -> Response {
+    if !valid_id(&user_id) {
+        return missing_member(&Shell::guest());
     }
+    let (token, admin) = match admin_post_by(&s, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await;
+    if let Err(response) = load_member(&s, &shell, &token, &user_id).await {
+        return *response;
+    }
+    let done = if invite(&s, &token, &admin, &user_id).await { "invite_sent" } else { "invite_failed" };
+    redirect(&format!("/app/admin/people/{user_id}?done={done}"))
+}
+
+/// The invitation of one member: its state, a button to send it, and the text for a person who sends it another way.
+async fn invite_section(s: &AppState, token: &str, admin: &str, member: &Member, id_e: &str) -> String {
+    if !member.active {
+        return String::new();
+    }
+    let invites = invites(s).await;
+    let waits = invites.iter().any(|invite| invite.user_id == member.id);
+    let state = if waits { format!("<p>{}</p>", member_state(member, &invites)) } else { String::new() };
+    let send = if s.mail_on() {
+        let label = if waits { "Send again" } else { "Send invitation" };
+        format!("<form method=\"post\" action=\"/app/admin/people/{id_e}/invite\"><p>{}</p></form>", Button::soft(label).submit())
+    } else {
+        "<p>Email is not set up, so Linchpin cannot send an invitation. <a href=\"/app/admin/email\">Open Email</a></p>".to_owned()
+    };
+    let copy = match invitation(s, token, admin, &member.id).await {
+        Some(invitation) => format!(
+            "<details class=\"reveal\"><summary>Show the text</summary>{}</details>",
+            field(
+                "invite-text",
+                "Invitation",
+                &format!("<textarea id=\"invite-text\" readonly rows=\"11\">\n{}</textarea>", html_escape(&invitation.text())),
+                "<p class=\"muted\">Copy this text to send it yourself. It has no secret.</p>"
+            )
+        ),
+        None => String::new(),
+    };
+    format!(
+        "<section class=\"card\" aria-labelledby=\"h-invite\"><h2 id=\"h-invite\">Invitation</h2>{state}\
+         <p>The email tells {} how to sign in.</p>{send}{copy}</section>",
+        html_escape(&member.display_name)
+    )
 }
 
 fn redirect(location: &str) -> Response {
@@ -535,8 +698,8 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     if !valid_id(&user_id) {
         return missing_member(&Shell::guest());
     }
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
+    let (token, admin) = match admin_gate(&s, &headers).await {
+        Ok(admin) => admin,
         Err(r) => return *r,
     };
     let shell = admin_shell(&s).await.signed_in(&token);
@@ -564,7 +727,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
         Err(e) => return members_error(e, &shell),
     };
 
-    let status_msg = q.done.as_deref().and_then(done_message).map(|msg| Message::good(&html_escape(msg)).to_string()).unwrap_or_default();
+    let status_msg = done_html(q.done.as_deref());
 
     let id_e = html_escape(&user_id);
     let name_e = html_escape(&member.display_name);
@@ -573,6 +736,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     let share_section = share_section(s.share_management.clone(), &token, &user_id, &id_e).await;
 
     let role_section = role_section(member.is_admin, &id_e, &name_e);
+    let invite_section = invite_section(&s, &token, &admin, &member, &id_e).await;
 
     // State section.
     let (state_label, state_action, state_confirm) =
@@ -624,7 +788,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
          <p class=\"muted\">{email_e}</p>\
          {status_msg}\
          <p><a href=\"/app/admin/people\">Back to People</a></p>\
-          {role_section}{state_section}{passkeys_section}{recovery_section}{links_section}{draft_section}{share_section}"
+          {invite_section}{role_section}{state_section}{passkeys_section}{recovery_section}{links_section}{draft_section}{share_section}"
     );
     page(StatusCode::OK, &format!("People: {name_e}"), "/app/admin/people", &shell, &body)
 }
@@ -1594,6 +1758,7 @@ async fn revoke_kind(kind: LinkKind, s: AppState, owner_id: String, headers: Hea
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/app/admin/people", get(list))
+        .route("/app/admin/people/{user_id}/invite", post(send_invite).layer(DefaultBodyLimit::max(1024)))
         .route("/app/admin/people/add", post(add).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/policy/confirm", get(policy_confirm))
         .route("/app/admin/people/policy", post(set_policy).layer(DefaultBodyLimit::max(4096)))

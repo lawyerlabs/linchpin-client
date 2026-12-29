@@ -4,8 +4,10 @@
 //! session cookie for a `linchpin:share:staff` token; `ShareForward` sends one
 //! request to the staff listener. The token never leaves this process.
 
+use axum::body::Bytes;
 use linchpin_auth_client::{Result as AuthResult, Secret, Server, Trust, session_bridge::SessionBridge};
-use std::io::ErrorKind;
+use sha2::{Digest, Sha256};
+use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -188,8 +190,34 @@ pub fn check_public_origin(origin: &str) -> Result<(), &'static str> {
 /// Loads `<stem>.js` and `<stem>_bg.wasm` (Share and Sign modules). Refuses a missing, empty or oversized file, or a
 /// wasm without the module magic. Errors name the file and never quote its contents.
 pub struct ModuleFiles {
-    pub js: axum::body::Bytes,
-    pub wasm: axum::body::Bytes,
+    pub js: ModuleFile,
+    pub wasm: ModuleFile,
+}
+
+/// One module file, with its compressed form and a tag of its content. Both are made once, when the app starts.
+pub struct ModuleFile {
+    plain: Bytes,
+    gzip: Bytes,
+    tag: String,
+}
+
+impl ModuleFile {
+    pub fn plain(&self) -> Bytes {
+        self.plain.clone()
+    }
+    pub fn gzip(&self) -> Bytes {
+        self.gzip.clone()
+    }
+    /// A weak entity tag, as `ETag` and `If-None-Match` write it.
+    pub fn tag(&self) -> &str {
+        &self.tag
+    }
+    pub fn new(plain: Vec<u8>) -> std::io::Result<Self> {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gzip.write_all(&plain)?;
+        let digest: String = Sha256::digest(&plain).iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self { gzip: gzip.finish()?.into(), tag: format!("W/\"{digest}\""), plain: plain.into() })
+    }
 }
 
 impl ModuleFiles {
@@ -200,7 +228,8 @@ impl ModuleFiles {
         if !wasm.starts_with(b"\0asm") {
             return Err(format!("{} is not a WebAssembly module", wasm_path.display()));
         }
-        Ok(Self { js: js.into(), wasm: wasm.into() })
+        let file = |bytes| ModuleFile::new(bytes).map_err(|e| format!("cannot compress the {stem} module: {}", e.kind()));
+        Ok(Self { js: file(js)?, wasm: file(wasm)? })
     }
 }
 

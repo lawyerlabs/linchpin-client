@@ -43,7 +43,7 @@ use crate::share::{self, ForwardError, Method, ShareExchange, ShareForward, Upst
 use axum::{
     Form, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderName, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -66,6 +66,7 @@ mod confirm;
 mod draft;
 pub(crate) mod firm_details;
 pub(crate) mod icons;
+mod onboarding;
 mod people;
 mod plugin_pages;
 mod plugins;
@@ -295,9 +296,12 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/profile", get(profile))
         .route("/app/settings", get(settings))
         .route("/app/admin", get(admin))
-        .route("/app/admin/firm", get(admin_firm))
+        .route("/app/admin/firm", get(firm_details::show))
+        // Fifty lawyers with the longest values, each one typed and as the page showed it.
+        .route("/app/admin/firm/save", post(firm_details::save).layer(DefaultBodyLimit::max(512 * 1024)))
+        .route("/app/admin/firm/lawyer/remove", get(firm_details::remove_confirm).post(firm_details::remove).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/plan", get(admin_plan))
-        .route("/app/admin/onboarding", get(admin_onboarding))
+        .route("/app/admin/onboarding", get(onboarding::show))
         .route("/app/admin/signing", get(admin_signing))
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
@@ -305,16 +309,6 @@ pub fn routes(state: AppState) -> Router {
         // Specific licence routes BEFORE the {product} wildcard.
         .route("/app/admin/licence/code", post(licence_code).layer(DefaultBodyLimit::max(8192)))
         .route("/app/admin/licence/check", post(licence_check).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/name", post(firm_name).layer(DefaultBodyLimit::max(4096)))
-        .route("/app/admin/firm/name/confirm", post(firm_name_confirm).layer(DefaultBodyLimit::max(4096)))
-        .route("/app/admin/firm/address", post(firm_details::address).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/address/confirm", post(firm_details::address_confirm).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/lawyer/add", post(firm_details::lawyer_add).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/lawyer/add/confirm", post(firm_details::lawyer_add_confirm).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/lawyer/edit", post(firm_details::lawyer_edit).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/lawyer/edit/confirm", post(firm_details::lawyer_edit_confirm).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/lawyer/remove", post(firm_details::lawyer_remove).layer(DefaultBodyLimit::max(8192)))
-        .route("/app/admin/firm/lawyer/remove/confirm", post(firm_details::lawyer_remove_confirm).layer(DefaultBodyLimit::max(8192)))
         .route("/app/admin/sign/invitation/review", post(invite_review).layer(DefaultBodyLimit::max(INVITE_FORM_MAX)))
         .route("/app/admin/sign/invitation/confirm", post(invite_confirm).layer(DefaultBodyLimit::max(INVITE_FORM_MAX)))
         .route("/app/admin/sign/invitation/reset", post(invite_reset).layer(DefaultBodyLimit::max(1024)))
@@ -534,15 +528,10 @@ async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
         Some(members) => tokio::task::spawn_blocking(move || members.list(&session).ok()).await.ok().flatten(),
         None => None,
     };
-    let firm_named = match firm {
-        FirmName::Set(_) => Some(true),
-        FirmName::Unset => Some(false),
-        FirmName::NotConfigured | FirmName::Unavailable => None,
-    };
     let items = settings_items(s, firm);
     let steps = [
-        (items.firm, firm_named),
-        (items.email, Some(s.mail_on())),
+        (items.firm, onboarding::firm_done(s).await),
+        (items.email, Some(onboarding::email_done(s).await)),
         (items.people, people.map(|people| people.iter().filter(|person| person.active).count() > 1)),
         (items.sharing, Some(s.share_management.is_some())),
     ];
@@ -552,10 +541,14 @@ async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
 }
 
 async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, is_admin) = match gate(&s, &headers).await {
+    let (token, user, is_admin) = match identity(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
+    if let Some(store) = s.firm_settings.clone() {
+        // The first visit ends an invitation. A failure only leaves the old status in People.
+        let _ = tokio::task::spawn_blocking(move || store.record_visit(&user)).await;
+    }
     let shell = Shell::read(&s).await.signed_in(&token);
     let mut tasks = String::new();
     let mut missing = String::new();
@@ -665,23 +658,47 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
 /// The page contract for `/app/sign`; element IDs are shared with the WASM module.
 const SIGN_WORKSPACE: &str = include_str!("../assets/sign-workspace.html");
 
-const SIGN_BOOT_JS: &str = "import init from \"/app/sign/sign.js\";\nimport * as signWorker from \"/app/sign/worker-client.js\";\nglobalThis.signWorker = signWorker;\nawait init({ module_or_path: \"/app/sign/sign_bg.wasm\" });\n";
+const MODULE_BOOT_JS: &str = include_str!("../assets/module-boot.js");
 const SIGN_WORKER_CLIENT: &str = include_str!("../sign-module/app/sign/worker-client.js");
 const SIGN_WORKER: &str = include_str!("../sign-module/sign-worker.js");
+
+const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
+
+fn module_script(script: &'static str) -> Response {
+    (StatusCode::OK, [(header::CONTENT_TYPE, JAVASCRIPT), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")], script).into_response()
+}
+
+/// The browser asks each time, but downloads a module file again only after it changed: the Sign module is
+/// over 6 MB. The tag is weak, because the compressed and the plain file share it.
+fn module_file(headers: &HeaderMap, kind: &'static str, file: &share::ModuleFile) -> Response {
+    let has = |name: HeaderName, wanted: &dyn Fn(&str) -> bool| {
+        headers.get_all(name).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(|item| wanted(item.trim()))
+    };
+    let same = [(header::CACHE_CONTROL, "no-cache"), (header::VARY, "accept-encoding"), (header::ETAG, file.tag())];
+    if has(header::IF_NONE_MATCH, &|tag| tag == file.tag()) {
+        return (StatusCode::NOT_MODIFIED, same).into_response();
+    }
+    let head = [(header::CONTENT_TYPE, kind), (NOSNIFF, "nosniff")];
+    // A browser never sends "gzip;q=0". A client that does gets the plain file.
+    if has(header::ACCEPT_ENCODING, &|coding| coding == "gzip") {
+        return (StatusCode::OK, same, head, [(header::CONTENT_ENCODING, "gzip")], file.gzip()).into_response();
+    }
+    (StatusCode::OK, same, head, file.plain()).into_response()
+}
 
 async fn sign_asset(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
     if !host_ok(&headers, &s.expected_hostname) {
         return misdirected();
     }
     let Some(sign) = &s.sign else { return missing(&Shell::guest()) };
-    let (kind, body): (&str, Bytes) = match uri.path() {
-        "/app/sign/boot.js" => ("text/javascript; charset=utf-8", Bytes::from_static(SIGN_BOOT_JS.as_bytes())),
-        "/app/sign/sign.js" => ("text/javascript; charset=utf-8", sign.files.js.clone()),
-        "/app/sign/worker-client.js" => ("text/javascript; charset=utf-8", Bytes::from_static(SIGN_WORKER_CLIENT.as_bytes())),
-        "/app/sign/sign-worker.js" => ("text/javascript; charset=utf-8", Bytes::from_static(SIGN_WORKER.as_bytes())),
-        _ => ("application/wasm", sign.files.wasm.clone()),
+    let script = match uri.path() {
+        "/app/sign/boot.js" => MODULE_BOOT_JS,
+        "/app/sign/worker-client.js" => SIGN_WORKER_CLIENT,
+        "/app/sign/sign-worker.js" => SIGN_WORKER,
+        "/app/sign/sign.js" => return module_file(&headers, JAVASCRIPT, &sign.files.js),
+        _ => return module_file(&headers, "application/wasm", &sign.files.wasm),
     };
-    (StatusCode::OK, [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")], body).into_response()
+    module_script(script)
 }
 
 // ── Sign: self-owned submission relay (#278) ─────────────────────────────────
@@ -765,7 +782,8 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
         .collect();
     format!(
         "<h1>Share</h1>\
-         <p id=\"share-needs-js\">Share needs JavaScript and WebAssembly. Turn them on to continue.</p>\
+         <p id=\"share-needs-js\" role=\"status\">Loading Share…</p>\
+         <noscript><p>Share needs JavaScript and WebAssembly. Turn them on to continue.</p></noscript>\
          <section id=\"share-compose\" hidden data-public-origin=\"{origin}\">\
          <form id=\"share-form\" data-guard data-review-form>\
          <div class=\"product-grid\" data-workspace-name=\"Share\">\
@@ -844,19 +862,16 @@ fn html_escape(s: &str) -> String {
 
 // ── Share: module assets (public, host-checked, no session) ──────────────────
 
-const BOOT_JS: &str = "import init from \"/app/share/share.js\";\ninit({ module_or_path: \"/app/share/share_bg.wasm\" });\n";
-
 async fn share_asset(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
     if !host_ok(&headers, &s.expected_hostname) {
         return misdirected();
     }
     let Some(share) = &s.share else { return missing(&Shell::guest()) };
-    let (kind, body): (&str, Bytes) = match uri.path() {
-        "/app/share/boot.js" => ("text/javascript; charset=utf-8", Bytes::from_static(BOOT_JS.as_bytes())),
-        "/app/share/share.js" => ("text/javascript; charset=utf-8", share.files.js.clone()),
-        _ => ("application/wasm", share.files.wasm.clone()),
-    };
-    (StatusCode::OK, [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache"), (NOSNIFF, "nosniff")], body).into_response()
+    match uri.path() {
+        "/app/share/boot.js" => module_script(MODULE_BOOT_JS),
+        "/app/share/share.js" => module_file(&headers, JAVASCRIPT, &share.files.js),
+        _ => module_file(&headers, "application/wasm", &share.files.wasm),
+    }
 }
 
 // ── Share: same-origin proxy to the staff listener ───────────────────────────
@@ -1082,22 +1097,6 @@ async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
     admin_directory(State(s), headers).await
 }
 
-async fn admin_firm(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match admin_gate(&s, &headers).await {
-        Ok(t) => t,
-        Err(r) => return *r,
-    };
-    let firm = read_firm_name(&s).await;
-    let details = firm_details::section(&s).await;
-    let body = format!("{}{details}", firm_settings_section_html(&firm, None, ""));
-    let main = format!("<h1>Firm details</h1>{body}");
-    navigation(
-        page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm).signed_in(&token), &main),
-        &headers,
-        &session_tag(&token),
-    )
-}
-
 async fn admin_plan(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -1250,34 +1249,6 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
     PageState { firm: read_firm_name(s).await, session: session_cookie(headers) }
 }
 
-/// The four steps a firm needs, in the order that works: email comes before
-/// People, because a new person signs in with an emailed code.
-fn onboarding_checklist_html(s: &AppState, firm: &FirmName) -> String {
-    let items = settings_items(s, firm);
-    let list = |items: &[SettingsItem]| -> String {
-        items.iter().map(|(href, label, status)| format!("<li><a href=\"{href}\">{label}</a> <span class=\"status\">{status}</span></li>")).collect()
-    };
-    format!(
-        "<h1>Get started with Linchpin</h1><div class=\"checklist\"><p>Do these steps in order. Set up email before you add people, because each new person signs in with an emailed code.</p>\
-         <p class=\"muted\">Each status shows the settings on this server. It does not confirm that a service works.</p>\
-         <ol aria-label=\"Firm setup checklist\">{}</ol>\
-         <h2 id=\"h-optional\">Optional</h2><ul aria-labelledby=\"h-optional\">{}</ul></div>",
-        list(&[items.firm, items.email, items.people, items.sharing]),
-        list(&[items.signing, items.plugins, items.recording]),
-    )
-}
-
-/// Administrator-only destination after initial sign-in.
-async fn admin_onboarding(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match admin_gate(&s, &headers).await {
-        Ok(token) => token,
-        Err(response) => return *response,
-    };
-    let shell = Shell::read(&s).await.signed_in(&token);
-    let response = page(StatusCode::OK, "Get started", "/app/admin/onboarding", &shell, &onboarding_checklist_html(&s, &read_firm_name(&s).await));
-    navigation(response, &headers, &session_tag(&token))
-}
-
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
 const ADMIN_PLACES: [(&str, &[(&str, &str)]); 3] = [
     ("Firm", &[("/app/admin/onboarding", "Get started"), ("/app/admin/firm", "Firm details"), ("/app/admin/people", "People")]),
@@ -1334,7 +1305,7 @@ async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Respons
     .await
 }
 
-async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response {
+async fn admin_email(State(s): State<AppState>, headers: HeaderMap, Query(q): Query<onboarding::DoneQuery>) -> Response {
     // Gate first so denied sessions do not trigger the Auth read.
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -1343,12 +1314,25 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap) -> Response 
     let status = read_mail_status(&s).await;
     let warning = sign_in_email_warning(status.as_ref());
     let setting = mail_setting_html(&s, status.as_ref());
-    let main = format!("<h1>Email</h1><section class=\"card\">{warning}{setting}</section>");
+    let note = q.done.as_deref().and_then(mail_changed_message).map(|message| message.to_string()).unwrap_or_default();
+    let main = format!("<h1>Email</h1>{note}<section class=\"card\">{warning}{setting}</section>");
     navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
 }
 
-/// The firm mail setting without its user name and password. Auth changes it at
-/// `/mail`; the application only reads the file.
+/// The result of an email change, for the page that the browser opens after it.
+fn mail_changed_message(done: &str) -> Option<Message> {
+    match done {
+        "email" => Some(Message::good("Email is changed. Linchpin now uses the new server.")),
+        "email-no-notice" => Some(Message::warn(
+            "Email is changed. Linchpin now uses the new server. The earlier server did not accept the notice to each administrator. Tell them about the change.",
+        )),
+        _ => None,
+    }
+}
+
+/// The firm mail setting without its user name and password. The application only
+/// reads the file. The form comes from Auth: `/auth.js` puts it in place of the link
+/// and sends it to Auth, so this service never gets the password (ADR 0023 amendment).
 fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
     use linchpin_sendmail::{MailDelivery, MailSetting, SmtpTls};
     const OPERATOR: &str = "<p>The server operator controls email on this server.</p>";
@@ -1356,12 +1340,13 @@ fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
     let Ok(setting) = mail.setting() else {
         return Message::warn("Linchpin cannot read the mail setting. No email goes out until the server operator corrects it.").to_string();
     };
-    let change = |label| if mail.editable().is_some() { format!("<p><a href=\"/mail\">{label}</a></p>") } else { OPERATOR.to_owned() };
+    let form = |label| format!("<div data-auth-mail><p><a href=\"/mail\">{label}</a></p></div><script src=\"/auth.js\" defer></script>");
+    let editable = mail.editable().is_some();
     let server = match setting {
         MailSetting::Off(_) => {
             return format!(
                 "<p>Firm mail is not configured. New people cannot sign in, and Sign cannot send invitations.</p>{}",
-                change("Set up email")
+                if editable { form("Set up email") } else { OPERATOR.to_owned() }
             );
         }
         MailSetting::Delivery(MailDelivery::Executable(_)) => "<dt>Server</dt><dd>A program on this server</dd>".to_owned(),
@@ -1387,7 +1372,11 @@ fn mail_setting_html(s: &AppState, status: Option<&MailStatus>) -> String {
          <p class=\"muted\">The last results are from the time since Auth started.</p>{}",
         result(|status| status.last_success_at),
         result(|status| status.last_failure_at),
-        change("Change email server")
+        if editable {
+            format!("<details class=\"reveal\"><summary>Change email server</summary>{}</details>", form("Change email server"))
+        } else {
+            OPERATOR.to_owned()
+        }
     )
 }
 
@@ -1579,17 +1568,6 @@ async fn apply_receipt(plan: Arc<dyn PlanExchange>, token: String, receipt: Stri
 
 // ── Admin: firm settings (#383) ──────────────────────────────────────────────
 
-#[derive(serde::Deserialize)]
-struct FirmNameForm {
-    name: String,
-}
-
-#[derive(serde::Deserialize)]
-struct FirmNameConfirm {
-    name: String,
-    review: String,
-}
-
 /// Pending admin confirmations, shared by firm name and invitation text. Each token is one-use,
 /// expires, and is bound to one session, one action and its exact values.
 #[derive(Default)]
@@ -1600,19 +1578,8 @@ pub struct FirmNameReviews {
 /// The action and values a confirmation covers. A token issued for one action never confirms another.
 #[derive(Clone, PartialEq, Eq)]
 enum Action {
-    Name(String),
     /// `None` restores the built-in invitation text.
     Invite(Option<(String, String)>),
-    Address {
-        address: String,
-        expected: Option<String>,
-    },
-    LawyerAdd(crate::firm_settings::LawyerDraft),
-    LawyerEdit {
-        id: String,
-        expected: crate::firm_settings::LawyerDraft,
-        new: crate::firm_settings::LawyerDraft,
-    },
     LawyerRemove {
         id: String,
         expected: crate::firm_settings::LawyerDraft,
@@ -1648,82 +1615,6 @@ impl FirmNameReviews {
         let Ok(mut pending) = self.pending.lock() else { return false };
         let Some(p) = pending.remove(token) else { return false };
         p.issued.elapsed() < REVIEW_TTL && p.session == session && p.action == *action
-    }
-}
-
-/// `POST /app/admin/firm/name` — step 1: validate and ask the admin to confirm. Nothing is written.
-/// 200 with the confirmation page; 422 with inline error on invalid input; 503 when no store.
-async fn firm_name(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<FirmNameForm>) -> Response {
-    let (token, _) = match admin_gate(&s, &headers).await {
-        Ok(t) => t,
-        Err(r) => return *r,
-    };
-    if !exact_origin(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
-    let firm = read_firm_name(&s).await;
-    if s.firm_settings.is_none() {
-        return firm_name_page(&s, &firm, StatusCode::SERVICE_UNAVAILABLE, Some("Firm settings store is unavailable."), &form.name);
-    }
-    let name = form.name.trim().to_owned();
-    if let Err(msg) = crate::firm_settings::validate_firm_name(&name) {
-        return firm_name_page(&s, &firm, StatusCode::UNPROCESSABLE_ENTITY, Some(msg), &form.name);
-    }
-    let Some(review) = s.firm_reviews.issue(session_tag(&token), Action::Name(name.clone())) else {
-        return firm_name_page(&s, &firm, StatusCode::SERVICE_UNAVAILABLE, Some("Could not start confirmation. Try again."), &form.name);
-    };
-    let body = format!(
-        "<h1>Confirm firm name</h1><section class=\"card\">\
-         <p>Save <strong>{}</strong> as the firm name? The change is recorded in the firm-name history.</p>\
-         <form method=\"post\" action=\"/app/admin/firm/name/confirm\" data-guard>\
-         <input type=\"hidden\" name=\"name\" value=\"{}\">\
-         <input type=\"hidden\" name=\"review\" value=\"{review}\">\
-         <p>{confirm_firm_name} <a href=\"/app/admin/firm\">Cancel</a></p></form></section>",
-        html_escape(&name),
-        html_escape(&name),
-        confirm_firm_name = Button::main("Confirm firm name").submit()
-    );
-    page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(&s, firm), &body)
-}
-
-/// `POST /app/admin/firm/name/confirm` — step 2: write only with a fresh, one-use token bound to this session and name.
-/// 200 with the saved page on success; 409 when the confirmation is stale, replayed or mismatched; 503 when save fails.
-async fn firm_name_confirm(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<FirmNameConfirm>) -> Response {
-    let (token, user_id) = match admin_gate(&s, &headers).await {
-        Ok(t) => t,
-        Err(r) => return *r,
-    };
-    if !exact_origin(&headers, &s.expected_hostname) {
-        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
-    }
-    let firm = read_firm_name(&s).await;
-    let Some(store) = s.firm_settings.as_ref() else {
-        return firm_name_page(&s, &firm, StatusCode::SERVICE_UNAVAILABLE, Some("Firm settings store is unavailable."), &form.name);
-    };
-    let name = form.name.trim().to_owned();
-    if let Err(msg) = crate::firm_settings::validate_firm_name(&name) {
-        return firm_name_page(&s, &firm, StatusCode::UNPROCESSABLE_ENTITY, Some(msg), &form.name);
-    }
-    if !s.firm_reviews.take(&form.review, &session_tag(&token), &Action::Name(name.clone())) {
-        return firm_name_page(
-            &s,
-            &firm,
-            StatusCode::CONFLICT,
-            Some("This confirmation has expired or does not match. Enter the firm name again."),
-            &form.name,
-        );
-    }
-    let store = store.clone();
-    let actor = user_id.clone();
-    let saved = name.clone();
-    let result = tokio::task::spawn_blocking(move || store.set_firm_name(&saved, &actor)).await;
-    match result {
-        Ok(Ok(_)) => {
-            // Log only the opaque actor id, never the name.
-            log::info!("firm name updated by {user_id}");
-            firm_name_saved(&s, &name)
-        }
-        _ => firm_name_page(&s, &firm, StatusCode::SERVICE_UNAVAILABLE, Some("Could not save firm name. Try again."), &form.name),
     }
 }
 
@@ -1888,7 +1779,7 @@ async fn invite_write(
 }
 
 /// Re-renders the invitation form with an error. Used for 409/422/503.
-/// shortcut: like `firm_name_page`, the error page omits the plan results; reconsider if UX needs them.
+/// shortcut: the error page omits the plan results; reconsider if UX needs them.
 async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str)>, why: &str) -> Response {
     let settings = read_invite_settings(s).await;
     let firm = read_firm_name(s).await;
@@ -1923,25 +1814,6 @@ enum InviteReadError {
     Unavailable,
 }
 
-/// Success page after a confirmed save. Renders only the Firm section; Plan, Sign and Security are not read here.
-fn firm_name_saved(s: &AppState, name: &str) -> Response {
-    let firm = FirmName::Set(name.to_owned());
-    let body = format!(
-        "<h1>Firm details</h1>{message}\
-         <p><a href=\"/app/admin/firm\">Back to Firm details</a></p>{}",
-        firm_settings_section_html(&firm, None, ""),
-        message = Message::good("Firm name saved.").id("firm-name-saved")
-    );
-    page(StatusCode::OK, "Firm details", "/app/admin/firm", &Shell::new(s, firm), &body)
-}
-
-/// Re-renders only the Firm section with an error. Used for 409/422/503.
-/// Plan, Sign and Security are not read here, so these steps make no remote TLS or destination request.
-fn firm_name_page(s: &AppState, firm: &FirmName, status: StatusCode, error: Option<&str>, submitted: &str) -> Response {
-    let body = format!("<h1>Firm details</h1>{}", firm_settings_section_html(firm, error, submitted));
-    page(status, "Firm details", "/app/admin/firm", &Shell::new(s, firm.clone()), &body)
-}
-
 /// Firm name as read for display. Distinguishes unset from unreadable, so a corrupt store never shows as unset.
 #[derive(Clone)]
 enum FirmName {
@@ -1949,41 +1821,6 @@ enum FirmName {
     Unset,
     Set(String),
     Unavailable,
-}
-
-fn firm_settings_section_html(name: &FirmName, error: Option<&str>, submitted: &str) -> String {
-    let problem = match name {
-        FirmName::NotConfigured => "<p>Firm settings are not configured.</p>".to_owned(),
-        FirmName::Unavailable => Message::bad("Firm name unavailable").to_string(),
-        FirmName::Unset | FirmName::Set(_) => String::new(),
-    };
-    // The field shows the saved name, unless the person must correct what they typed.
-    let value = match name {
-        FirmName::Set(saved) if error.is_none() => saved,
-        _ => submitted,
-    };
-    let error_html = match error {
-        None => String::new(),
-        Some(msg) => Message::bad(&html_escape(msg)).id("firm-name-error").to_string(),
-    };
-    let aria = if error.is_some() { " aria-describedby=\"firm-name-error\"" } else { "" };
-    format!(
-        "<section class=\"card\">\
-         {problem}{error_html}\
-         <form method=\"post\" action=\"/app/admin/firm/name\" data-guard>\
-         {field}\
-         <p>{save_firm_name}</p></form></section>",
-        field = field(
-            "firm-name",
-            "Firm name",
-            &format!(
-                "<input id=\"firm-name\" name=\"name\" type=\"text\" required maxlength=\"120\" autocomplete=\"off\" value=\"{}\"{aria}>",
-                html_escape(value)
-            ),
-            ""
-        ),
-        save_firm_name = Button::main("Save firm name").submit()
-    )
 }
 
 /// Hostname and IDs that support asks for. Nobody changes them on this page.

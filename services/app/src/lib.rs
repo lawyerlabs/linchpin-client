@@ -8,6 +8,7 @@ pub mod firm_settings;
 pub mod firm_sign;
 pub mod invite_template;
 pub mod licence;
+pub mod member_invite;
 pub mod people;
 pub mod plan;
 pub mod plugins;

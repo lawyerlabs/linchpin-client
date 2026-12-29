@@ -107,10 +107,33 @@ pub struct FirmSettings {
     /// Append-only audit of firm-details changes. Values are not stored here.
     #[serde(default)]
     pub details_history: Vec<FirmDetailsChange>,
+    /// Members who have an invitation and have not opened the app.
+    #[serde(default)]
+    pub member_invites: Vec<MemberInvite>,
+    /// Opaque user ids of the members who opened the app. They have no entry in `member_invites`.
+    #[serde(default)]
+    pub members_opened: Vec<String>,
 }
 
 /// Maximum number of lawyers on the roster.
 pub const MAX_LAWYERS: usize = 50;
+
+/// The details that one form shows and saves together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FirmDetails {
+    pub name: Option<String>,
+    pub address: Option<String>,
+    pub lawyers: Vec<Lawyer>,
+}
+
+/// An invitation to a member who has not opened the app yet. The first visit removes it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MemberInvite {
+    pub user_id: String,
+    /// Whether the mail server took the last invitation.
+    pub sent: bool,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
 
 /// One lawyer on the firm roster.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -244,23 +267,6 @@ impl FirmSettingsStore {
         self.commit(update(current))
     }
 
-    /// Sets the firm name and appends one history entry (actor and UTC time, no name)
-    /// in the same atomic write. Refuses invalid input before any write.
-    ///
-    /// Tradeoff: the history is kept in full, so the record grows with every change.
-    /// When the next change would push the record past `MAX_RECORD`, this returns
-    /// `TooLarge` and stores nothing. The audit is never truncated to make room.
-    pub fn set_firm_name(&self, name: &str, actor: &str) -> Result<FirmSettings, SettingsError> {
-        validate_firm_name(name).map_err(SettingsError::Invalid)?;
-        validate_actor(actor).map_err(SettingsError::Invalid)?;
-        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
-        let mut next = self.read()?;
-        next.firm_name = Some(name.to_owned());
-        next.firm_name_actor = Some(actor.to_owned());
-        next.firm_name_history.push(FirmNameChange { actor: actor.to_owned(), changed_at: system_now()? });
-        self.commit(next)
-    }
-
     /// Sets the invitation subject and message (`Some`), or resets to the built-in
     /// text (`None`). Appends one history entry (actor and UTC time, no text) in the
     /// same atomic write. Refuses invalid input before any write. Same cap rule as `set_firm_name`.
@@ -274,25 +280,6 @@ impl FirmSettingsStore {
         (next.invite_subject, next.invite_message) = text.unzip();
         next.invite_actor = Some(actor.to_owned());
         next.invite_history.push(InviteChange { actor: actor.to_owned(), changed_at: system_now()? });
-        self.commit(next)
-    }
-
-    /// Sets the firm address only if the stored address still equals `expected` (None = not set).
-    pub fn set_firm_address(&self, address: &str, expected: &Option<String>, actor: &str) -> Result<FirmSettings, SettingsError> {
-        let address = validate_address(address)?;
-        validate_actor(actor).map_err(SettingsError::Invalid)?;
-        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
-        let mut next = self.read()?;
-        if next.firm_address != *expected {
-            return Err(SettingsError::Stale);
-        }
-        next.firm_address = Some(address);
-        next.details_history.push(FirmDetailsChange {
-            action: "address_set".into(),
-            lawyer_id: None,
-            actor: actor.to_owned(),
-            changed_at: system_now()?,
-        });
         self.commit(next)
     }
 
@@ -318,53 +305,88 @@ impl FirmSettingsStore {
         self.commit(next)
     }
 
-    /// Adds a lawyer, returning the new settings and the opaque id. Refuses before any write.
-    pub fn add_lawyer(&self, draft: &LawyerDraft, actor: &str) -> Result<(FirmSettings, String), SettingsError> {
-        let draft = validate_lawyer(draft)?;
+    /// Saves the firm name, address and lawyers in one write, and adds a lawyer if there is one. Refuses with `Stale`
+    /// if the stored details are not `was`. The history gets one entry for each part that changed.
+    pub fn save_details(&self, was: &FirmDetails, new: FirmDetails, added: Option<&LawyerDraft>, actor: &str) -> Result<FirmSettings, SettingsError> {
         validate_actor(actor).map_err(SettingsError::Invalid)?;
+        let name = new.name.ok_or(SettingsError::Invalid("firm name must not be empty"))?;
+        validate_firm_name(&name).map_err(SettingsError::Invalid)?;
+        let address = new.address.as_deref().map(validate_address).transpose()?;
+        let mut lawyers = Vec::with_capacity(new.lawyers.len() + 1);
+        for lawyer in &new.lawyers {
+            lawyers.push(validate_lawyer(&LawyerDraft::from_lawyer(lawyer))?.to_lawyer(lawyer.id.clone()));
+        }
         let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
         let mut next = self.read()?;
-        if next.lawyers.len() >= MAX_LAWYERS {
-            return Err(SettingsError::InvalidField(ValidationError { field: "name", message: "The lawyer list is full.".into() }));
-        }
-        if next.lawyers.iter().any(|l| l.lso_number.eq_ignore_ascii_case(&draft.lso_number)) {
-            return Err(SettingsError::DuplicateLso);
-        }
-        let mut raw = [0u8; 16];
-        getrandom::fill(&mut raw).map_err(|e| SettingsError::Io(format!("getrandom: {e}")))?;
-        let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-        next.lawyers.push(draft.to_lawyer(id.clone()));
-        next.details_history.push(FirmDetailsChange {
-            action: "lawyer_added".into(),
-            lawyer_id: Some(id.clone()),
-            actor: actor.to_owned(),
-            changed_at: system_now()?,
-        });
-        Ok((self.commit(next)?, id))
-    }
-
-    /// Replaces one lawyer only if its stored values still equal `expected`. `Stale` on mismatch.
-    pub fn update_lawyer(&self, id: &str, expected: &LawyerDraft, new: &LawyerDraft, actor: &str) -> Result<FirmSettings, SettingsError> {
-        let new = validate_lawyer(new)?;
-        validate_actor(actor).map_err(SettingsError::Invalid)?;
-        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
-        let mut next = self.read()?;
-        let Some(current) = next.lawyers.iter().find(|l| l.id == id) else { return Err(SettingsError::Stale) };
-        if LawyerDraft::from_lawyer(current) != *expected {
+        let current = FirmDetails { name: next.firm_name.clone(), address: next.firm_address.clone(), lawyers: next.lawyers.clone() };
+        // This form neither removes a lawyer nor clears the address.
+        let same_ids = lawyers.iter().map(|l| &l.id).eq(current.lawyers.iter().map(|l| &l.id));
+        if current != *was || !same_ids || (address.is_none() && current.address.is_some()) {
             return Err(SettingsError::Stale);
         }
-        if next.lawyers.iter().any(|l| l.id != id && l.lso_number.eq_ignore_ascii_case(&new.lso_number)) {
+        let at = system_now()?;
+        let mut history = |action: &str, lawyer_id: Option<&str>| {
+            let change =
+                FirmDetailsChange { action: action.into(), lawyer_id: lawyer_id.map(str::to_owned), actor: actor.to_owned(), changed_at: at };
+            next.details_history.push(change);
+        };
+        if address != current.address {
+            history("address_set", None);
+        }
+        for (lawyer, _) in lawyers.iter().zip(&current.lawyers).filter(|(new, old)| new != old) {
+            history("lawyer_changed", Some(&lawyer.id));
+        }
+        if let Some(draft) = added {
+            if lawyers.len() >= MAX_LAWYERS {
+                return Err(SettingsError::InvalidField(ValidationError { field: "name", message: "The lawyer list is full.".into() }));
+            }
+            let mut raw = [0u8; 16];
+            getrandom::fill(&mut raw).map_err(|e| SettingsError::Io(format!("getrandom: {e}")))?;
+            let id: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+            history("lawyer_added", Some(&id));
+            lawyers.push(validate_lawyer(draft)?.to_lawyer(id));
+        }
+        let numbers: std::collections::BTreeSet<String> = lawyers.iter().map(|l| l.lso_number.to_ascii_lowercase()).collect();
+        if numbers.len() != lawyers.len() {
             return Err(SettingsError::DuplicateLso);
         }
-        let Some(pos) = next.lawyers.iter().position(|l| l.id == id) else { return Err(SettingsError::Stale) };
-        next.lawyers[pos] = new.to_lawyer(id.to_owned());
-        next.details_history.push(FirmDetailsChange {
-            action: "lawyer_changed".into(),
-            lawyer_id: Some(id.to_owned()),
-            actor: actor.to_owned(),
-            changed_at: system_now()?,
-        });
+        if current.name.as_ref() != Some(&name) {
+            next.firm_name = Some(name);
+            next.firm_name_actor = Some(actor.to_owned());
+            next.firm_name_history.push(FirmNameChange { actor: actor.to_owned(), changed_at: at });
+        }
+        next.firm_address = address;
+        next.lawyers = lawyers;
         self.commit(next)
+    }
+
+    /// Records whether the mail server took the last invitation to this member. A member who
+    /// opened the app waits for no invitation, so for them this writes nothing.
+    pub fn record_invite(&self, user_id: &str, sent: bool) -> Result<(), SettingsError> {
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        if next.members_opened.iter().any(|id| id == user_id) {
+            return Ok(());
+        }
+        next.member_invites.retain(|invite| invite.user_id != user_id);
+        next.member_invites.push(MemberInvite { user_id: user_id.to_owned(), sent, at: system_now()? });
+        self.commit(next).map(drop)
+    }
+
+    /// The member opened the app. The first visit ends an invitation, and a later visit writes nothing.
+    pub fn record_visit(&self, user_id: &str) -> Result<(), SettingsError> {
+        let opened = |settings: &FirmSettings| settings.members_opened.iter().any(|id| id == user_id);
+        if opened(&self.read()?) {
+            return Ok(());
+        }
+        let _guard = self.write.lock().map_err(|_| SettingsError::Io("settings lock poisoned".to_owned()))?;
+        let mut next = self.read()?;
+        if opened(&next) {
+            return Ok(());
+        }
+        next.member_invites.retain(|invite| invite.user_id != user_id);
+        next.members_opened.push(user_id.to_owned());
+        self.commit(next).map(drop)
     }
 
     /// Removes one lawyer only if its stored values still equal `expected`. `Stale` on mismatch.
@@ -618,6 +640,38 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// Changes one part and saves all of them, as the form does.
+    impl FirmSettingsStore {
+        fn details(&self) -> Result<FirmDetails, SettingsError> {
+            self.read().map(|s| FirmDetails { name: s.firm_name, address: s.firm_address, lawyers: s.lawyers })
+        }
+        fn set_firm_name(&self, name: &str, actor: &str) -> Result<FirmSettings, SettingsError> {
+            let was = self.details()?;
+            self.save_details(&was, FirmDetails { name: Some(name.into()), ..was.clone() }, None, actor)
+        }
+        fn set_firm_address(&self, address: &str, expected: &Option<String>, actor: &str) -> Result<FirmSettings, SettingsError> {
+            let was = FirmDetails { address: expected.clone(), ..self.details()? };
+            let name = was.name.clone().or(Some("Firm LLP".into()));
+            self.save_details(&was, FirmDetails { name, address: Some(address.into()), ..was.clone() }, None, actor)
+        }
+        fn add_lawyer(&self, draft: &LawyerDraft, actor: &str) -> Result<(FirmSettings, String), SettingsError> {
+            let was = self.details()?;
+            let new = FirmDetails { name: was.name.clone().or(Some("Firm LLP".into())), ..was.clone() };
+            let saved = self.save_details(&was, new, Some(draft), actor)?;
+            let id = saved.lawyers.last().unwrap().id.clone();
+            Ok((saved, id))
+        }
+        fn update_lawyer(&self, id: &str, expected: &LawyerDraft, new: &LawyerDraft, actor: &str) -> Result<FirmSettings, SettingsError> {
+            let with = |mut details: FirmDetails, draft: &LawyerDraft| {
+                let lawyer = details.lawyers.iter_mut().find(|l| l.id == id).unwrap();
+                *lawyer = draft.to_lawyer(id.into());
+                details
+            };
+            let was = with(self.details()?, expected);
+            self.save_details(&was, with(was.clone(), new), None, actor)
+        }
+    }
+
     fn tmpdir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("linchpin-fs-{}", std::process::id()));
         // Each test needs a unique subdir; include a random suffix.
@@ -849,7 +903,7 @@ mod tests {
         assert_eq!(before.len(), record_len(n));
         assert!(before.len() <= MAX_RECORD);
         // The next change adds one entry of the same width, so it must exceed the cap.
-        let err = store.set_firm_name("Kept LLP", &actor(n)).unwrap_err();
+        let err = store.set_firm_name("Next LLP", &actor(n)).unwrap_err();
         assert_eq!(err, SettingsError::TooLarge);
         // Refusal leaves the stored bytes and the decoded audit exactly as they were.
         assert_eq!(fs::read(&store.path).unwrap(), before, "refused write must not touch the record");
@@ -1093,6 +1147,49 @@ mod tests {
             "Email must look like name@example.com.",
         );
         assert_eq!(fs::read(&store.path).unwrap(), before);
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn one_save_records_only_the_parts_that_changed() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        let ada = draft("Ada", "12345A", "416-555-0100", "ada@example.com");
+        let first = FirmDetails { name: Some("Law LLP".into()), address: Some("1 Main St".into()), lawyers: vec![] };
+        store.save_details(&FirmDetails::default(), first, Some(&ada), "actor-a").unwrap();
+        let actions = |s: &FirmSettings| s.details_history.iter().map(|h| h.action.clone()).collect::<Vec<_>>();
+        let saved = store.read().unwrap();
+        assert_eq!((actions(&saved), saved.firm_name_history.len()), (vec!["address_set".to_owned(), "lawyer_added".to_owned()], 1));
+        let was = store.details().unwrap();
+        let same = store.save_details(&was, was.clone(), None, "actor-b").unwrap();
+        assert_eq!((actions(&same).len(), same.firm_name_history.len()), (2, 1), "nothing changed");
+        // The form cannot remove a lawyer or the address, also when the request says so.
+        for new in [FirmDetails { lawyers: vec![], ..was.clone() }, FirmDetails { address: None, ..was.clone() }] {
+            assert_eq!(store.save_details(&was, new, None, "actor-b").unwrap_err(), SettingsError::Stale);
+        }
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn an_invitation_stays_until_the_first_visit() {
+        let dir = tmpdir();
+        let store = FirmSettingsStore::open(&dir).unwrap();
+        store.record_invite("ada", false).unwrap();
+        store.record_invite("bo", true).unwrap();
+        store.record_invite("ada", true).unwrap();
+        let invites = store.read().unwrap().member_invites;
+        assert_eq!(invites.iter().map(|i| (i.user_id.as_str(), i.sent)).collect::<Vec<_>>(), [("bo", true), ("ada", true)]);
+        store.record_visit("bo").unwrap();
+        // A member who has no invitation is recorded too.
+        store.record_visit("cy").unwrap();
+        let before = fs::read(&store.path).unwrap();
+        store.record_visit("bo").unwrap();
+        assert_eq!(fs::read(&store.path).unwrap(), before, "a later visit writes nothing");
+        assert_eq!(store.read().unwrap().member_invites.len(), 1);
+        for id in ["bo", "cy"] {
+            store.record_invite(id, false).unwrap();
+        }
+        assert_eq!(fs::read(&store.path).unwrap(), before, "a person who uses Linchpin does not wait for an invitation");
         fs::remove_dir_all(dir).ok();
     }
 

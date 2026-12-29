@@ -283,6 +283,8 @@ pub(super) struct Reply {
     pub(super) status: StatusCode,
     pub(super) cookies: Vec<String>,
     pub(super) csrf: Option<String>,
+    /// The header that tells the application page about a notice that did not go out.
+    pub(super) notice_failed: bool,
     pub(super) body: String,
 }
 
@@ -298,8 +300,9 @@ pub(super) async fn send(router: &Router, method: &str, path: &str, headers: &[(
         response.headers().get_all(header::SET_COOKIE).iter().map(|value| value.to_str().unwrap().split(';').next().unwrap().to_owned()).collect();
     let csrf = response.headers().get("x-csrf-token").map(|value| value.to_str().unwrap().to_owned());
     let status = response.status();
+    let notice_failed = response.headers().get("x-linchpin-notice").is_some_and(|value| value == "failed");
     let body = String::from_utf8(to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
-    Reply { status, cookies, csrf, body }
+    Reply { status, cookies, csrf, notice_failed, body }
 }
 
 /// Opens the page: the pre-auth cookie and the form proof bound to it.

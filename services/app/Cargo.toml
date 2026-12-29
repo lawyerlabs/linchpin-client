@@ -45,6 +45,7 @@ log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
+flate2 = "1"
 base64 = { workspace = true }
 getrandom = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }

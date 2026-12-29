@@ -5,6 +5,8 @@ entry point.
 
 **Date:** 2026-12-18
 
+**Amended (proposed):** 2026-12-28 — [OCR engine](#amendment-ocr-engine-2026-12-28)
+
 ## Context
 
 Firm staff want to turn a PDF or DOCX into Markdown they can read, search or paste into other tools. Today no app in this workspace does this.
@@ -94,3 +96,65 @@ Synthetic fixtures only, created for this repo with provenance recorded. Tests a
 - Whether to ship the identifier warning in v1, and its exact pattern list.
 - Exact limit values for `set_max_text_chars` and `set_max_memory_bytes`.
 - OCR model set and languages to ship (detection + recognition + dictionary per language), model provenance and licence record, and the CPU floor below which OCR reports `unavailable`. Model download is user-initiated only, following the Capture STT pattern.
+
+## Amendment: OCR engine (2026-12-28)
+
+**Status:** Proposed. The owner agreed to the direction on 2026-12-28. Merging this text approves the decision, not a release. The gates below apply first.
+
+### Context
+
+[A comparison on synthetic pages](../../../investigations/ocr-engine-comparison/EVIDENCE.md) tested the engine of decision 4. It found two problems:
+
+- **It drops text without a warning.** On a clean page with 0.6 degrees of tilt, it read 8 of 45 facts, such as names and amounts. At 1 degree it read none. The user sees only the usual "approximate" note. This breaks the rule that an incomplete result never looks complete.
+- **It is slow.** Fifty dense scanned pages took about 15 minutes. The [browser specification](../../specs/staff-browser-conversion.md) proposes a limit of 5 minutes.
+
+Indra Tiny read all 45 facts on the same tilted page, and 50 pages in 17 seconds. It also rebuilds tables. It is Apache-2.0, and its models are about 1 MB together.
+
+[A later test on real scans](../../../investigations/ocr-engine-comparison/EVIDENCE.md#real-scans) agrees. On 30 typed or printed historic pages, Indra Tiny made fewer errors than the engine of decision 4. It also showed two faults of Indra Tiny: images that hold two pages with different tilts, and narrow columns.
+
+### Decision
+
+1. **Engine.** Replace the OCR part of decision 4 with Indra Tiny (`datalab-to/indra-tiny`, at one fixed revision with checked file hashes). `pdf_oxide` still reads the text layer and the images of a PDF. Its OCR and `tract` are removed.
+2. **Runtime.** Run the models with ONNX Runtime on the processor. This changes the "no C++ runtime, no `ort`" part of decision 4. The library ships with the release and loads from a fixed path. The download features of the `ort` crate stay off, and `doc-convert` still makes no network call.
+3. **Rust only.** Write the steps around the models in Rust, in `doc-convert`. The Indra code is Apache-2.0, so it can be ported with its notices and an `ATTRIBUTION.md` row. Do not ship Python.
+4. **One internal boundary.** The engine takes an image and returns lines, boxes, tables and confidence. The rest of `doc-convert`, and the app, do not depend on the engine. Each result names the engine and its version.
+5. **No silent loss.** If the engine finds a line but does not read it, the page gets a note. This applies to every engine.
+6. **On or off.** The models ship with the release, so Setup needs no download. An administrator can turn OCR off for the firm. Scanned pages then show "not read", with the reason.
+7. **A choice of engine comes later.** Setup gets a choice only when a second engine passes the same gates. The list holds only engines that Linchpin tested and signed. It does not accept a model file from the firm. The administrator chooses for the whole firm. An OCR service outside the firm host stays out of scope.
+
+### Gates before release
+
+- Tests with real scans that hold no client data, including poor copies and office scanner output. The historic pages in the evidence do not pass this gate: modern leases, court forms and office scans are still necessary.
+- An image that holds two pages is split and each page is read alone. If the split is not certain, the page gets a note.
+- A page with narrow columns has the correct reading order, or gets a note to check the order. Confidence does not find this fault.
+- A page with many lines of low confidence gets a note that it can be handwritten or not clear. Set the limit from test pages, not by estimate.
+- A tilt test from 0 to 3 degrees, in the automatic tests.
+- The Rust version gives the same text as the Python version on the synthetic pages.
+- A correct result, or a clear mark, for table cells with more than one line. In the comparison, Indra Tiny put the second line of some cells in a separate row.
+- The licence check of rule 26 for `ort`, ONNX Runtime and its bundled parts, and the models, with notices recorded.
+- A review of the C++ library: only our fixed models and decoded pixels reach it, never a file from a user. Set limits for image size, memory and threads.
+- Time and memory measured again on each supported host.
+
+Until these gates pass, do not offer OCR to staff.
+
+### Changes to the acceptance checks
+
+- "The crate's dependency tree contains no network client (no `ureq`, `ort` or other download path)" becomes: no network client and no download path. `ort` is permitted without its download features.
+- "The crate has no `unsafe` block" stays. If loading the library needs `unsafe` in our code, it needs its own decision first.
+
+### Alternatives
+
+- **Repair the current engine.** The tilt fault is in `pdf_oxide`. We do not patch upstream crates, and a repair does not fix the speed or give tables.
+- **Keep the current models and use ONNX Runtime.** They read the tilted page. They took 8 to 9 seconds for a dense page, against 1 to 2 seconds, and they give no tables.
+- **Indra Tiny on `tract`.** This avoids C++. Only one of six models loaded, and only after a change to the files. Review it again if `tract` adds the missing functions.
+- **The main Indra OCR model, or OCRia-nano from LiteParse.** Their licences limit commercial use and are not on the allowlist.
+- **LiteParse with Tesseract.** It adds PDFium, Tesseract and an HTTP client. The reasons in "Alternatives rejected" still apply.
+- **LightOnOCR-3-0.8B.** It is Apache-2.0, but about 1 GB in its 8-bit form. It was not tested. It is a candidate for a second engine for difficult pages.
+
+### Consequences
+
+- The release grows by the ONNX Runtime library, about 35 MB on Linux x86-64. Each supported system needs its own copy.
+- `ort` 2 is still a release candidate. Pin the exact version, and plan for changes.
+- Indra Tiny reads printed Latin text only. Handwriting stays unsupported.
+- We own the ported steps, and must check each new Indra version before we use it.
+- Low confidence is a useful sign of handwriting or a bad page. High confidence does not prove that the text is correct, so the user must still check scanned text against the original page.

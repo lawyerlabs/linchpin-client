@@ -1,6 +1,6 @@
 //! The browser Share proxy against the real Auth delegate handler and store (F1).
 //! The Share side asks Auth to admit each forwarded token, as Share does. All fixtures are synthetic.
-use super::{HOST, ORIGIN, SHARE_ID, Stub};
+use super::{HOST, ORIGIN, SHARE_ID, Stub, module_files};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,7 +9,7 @@ use axum::{
 };
 use linchpin_app::{
     router::{AppState, ShareState, routes},
-    share::{ForwardError, ModuleFiles, Reply, ShareExchange, ShareForward, Upstream},
+    share::{ForwardError, Reply, ShareExchange, ShareForward, Upstream},
 };
 use linchpin_auth_client::{Result as AuthResult, Secret, map_status};
 use linchpin_auth_server::{
@@ -140,7 +140,7 @@ fn world() -> World {
             }),
             forward: share.clone(),
             public_origin: "https://share.firm.example".into(),
-            files: Arc::new(ModuleFiles { js: "js".into(), wasm: "\0asm".into() }),
+            files: Arc::new(module_files("js")),
         })),
         sign: None,
         licence: None,

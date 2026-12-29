@@ -6,7 +6,7 @@
 //! for exactly those request bytes. Plugin text is always shown as plain text.
 
 use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, is_draft, valid_digest, valid_id};
-use super::ui::{Button, Message, field};
+use super::ui::{Button, Message, empty, field};
 use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigation, page, session_tag};
 use crate::plugins::{PluginExchange, Upstream};
 use crate::share::{ForwardError, Method, Reply};
@@ -226,14 +226,14 @@ async fn list(State(s): State<AppState>, RawQuery(query): RawQuery, headers: Hea
     let rows = usable
         .iter()
         .filter(|entry| app.is_none_or(|(id, _)| entry.apps.iter().any(|declared| declared == id)))
-        .map(|entry| format!("<li><a href=\"{HOME}/{}\">{}</a> ({})</li>", entry.package, html_escape(&entry.label), entry.package))
+        .map(|entry| format!("<li><a href=\"{HOME}/{}\">{}</a></li>", entry.package, html_escape(&entry.label)))
         .collect::<String>();
     let place = app.map_or(String::new(), |(_, name)| format!(" for {name}"));
     let mut body = if rows.is_empty() {
         let next = if staff.admin { "Give yourself access in Manage plugins." } else { "Ask your administrator for access." };
-        format!("<p>You cannot use any plugins{place} yet. {next}</p>")
+        empty(&format!("You cannot use any plugins{place} yet. {next}"))
     } else {
-        format!("<ul>{rows}</ul>")
+        format!("<ul class=\"settings-list\">{rows}</ul>")
     };
     if app.is_some() {
         body.push_str(&format!("<p><a href=\"{HOME}\">All plugins</a></p>"));
@@ -419,6 +419,8 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
     let status = state.notice.as_ref().map_or(StatusCode::OK, |(_, notice)| notice.status);
     let mut notice = state.notice;
     let mut pane = String::new();
+    // A page has one main button: the first action.
+    let mut look: fn(&str) -> Button = Button::main;
     for (at, control) in manifest.pane().iter().enumerate() {
         pane.push_str(&match control {
             Control::Text { id, label } => input_html(&field_name(id), label, None, state.values, false),
@@ -432,7 +434,10 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
                 format!(
                     "<p>{} \
                      <span id=\"to-{at}\">{effect} <code>{destination}</code>.</span></p>",
-                    Button::main(label).sends("run", action).attr("aria-describedby", &format!("to-{at}")).disabled(view.setup_required)
+                    std::mem::replace(&mut look, Button::soft)(label)
+                        .sends("run", action)
+                        .attr("aria-describedby", &format!("to-{at}"))
+                        .disabled(view.setup_required)
                 )
             }
             Control::Status { label, action } => {
@@ -455,10 +460,9 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
         String::new()
     };
     let body = format!(
-        "<p>{} version {}. Nothing is sent to the plugin until you press an action button.</p>{setup}{result}\
+        "<p>This is version {}. Nothing is sent to the plugin until you press an action button.</p>{setup}{result}\
          <form method=\"post\" action=\"{HOME}/{}\" data-guard><input type=\"hidden\" name=\"revision\" value=\"{}\">{pane}</form>\
          <p><a href=\"{HOME}\">Back to Plugins</a></p>",
-        html_escape(manifest.id()),
         html_escape(manifest.version()),
         manifest.id(),
         view.revision,
