@@ -121,7 +121,7 @@ async fn model_test_enforces_access_and_never_returns_text() {
                 if n == 3 {
                     return "x".repeat(1024 * 1024 + 1);
                 }
-                "data: {\"choices\":[{\"delta\":{\"content\":\"private-marker\"}}]}\n\ndata: [DONE]\n\n".to_owned()
+                "data: {\"choices\":[{\"delta\":{\"content\":\"private-marker\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_owned()
             }),
         )
     };
@@ -256,7 +256,7 @@ async fn test_result_requires_current_admin_and_chat_grant() {
                     async move {
                         started.notify_one();
                         release.notified().await;
-                        "data: {\"choices\":[{\"delta\":{\"content\":\"private-marker\"}}]}\n\ndata: [DONE]\n\n"
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"private-marker\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
                     }
                 }),
             )

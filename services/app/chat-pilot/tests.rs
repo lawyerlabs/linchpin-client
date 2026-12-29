@@ -59,7 +59,7 @@ async fn fixture_with_state(
                 };
                 (
                     [(header::CONTENT_TYPE, "text/event-stream")],
-                    format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{answer}\"}}}}]}}\n\ndata: [DONE]\n\n"),
+                    format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{answer}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"),
                 )
             }
         }),
