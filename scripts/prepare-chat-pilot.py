@@ -56,6 +56,13 @@ change(
     + "\n"
     + dependency("linchpin-html"),
 )
+change(
+    app + "Cargo.toml",
+    "[dev-dependencies]",
+    '[dev-dependencies]\nlinchpin-mcp-client = { path = '
+    + json.dumps(str(libs / "mcp-client"))
+    + " }",
+)
 router = app + "src/router.rs"
 change(router, "mod capture;", "mod capture;\nmod chat;")
 change(
@@ -71,7 +78,8 @@ change(
 shutil.copy2(root / app / "chat-pilot/chat.rs", root / app / "src/router/chat.rs")
 (root / app / "src/router/chat").mkdir(exist_ok=True)
 shutil.copy2(root / app / "chat-pilot/saved.rs", root / app / "src/router/chat/saved.rs")
-shutil.copy2(root / app / "chat-pilot/samples.rs", root / app / "src/router/chat/samples.rs")
+for module in ["samples", "tools"]:
+    shutil.copy2(root / app / f"chat-pilot/{module}.rs", root / app / f"src/router/chat/{module}.rs")
 shutil.copy2(root / app / "chat-pilot/tests.rs", root / app / "tests/it/chat.rs")
 change(app + "tests/it/main.rs", "mod assistant;", "mod assistant;\nmod chat;")
 change(app + "tests/it/draft.rs", "struct Desk {", "pub(super) struct Desk {")

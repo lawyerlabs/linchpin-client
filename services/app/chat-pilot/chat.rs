@@ -14,6 +14,8 @@ use axum::{
 };
 mod samples;
 mod saved;
+#[cfg(test)]
+mod tools;
 use linchpin_assistant::Skill;
 use linchpin_auth_client::Secret;
 use linchpin_chat::{Attempt, Outcome as RunOutcome, Phase, Session, Stop, TokenBudget, Turn};
