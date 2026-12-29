@@ -18,7 +18,7 @@ use linchpin_assistant::Skill;
 use linchpin_auth_client::Secret;
 use linchpin_chat::{Attempt, Outcome as RunOutcome, Phase, Session, Stop, TokenBudget, Turn};
 use linchpin_guard::Pipeline;
-use linchpin_html::conversation::{composer, utterance};
+use linchpin_html::conversation::{artifact, composer, generation, utterance};
 use samples::{AGREEMENT, SAMPLES, Sample};
 use saved::{Action, Archive, Outcome};
 use std::{
@@ -122,6 +122,7 @@ struct Thread {
     active: Option<Active>,
     status: Status,
     feedback: Option<&'static str>,
+    reuse_notice: bool,
     input_bytes: usize,
     answer_bytes: usize,
     searches: usize,
@@ -157,6 +158,7 @@ impl Thread {
             active: None,
             status: Status::Empty,
             feedback: None,
+            reuse_notice: false,
             input_bytes: 0,
             answer_bytes: 0,
             searches: 0,
@@ -450,6 +452,7 @@ impl Thread {
         let replay = input.action == "send" && self.requests.contains(&input.request);
         if matches!(input.action.as_str(), "refresh" | "keep") && input.request == self.nonce && input.revision <= self.history.revision() {
             self.matches = None;
+            self.reuse_notice = false;
             self.draft = input.question;
             return Ok(None);
         }
@@ -457,7 +460,19 @@ impl Thread {
             return Err(Code::CONFLICT);
         }
         self.matches = None;
+        self.reuse_notice = false;
         match input.action.as_str() {
+            action if action.starts_with("reuse-") && self.active.is_none() => {
+                let index =
+                    action.strip_prefix("reuse-").and_then(|n| n.parse::<usize>().ok()).and_then(|n| n.checked_sub(1)).ok_or(Code::BAD_REQUEST)?;
+                let earlier = self.history.turns().nth(index).ok_or(Code::BAD_REQUEST)?.question.clone();
+                if input.question.is_empty() {
+                    self.draft = earlier;
+                } else {
+                    self.draft = input.question;
+                    self.reuse_notice = true;
+                }
+            }
             "save" => {
                 *private = Some(Action::save(self)?);
                 self.draft = input.question;
@@ -576,11 +591,18 @@ impl Thread {
                     compared = true;
                     turns.push_str(&answer);
                 }
-                Ok(Skill::Draft | Skill::Redact) => turns.push_str(&format!(
-                    "<details open><summary>Proposal for review</summary>{answer}<p>No document was changed. Check the text before copying it.</p></details>")),
-                _ => turns.push_str(&answer)
+                Ok(Skill::Draft | Skill::Redact) => {
+                    turns.push_str(&artifact("Proposal for review", &turn.answer));
+                    turns.push_str("<p>No document was changed. Check the text before copying it.</p>");
+                }
+                _ => turns.push_str(&answer),
             }
             let number = position + 1;
+            let reuse = Button::quiet(&format!("Reuse question {number}"))
+                .sends("action", &format!("reuse-{number}"))
+                .attr("form", "chat-question")
+                .attr("formnovalidate", "");
+            turns.push_str(&reuse.to_string());
             let review = Button::quiet(&format!("Review answer {number} in new tab")).sends("action", &format!("review-{number}"));
             turns.push_str(&format!(r#"<form method="post" action="{HOME}" target="_blank" rel="noopener">{}<input type="hidden" name="source" value="{}">{review}</form>"#, self.controls(), self.sample.id));
             for (index, (title, _)) in self.sample.passages.iter().enumerate() {
@@ -599,14 +621,19 @@ impl Thread {
             turns.push_str(&utterance("You", &active.question));
         }
         let status = match self.status {
-            Status::Empty if self.sample.id == AGREEMENT.id => Message::info("Try asking “How much notice is required?”"),
-            Status::Empty => Message::info("Review the selected sample before sending a question."),
-            Status::Pending => Message::info("Waiting for the model. Check for an answer or stop."),
-            Status::Complete => Message::good("Answer ready. Check the cited passage before relying on it."),
-            Status::Cancelled => Message::info("Stopped. The interrupted exchange is excluded."),
-            Status::Invalid => Message::warn("The answer or citation was invalid. Nothing was added."),
-            Status::Failed => Message::bad("The model could not complete the request."),
-            Status::Timeout => Message::warn("The model did not answer in time."),
+            Status::Empty if self.sample.id == AGREEMENT.id => Message::info("Try asking “How much notice is required?”").to_string(),
+            Status::Empty => Message::info("Review the selected sample before sending a question.").to_string(),
+            Status::Pending => generation("Generating answer", "Waiting for the model. Check for an answer or stop."),
+            Status::Complete => Message::good("Answer ready. Check the cited passage before relying on it.").to_string(),
+            Status::Cancelled => Message::info("Stopped. The interrupted exchange is excluded.").to_string(),
+            Status::Invalid => Message::warn("The answer or citation was invalid. Nothing was added.").to_string(),
+            Status::Failed => Message::bad("The model could not complete the request.").to_string(),
+            Status::Timeout => Message::warn("The model did not answer in time.").to_string(),
+        };
+        let reuse_notice = if self.reuse_notice {
+            Message::warn("Clear the current question before reusing an earlier one.").focused().to_string()
+        } else {
+            String::new()
         };
         let label = html_escape(label);
         let buttons = if self.active.is_some() {
@@ -683,8 +710,8 @@ impl Thread {
             results.push_str("</p>");
         }
         format!(
-            r#"<div role="status">{status}</div>{saved}{turns}{passages}
-        {scope}{history}{skills}<form action="{PANEL}" method="post" autocomplete="off">
+            r#"{status}{reuse_notice}{saved}{turns}{passages}
+        {scope}{history}{skills}<form id="chat-question" action="{PANEL}" method="post" autocomplete="off">
         {controls}<label><input type="checkbox" name="source" value="{source}" checked required> Include the selected sample</label>
         {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}{private}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>{choose}"#
         )

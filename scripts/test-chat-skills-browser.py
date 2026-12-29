@@ -57,6 +57,7 @@ def send(page, question, marker):
     expect(button).to_be_focused()
     button.press("Enter")
     expect(page.get_by_role("button", name="Check answer")).to_be_visible()
+    expect(page.get_by_role("progressbar", name="Generating answer")).to_be_visible()
     for _ in range(100):
         check = page.get_by_role("button", name="Check answer")
         if not check.count():
@@ -66,6 +67,7 @@ def send(page, question, marker):
             break
         field.page.wait_for_timeout(100)
     expect(page.get_by_text(marker, exact=True)).to_be_visible()
+    expect(page.get_by_role("progressbar", name="Generating answer")).to_have_count(0)
 
 
 def open_source(page, panel):
@@ -173,6 +175,15 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         expect(panel.get_by_role("textbox", name="Question")).to_have_value("Return to this question")
         send(panel, "Which clause says that?", "Clause 12 requires written notice [1].")
         open_source(page, panel)
+        field = panel.get_by_role("textbox", name="Question")
+        panel.get_by_role("button", name="Reuse question 1", exact=True).click()
+        expect(panel.get_by_text("Clear the current question before reusing an earlier one.")).to_be_visible()
+        expect(field).to_have_value("Return to this question")
+        field.fill("")
+        panel.get_by_role("button", name="Reuse question 1", exact=True).click()
+        expect(field).to_have_value("How much notice is required?")
+        panel.get_by_text("Temporary usage", exact=True).click()
+        expect(panel.get_by_text("2 of 32 sends reserved", exact=False)).to_be_visible()
         panel.locator('a[href="#passage-1"]').last.click()
         expect(panel.locator("#passage-1 blockquote")).to_be_visible()
         capture(page, f"cited-{width}")

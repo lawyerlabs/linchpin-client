@@ -123,6 +123,12 @@ async fn two_sends_across_views() {
     assert!(ask(&app, PANEL, "", 200).await.contains(">clause</textarea>"));
     ask(&app, PANEL, &fields(&panel, "send", "clause"), 200).await;
     let done = wait(&app, "2 completed").await;
+    ask(&app, PANEL, &fields(&panel, "reuse-1", ""), 409).await;
+    ask(&app, PANEL, &fields(&done, "reuse-3", ""), 400).await;
+    let preserved = ask(&app, PANEL, &fields(&done, "reuse-1", "unsent"), 200).await;
+    assert!(preserved.contains(">unsent</textarea>"));
+    let reused = ask(&app, PANEL, &fields(&done, "reuse-1", ""), 200).await;
+    assert!(reused.contains(">notice</textarea>"));
     ask(&app, HOME, &fields(&panel, "review-1", ""), 409).await;
     ask(&app, HOME, &fields(&done, "review-3", ""), 400).await;
     ask(&app, HOME, &fields(&done, "review-1", "forged"), 400).await;
