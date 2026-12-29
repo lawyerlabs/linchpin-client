@@ -223,7 +223,7 @@ async fn assistant_identity(state: &AppState, headers: &HeaderMap) -> Result<(St
 
 /// Real (loopback) runs require a verified `chat` module grant (ADR 0019),
 /// read from the Share plan snapshot. Fail closed on any error.
-async fn assistant_entitled(state: &AppState, assistant: &AssistantState, session: Secret) -> bool {
+pub(crate) async fn assistant_entitled(state: &AppState, assistant: &AssistantState, session: Secret) -> bool {
     if !matches!(assistant.mode, AssistantMode::Loopback { .. }) {
         return true;
     }

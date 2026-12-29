@@ -30,7 +30,7 @@ pub(super) fn example(name: &str) -> String {
     let (left, middle, right, title, tool) = if draft {
         (
             "<p>Example case</p><p>Notice letter</p>",
-            format!("<h2>Notice of termination</h2><p>Dear recipient,</p><p>We write regarding the agreement.</p>"),
+            "<h2>Notice of termination</h2><p>Dear recipient,</p><p>We write regarding the agreement.</p>".to_owned(),
             thread,
             "Draft",
             "Assistant",
