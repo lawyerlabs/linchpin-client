@@ -309,7 +309,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
         let thread = all.get_mut(&key).ok_or(Code::GONE)?;
         let before = thread.id.clone();
         if let Some(input) = &form
-            && (matches!(input.action.as_str(), "save" | "copies") || input.action.starts_with("delete-"))
+            && (matches!(input.action.as_str(), "save" | "copies") || Action::is_management(&input.action))
             && store.archive.is_none()
         {
             return Err(Code::FORBIDDEN);
@@ -452,7 +452,7 @@ impl Thread {
                 *private = Some(Action::List);
                 self.draft = input.question;
             }
-            action if action.starts_with("delete-") => *private = Some(Action::Delete(action[7..].to_owned())),
+            action if Action::is_management(action) => *private = Some(Action::from_form(action, input.question)?),
             "find" if !input.question.is_empty() && input.question.len() <= 128 => {
                 let term = input.question.to_lowercase();
                 self.matches = Some(

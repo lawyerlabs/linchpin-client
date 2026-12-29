@@ -44,3 +44,17 @@ For the optional browser walkthrough, start the synthetic Draft test server
 with the database path and retention days set for that process. Give it a
 fresh, empty database and pass `--private-copies` to the browser script.
 The check saves, clears, reopens and deletes its own sample at each width.
+
+## Managing copies
+
+Search checks the title, sample label and completed exchanges in active and
+archived copies for the current account. Rename, pin, archive and unarchive
+leave the original expiry intact. Archived copies count toward the ten-copy
+limit. Delete removes a copy from both lists and search. These actions never
+send a prompt. The browser walkthrough exercises them at each width.
+
+Back up the disposable database before upgrading. On first access the pilot
+adds title, pin and archive columns in one transaction. To roll back, stop
+the pilot and restore the pre-upgrade file under the same retention policy.
+Older binaries cannot insert into the expanded table. Restoring an old file
+loses later edits and may restore deletions, so prefer discarding test data.

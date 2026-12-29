@@ -1,6 +1,6 @@
 //! Private copies of completed synthetic turns. This database belongs to one firm.
 use super::{Button, Code, Thread, html_escape, utterance};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Clone)]
@@ -12,6 +12,11 @@ pub(super) struct Archive {
 pub(super) enum Action {
     Save(String, String, String),
     List,
+    ListArchived,
+    Search(String),
+    Rename(String, String),
+    Pin(String, bool),
+    Archive(String, bool),
     Delete(String),
 }
 
@@ -23,6 +28,35 @@ impl Action {
         }
         let text = serde_json::to_string(&turns).map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
         Ok(Self::Save(thread.id.clone(), thread.sample.label.to_owned(), text))
+    }
+
+    pub(super) fn is_management(action: &str) -> bool {
+        matches!(action, "search-copies" | "active-copies" | "archived-copies")
+            || action.split_once('-').is_some_and(|(verb, _)| matches!(verb, "rename" | "pin" | "unpin" | "archive" | "unarchive" | "delete"))
+    }
+
+    pub(super) fn from_form(action: &str, value: String) -> Result<Self, Code> {
+        let valid_text = |limit| !value.trim().is_empty() && value.len() <= limit && !value.chars().any(char::is_control);
+        match action {
+            "search-copies" if valid_text(128) => return Ok(Self::Search(value)),
+            "active-copies" => return Ok(Self::List),
+            "archived-copies" => return Ok(Self::ListArchived),
+            _ => {}
+        }
+        let (verb, id) = action.split_once('-').ok_or(Code::BAD_REQUEST)?;
+        if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')) {
+            return Err(Code::BAD_REQUEST);
+        }
+        let id = id.to_owned();
+        match verb {
+            "rename" if valid_text(120) => Ok(Self::Rename(id, value)),
+            "pin" => Ok(Self::Pin(id, true)),
+            "unpin" => Ok(Self::Pin(id, false)),
+            "archive" => Ok(Self::Archive(id, true)),
+            "unarchive" => Ok(Self::Archive(id, false)),
+            "delete" => Ok(Self::Delete(id)),
+            _ => Err(Code::BAD_REQUEST),
+        }
     }
 }
 
@@ -51,18 +85,31 @@ impl Archive {
     }
 
     fn open(&self) -> rusqlite::Result<Connection> {
-        let db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
-        db.execute_batch(
-            "PRAGMA secure_delete=ON;
-            CREATE TABLE IF NOT EXISTS chat_copies (
+        let mut db = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW)?;
+        db.execute_batch("PRAGMA secure_delete=ON;")?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS chat_copies (
             firm TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL,
             sample TEXT NOT NULL, turns TEXT NOT NULL, saved INTEGER NOT NULL, expires INTEGER NOT NULL,
+            title TEXT, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(firm,owner,id));",
         )?;
-        if self.days > 0 {
-            db.execute("UPDATE chat_copies SET expires=saved+?1 WHERE expires>saved+?1", [i64::from(self.days) * 86400])?;
+        // The original snapshot table has only the seven required fields.
+        let has_title: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_copies') WHERE name='title')", [], |row| row.get(0))?;
+        if !has_title {
+            tx.execute_batch(
+                "ALTER TABLE chat_copies ADD COLUMN title TEXT;
+                ALTER TABLE chat_copies ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE chat_copies ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
+            )?;
         }
-        db.execute("DELETE FROM chat_copies WHERE expires<=unixepoch()", [])?;
+        if self.days > 0 {
+            tx.execute("UPDATE chat_copies SET expires=saved+?1 WHERE expires>saved+?1", [i64::from(self.days) * 86400])?;
+        }
+        tx.execute("DELETE FROM chat_copies WHERE expires<=unixepoch()", [])?;
+        tx.commit()?;
         Ok(db)
     }
 
@@ -83,8 +130,8 @@ impl Archive {
         match action {
             Action::Save(id, sample, turns) => {
                 let changed = db.execute(
-                    "INSERT INTO chat_copies SELECT ?1,?2,?3,?4,?5,unixepoch(),unixepoch()+?6
-                    WHERE (SELECT count(*) FROM chat_copies WHERE firm=?1 AND owner=?2 AND id<>?3)<10
+                    "INSERT INTO chat_copies (firm,owner,id,sample,turns,saved,expires) SELECT ?1,?2,?3,?4,?5,unixepoch(),unixepoch()+?6
+                    WHERE (SELECT count(*) FROM chat_copies WHERE firm=?1 AND owner=?2 AND id<>?3 AND expires>unixepoch())<10
                     ON CONFLICT(firm,owner,id) DO UPDATE SET turns=excluded.turns, sample=excluded.sample",
                     params![firm, owner, id, sample, turns, i64::from(self.days) * 86400],
                 )?;
@@ -94,36 +141,116 @@ impl Archive {
                 Ok("<p role=\"status\">Private copy saved. Updates keep the original expiry.</p>".into())
             }
             Action::Delete(id) => {
-                db.execute("DELETE FROM chat_copies WHERE firm=?1 AND owner=?2 AND id=?3", params![firm, owner, id])?;
-                Ok("<p role=\"status\">Private copy removed.</p>".into())
+                let changed =
+                    db.execute("DELETE FROM chat_copies WHERE firm=?1 AND owner=?2 AND id=?3 AND expires>unixepoch()", params![firm, owner, id])?;
+                Ok(update_notice(changed, "Private copy removed."))
             }
-            Action::List => {
-                let mut stmt = db.prepare(
-                    "SELECT id,sample,turns,datetime(expires,'unixepoch') FROM chat_copies
-                    WHERE firm=?1 AND owner=?2 AND expires>unixepoch() ORDER BY saved DESC LIMIT 10",
+            Action::Rename(id, title) => {
+                let changed = db.execute(
+                    "UPDATE chat_copies SET title=?4 WHERE firm=?1 AND owner=?2 AND id=?3 AND expires>unixepoch()",
+                    params![firm, owner, id, title],
                 )?;
-                let mut rows = stmt.query(params![firm, owner])?;
-                let mut html = String::new();
-                while let Some(row) = rows.next()? {
-                    let id: String = row.get(0)?;
-                    let sample = html_escape(&row.get::<_, String>(1)?);
-                    let turns: Vec<(String, String)> = serde_json::from_str(&row.get::<_, String>(2)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    let expires = html_escape(&row.get::<_, String>(3)?);
-                    html.push_str(&format!("<details><summary>{sample} · expires {expires} UTC</summary>"));
-                    for (q, a) in turns {
-                        html.push_str(&utterance("You", &q));
-                        html.push_str(&utterance("Assistant", &a));
-                    }
-                    let delete = Button::quiet("Delete private copy").sends("action", &format!("delete-{id}")).to_string();
-                    html.push_str(&format!(r#"<form method="post" action="/app/chat/panel">{controls}{delete}</form></details>"#));
-                }
-                if html.is_empty() {
-                    html.push_str("<p>No private copies.</p>");
-                }
-                Ok(html)
+                Ok(update_notice(changed, "Private copy renamed."))
             }
+            Action::Pin(id, pin) => {
+                let changed = db.execute(
+                    "UPDATE chat_copies SET pinned=?4 WHERE firm=?1 AND owner=?2 AND id=?3 AND expires>unixepoch() AND archived=0",
+                    params![firm, owner, id, pin],
+                )?;
+                Ok(update_notice(changed, if pin { "Private copy pinned." } else { "Private copy unpinned." }))
+            }
+            Action::Archive(id, archive) => {
+                let changed = db.execute(
+                    "UPDATE chat_copies SET archived=?4 WHERE firm=?1 AND owner=?2 AND id=?3 AND expires>unixepoch()",
+                    params![firm, owner, id, archive],
+                )?;
+                Ok(update_notice(changed, if archive { "Private copy archived." } else { "Private copy restored to active copies." }))
+            }
+            Action::List => Self::list(&db, firm, owner, Some(false), None, controls),
+            Action::ListArchived => Self::list(&db, firm, owner, Some(true), None, controls),
+            Action::Search(query) => Self::list(&db, firm, owner, None, Some(&query), controls),
         }
     }
+
+    fn list(db: &Connection, firm: &str, owner: &str, archived: Option<bool>, query: Option<&str>, controls: &str) -> rusqlite::Result<String> {
+        let mut stmt = db.prepare(
+            "SELECT id,sample,turns,datetime(expires,'unixepoch'),title,pinned,archived FROM chat_copies
+            WHERE firm=?1 AND owner=?2 AND expires>unixepoch() AND (?3 IS NULL OR archived=?3)
+            ORDER BY pinned DESC, saved DESC, id LIMIT 10",
+        )?;
+        let mut rows = stmt.query(params![firm, owner, archived])?;
+        let search = Button::main("Search private copies").sends("action", "search-copies");
+        let active = Button::quiet("Active copies").sends("action", "active-copies").attr("formnovalidate", "");
+        let archives = Button::quiet("Archived copies").sends("action", "archived-copies").attr("formnovalidate", "");
+        let query_value = html_escape(query.unwrap_or(""));
+        let heading = match archived {
+            Some(true) => "Archived private copies",
+            Some(false) => "Active private copies",
+            None => "Private copy search results",
+        };
+        let mut html = format!(
+            r#"<h2>{heading}</h2><form method="post" action="/app/chat/panel">{controls}
+            <label>Search all private copies <input name="question" type="search" maxlength="128" value="{query_value}" required></label>{search} {active} {archives}</form>"#
+        );
+        let term = query.map(str::to_lowercase);
+        let mut shown = false;
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let sample: String = row.get(1)?;
+            let turns: Vec<(String, String)> = serde_json::from_str(&row.get::<_, String>(2)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let expires = html_escape(&row.get::<_, String>(3)?);
+            let renamed = row.get::<_, Option<String>>(4)?;
+            let title = renamed.as_deref().unwrap_or(&sample);
+            let pinned: bool = row.get(5)?;
+            let archived: bool = row.get(6)?;
+            if let Some(term) = &term
+                && !title.to_lowercase().contains(term)
+                && !sample.to_lowercase().contains(term)
+                && !turns.iter().any(|(q, a)| q.to_lowercase().contains(term) || a.to_lowercase().contains(term))
+            {
+                continue;
+            }
+            shown = true;
+            let title = html_escape(title);
+            let status = match (archived, pinned) {
+                (true, _) => " · Archived",
+                (false, true) => " · Pinned",
+                (false, false) => "",
+            };
+            html.push_str(&format!("<details><summary>{title}{status} · expires {expires} UTC</summary>"));
+            for (q, a) in turns {
+                html.push_str(&utterance("You", &q));
+                html.push_str(&utterance("Assistant", &a));
+            }
+            let rename = Button::soft("Rename").sends("action", &format!("rename-{id}"));
+            let archive = if archived {
+                Button::quiet("Unarchive").sends("action", &format!("unarchive-{id}"))
+            } else {
+                Button::quiet("Archive").sends("action", &format!("archive-{id}"))
+            }
+            .attr("formnovalidate", "");
+            let pin = if archived {
+                String::new()
+            } else {
+                let (label, action) = if pinned { ("Unpin", "unpin") } else { ("Pin", "pin") };
+                Button::quiet(label).sends("action", &format!("{action}-{id}")).attr("formnovalidate", "").to_string()
+            };
+            let delete = Button::quiet("Delete private copy").sends("action", &format!("delete-{id}")).attr("formnovalidate", "");
+            let edit_title = if renamed.is_some() { title.as_str() } else { "" };
+            html.push_str(&format!(
+                r#"<form method="post" action="/app/chat/panel">{controls}<label>New title <input name="question" maxlength="120" value="{edit_title}" required></label>{rename} {pin} {archive} {delete}</form></details>"#
+            ));
+        }
+        if !shown {
+            html.push_str(if query.is_some() { "<p>No matching private copies.</p>" } else { "<p>No private copies.</p>" });
+        }
+        Ok(html)
+    }
+}
+
+fn update_notice(changed: usize, notice: &str) -> String {
+    let text = if changed == 0 { "Private copy unavailable." } else { notice };
+    format!("<p role=\"status\">{text}</p>")
 }
 
 #[cfg(test)]
@@ -133,13 +260,13 @@ mod tests {
     fn copies_require_a_policy_and_stay_private_until_expiry() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let mut db = Archive { path: file.path().into(), days: 0 };
-        let save = || Action::Save("one".into(), "Sample".into(), r#"[["question","<script>"]]"#.into());
+        let save = || Action::Save("one".into(), "Sample".into(), r#"[["isolated question marker","<script>"]]"#.into());
         assert!(db.run("firm", "staff", save(), "").is_err());
         db.days = 2;
         db.run("firm", "staff", save(), "").unwrap();
         let list = |firm, owner| db.run(firm, owner, Action::List, "").unwrap();
-        assert!(!list("other", "staff").contains("question"));
-        assert!(!list("firm", "other").contains("question"));
+        assert!(!list("other", "staff").contains("isolated question marker"));
+        assert!(!list("firm", "other").contains("isolated question marker"));
         db.run("firm", "other", Action::Delete("one".into()), "").unwrap();
         assert!(list("firm", "staff").contains("&lt;script&gt;"));
         db.open().unwrap().execute("UPDATE chat_copies SET expires=unixepoch()+60", []).unwrap();
@@ -148,7 +275,80 @@ mod tests {
         let left: i64 = conn.query_row("SELECT expires-unixepoch() FROM chat_copies", [], |row| row.get(0)).unwrap();
         assert!(left <= 60);
         conn.execute("UPDATE chat_copies SET expires=unixepoch()", []).unwrap();
-        assert!(!list("firm", "staff").contains("question"));
+        assert!(!list("firm", "staff").contains("isolated question marker"));
         assert_eq!(conn.query_row("SELECT count(*) FROM chat_copies", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn existing_copies_migrate_and_management_stays_private() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        {
+            let conn = Connection::open(file.path()).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE chat_copies (
+                firm TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL,
+                sample TEXT NOT NULL, turns TEXT NOT NULL, saved INTEGER NOT NULL, expires INTEGER NOT NULL,
+                PRIMARY KEY(firm,owner,id));",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO chat_copies VALUES ('firm','staff','one','Original sample',?1,unixepoch()-60,unixepoch()+120)",
+                [r#"[["private question","Réponse"]]"#],
+            )
+            .unwrap();
+        }
+        let db = Archive { path: file.path().into(), days: 2 };
+        let run = |action| db.run("firm", "staff", action, "").unwrap();
+        assert!(run(Action::List).contains("Original sample"));
+        run(Action::Save("two".into(), "Second sample".into(), "[]".into()));
+        let rename = || Action::Rename("one".into(), "Changed <title>".into());
+        for (firm, owner) in [("other", "staff"), ("firm", "other")] {
+            assert!(db.run(firm, owner, rename(), "").unwrap().contains("unavailable"));
+            assert!(!db.run(firm, owner, Action::Search("réponse".into()), "").unwrap().contains("private question"));
+        }
+        run(rename());
+        run(Action::Pin("one".into(), true));
+        let active = run(Action::List);
+        assert!(active.find("Changed &lt;title&gt; · Pinned").unwrap() < active.find("Second sample").unwrap());
+        run(Action::Archive("one".into(), true));
+        assert!(!run(Action::List).contains("private question"));
+        assert!(run(Action::ListArchived).contains("Changed &lt;title&gt; · Archived"));
+        assert!(run(Action::Search("RÉPONSE".into())).contains("private question"));
+        assert!(!run(Action::Search("RÉPONSE".into())).contains("Second sample"));
+        run(Action::Archive("one".into(), false));
+        assert!(run(Action::List).contains("Changed &lt;title&gt; · Pinned"));
+        run(Action::Save("one".into(), "Updated sample".into(), r#"[["private question","Réponse"]]"#.into()));
+        let conn = db.open().unwrap();
+        let left: i64 = conn.query_row("SELECT expires-unixepoch() FROM chat_copies WHERE id='one'", [], |row| row.get(0)).unwrap();
+        assert!(left <= 120);
+        assert!(run(Action::List).contains("Changed &lt;title&gt; · Pinned"));
+        conn.execute("UPDATE chat_copies SET expires=unixepoch() WHERE id='one'", []).unwrap();
+        assert!(run(rename()).contains("unavailable"));
+        assert!(!run(Action::Search("réponse".into())).contains("private question"));
+    }
+
+    #[test]
+    fn archived_copies_count_toward_the_limit() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let db = Archive { path: file.path().into(), days: 2 };
+        let run = |action| db.run("firm", "staff", action, "").unwrap();
+        let save = |id: usize| Action::Save(id.to_string(), "Sample".into(), "[]".into());
+        for id in 0..10 {
+            run(save(id));
+            run(Action::Archive(id.to_string(), true));
+        }
+        assert!(run(save(10)).contains("Ten copies already saved"));
+        run(Action::Delete("0".into()));
+        assert!(run(save(10)).contains("Private copy saved"));
+    }
+
+    #[test]
+    fn management_rejects_bad_identifiers_and_unbounded_text() {
+        let action = format!("rename-{}", "a".repeat(32));
+        assert!(matches!(Action::from_form(&action, "Title".into()), Ok(Action::Rename(_, _))));
+        assert!(Action::from_form("delete-invalid", String::new()).is_err());
+        assert!(Action::from_form(&action, " ".into()).is_err());
+        assert!(Action::from_form(&action, "a".repeat(121)).is_err());
+        assert!(Action::from_form("search-copies", "a".repeat(129)).is_err());
     }
 }

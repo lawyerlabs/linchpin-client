@@ -80,6 +80,65 @@ def open_source(page, panel):
     expect(field).to_have_value("Return to this question")
 
 
+def manage_private_copy(page, panel, width):
+    def click(label):
+        panel.get_by_role("button", name=label, exact=True).click()
+
+    def notice(text):
+        expect(panel.get_by_text(text, exact=True)).to_be_visible()
+
+    def open_copy(text):
+        row = panel.locator("details").filter(has_text="expires ").filter(has_text="Delete private copy").filter(has_text=text)
+        row.locator("summary").click()
+        return row
+
+    click("Save private copy")
+    notice("Private copy saved. Updates keep the original expiry.")
+    click("Clear chat")
+    click("View private copies")
+    original = "Documents · Two versions" if width == 1550 else "Agreement v1 · Page 2"
+    row = open_copy(original)
+    title = f"Notice & review {width}"
+    row.get_by_label("New title", exact=True).fill(title)
+    row.get_by_role("button", name="Rename", exact=True).click()
+    notice("Private copy renamed.")
+
+    click("View private copies")
+    row = open_copy(title)
+    row.get_by_role("button", name="Pin", exact=True).click()
+    notice("Private copy pinned.")
+    click("View private copies")
+    row = open_copy(f"{title} · Pinned")
+    capture(page, f"saved-{width}")
+    row.get_by_role("button", name="Archive", exact=True).click()
+    notice("Private copy archived.")
+
+    click("View private copies")
+    notice("No private copies.")
+    click("Archived copies")
+    expect(panel.get_by_role("heading", name="Archived private copies")).to_be_visible()
+    search = panel.get_by_label("Search all private copies", exact=True)
+    search.fill("missing synthetic copy")
+    click("Search private copies")
+    notice("No matching private copies.")
+    search.fill(title.upper())
+    click("Search private copies")
+    row = open_copy(f"{title} · Archived")
+    row.get_by_role("button", name="Unarchive", exact=True).click()
+    notice("Private copy restored to active copies.")
+
+    click("View private copies")
+    row = open_copy(f"{title} · Pinned")
+    row.get_by_role("button", name="Unpin", exact=True).click()
+    notice("Private copy unpinned.")
+    click("View private copies")
+    row = open_copy(f"{title} · expires")
+    row.get_by_role("button", name="Delete private copy", exact=True).click()
+    notice("Private copy removed.")
+    click("View private copies")
+    notice("No private copies.")
+
+
 with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
     port = draft["free_port"]()
     key = draft["serve_tls"](port, args.port, Path(folder), lambda _: None)
@@ -145,16 +204,7 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
             expect(panel.get_by_text("Last answer · Helpful")).to_be_visible()
             capture(page, "comparison")
         if args.private_copies:
-            panel.get_by_role("button", name="Save private copy", exact=True).click()
-            expect(panel.get_by_text("Private copy saved.", exact=False)).to_be_visible()
-            panel.get_by_role("button", name="Clear chat", exact=True).click()
-            panel.get_by_role("button", name="View private copies").click()
-            row = panel.locator("details").filter(has_text="expires ").filter(has_text="Delete private copy").last
-            row.locator("summary").click()
-            capture(page, f"saved-{width}")
-            row.get_by_role("button", name="Delete private copy").click()
-            panel.get_by_role("button", name="View private copies").click()
-            expect(panel.get_by_text("No private copies.")).to_be_visible()
+            manage_private_copy(page, panel, width)
         context.close()
         print(f"Verified {width}px")
     browser.close()
