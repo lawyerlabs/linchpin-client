@@ -37,6 +37,11 @@ with the document, not with a saved proceeding. Decision 6 now links a document 
 case. Decision 9 now gives the panels new contents and moves Apply out of the header.
 Not built. The operator accepts this amendment by approving its PR.
 
+**Amended an eighth time:** 2026-12-29, on the operator's instruction. Decision 8 now
+lets the Draft service get signed content from LegalX and keep a local copy. It applies
+after the first release. Not built. The operator accepts this amendment by approving its
+PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -284,8 +289,9 @@ A court document has two sources:
   same version as the editor. Do not write a second DOCX writer.
 - Each layout part and named field is a locked content control with a fixed tag.
   Prescribed wording is also locked.
-- Each Linchpin release includes a fixed copy of the content. Draft does
-  not contact LegalX to create a document, so staff need no LegalX sign-in.
+- In the first release, each Linchpin release includes a fixed copy of the content.
+  "Content from LegalX" below replaces that copy later. In both cases Draft does not
+  contact LegalX to create a document, and staff need no LegalX sign-in.
 - A release can include a document before a lawyer reviews it. Staff can use that
   document for real client work, and Draft shows no warning. The lawyer who uses a
   document is responsible for it. Linchpin gives no legal advice.
@@ -303,11 +309,48 @@ A court document has two sources:
 - Each document records its template ID, version and layout version. A later
   change to the content or layout does not change existing documents. Apply uses
   the recorded layout version, so a release must keep earlier layout versions.
-- A correction needs a new Linchpin release. Draft must let staff see the date of
-  the form version that a document uses.
+- While the content is in the release, a correction needs a new Linchpin release.
+  Draft must let staff see the date of the form version that a document uses.
 
 **Known limit:** the locks apply in the editor. Staff can remove them in Microsoft
 Word after a download.
+
+**Content from LegalX, after the first release**
+
+- The Draft service downloads the content from LegalX and keeps a local copy. New
+  documents use only the local copy. A LegalX outage does not stop work.
+- One key for each firm gives access. It is a secret of the stack. Staff do not sign in
+  to LegalX, and no page or browser gets the key.
+- The service sends the firm key, the release number that it has, and the contract
+  version that it can read. It sends no document, case, value, staff name or usage count.
+- LegalX publishes a numbered release: the release list, its files and one signature
+  over the list. The list holds the SHA-256 digest of each file.
+- The signing key is only for Draft content. Its public key is in the Linchpin release.
+  A LegalX server that can send files must not hold the private key.
+- The service checks the signature, each digest, the contract version and every rule of
+  the Draft contract. If one check fails, it keeps the complete earlier release and
+  tells the administrator. It never uses a part of a release.
+- The service refuses a release number lower than the one that it has.
+- The service checks for a release once each day, and when an administrator asks. An
+  administrator can turn the daily check off. An administrator can also install a
+  release from a file, for a stack without access to LegalX.
+- A new release is offered for new documents only. A document keeps its recorded
+  template ID, version and layout version. The service keeps each version that a
+  document uses, including deleted documents that staff can recover.
+- LegalX can withdraw a version. Draft then does not offer it for new documents, and
+  shows a message on each document that uses it. Those documents still open, save,
+  apply and export.
+- If the firm key ends, the local copy stays and new documents still work. The `draft`
+  receipt alone decides if staff can make documents.
+- The firm backup includes the local copy.
+- The Draft service has no direct internet access. A proxy in the stack permits only the
+  LegalX content host, as for the research backends in ADR 0015.
+- The download is a plain signed file over HTTPS, not an MCP call. No AI agent takes
+  part. LegalX can offer the same content through MCP for other uses.
+- The layout parts stay in Linchpin. Content that needs a new layout part, field type or
+  rule needs a new Linchpin release first.
+- When this is built, the repository keeps only the synthetic test content. Until then
+  the fixed copies are in `ee/`.
 
 **First gate:** before other work uses this design, a test must build an affidavit
 with a court heading, jurat and backsheet, and several parties. Apply must change
@@ -418,6 +461,8 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | False app plugin | A Linchpin signature is required, and upload of an app plugin is refused. | Theft of the signing key. Keep it separate and rotate it. |
 | Too much access through a link | A separate Draft link, a warning and an audit event. | The known risk in decision 5. |
 | Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
+| False or changed content from LegalX | A signature with a separate key, a digest for each file, the contract rules, and no return to a lower release number. | Theft of the signing key. Keep it off the download server and rotate it with a Linchpin release. |
+| Content download shows data about the firm | The request holds only the firm key, the release number and the contract version. A proxy permits one host. | LegalX knows that the firm uses Draft, and when its stack checks. |
 | Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |
 
 ## Alternatives rejected
@@ -429,8 +474,15 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - **Store drafts in `linchpin-app`.** Rejected for the reasons in decision 4.
 - **Store drafts at Linchpin or LegalX.** Rejected. Client documents must stay in
   the firm's stack.
-- **Read templates live from LegalX.** Deferred. It needs staff sign-in, and a
-  LegalX outage would stop new documents. Its benefit is faster corrections.
+- **Read templates live from LegalX.** Rejected on 2026-12-29. Each new document would
+  need LegalX, so an outage would stop work. A signed local copy also gives faster
+  corrections.
+- **Get templates with an MCP call.** Rejected. The service needs the same files each
+  time, with a signature over all of them. An MCP call adds a session and gives no
+  benefit here.
+- **Keep the fixed copy in each release permanently.** Rejected on 2026-12-29. A firm
+  gets a corrected form only when it installs a release, and the wording is in a public
+  repository.
 - **Keep one master Word file for each document.** Rejected. Each file repeats the
   heading and backsheet, so one correction needs many edits and many reviews.
 - **Store layout in LegalX.** Rejected. LegalX holds text, and its other users do
@@ -456,6 +508,9 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - The first visit downloads about 40 MB.
 - A lawyer must review the affected content or layout again when a form or rule
   changes. One layout correction applies to every document.
+- LegalX must publish, sign and withdraw content releases, and issue a key to each firm
+  that uses Draft. This is work in LegalX and needs a separate approval.
+- A new stack has no documents to offer until its first content release is installed.
 - LegalX must store court content as ordered blocks. The current corpus must be
   extracted again from Word.
 
@@ -487,6 +542,14 @@ Draft can receive real client data only after all of these pass:
     answer or a staff choice decides. All staff text and its formatting stay the
     same. A damaged document is refused and not changed.
 13. The full flow passes in Microsoft Edge on Windows with synthetic data.
+
+Before the Draft service gets content from LegalX, these must also pass:
+
+14. A release with a wrong signature, a changed file, an unknown rule or a lower number is
+    refused, and the earlier release stays complete.
+15. With LegalX stopped, staff can create, apply and export a document.
+16. After a new release, an earlier document still applies with its recorded version.
+17. A captured request holds only the firm key, the release number and the contract version.
 
 lawyerlabs/linchpin-ops#79 holds the detailed criteria. If the two differ, this
 record governs until #79 is updated.
