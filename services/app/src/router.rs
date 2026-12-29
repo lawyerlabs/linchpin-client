@@ -36,7 +36,7 @@
 //! | `GET /app/convert` | session | The Convert workspace |
 //! | `GET /app/convert/{boot.js,worker-client.js,page-worker.js,convert.js,convert_bg.wasm}` | — | Convert module (404 when unconfigured) |
 //! | `POST /app/convert/api/files` | session | One file in, its text out; the host keeps nothing (ADR 0020) |
-//! | `GET /app/draft/{page.js,form.js,editor/*}` | — | Editor script and program files (404 when unconfigured) |
+//! | `GET /app/draft/{page.js,list.js,editor/*}` | — | Editor script and program files (404 when unconfigured) |
 
 use crate::firm_sign::{FirmError, FirmForward};
 use crate::licence::{LicenceAuthority, LicenceError, Receipt, licence_error_message};
@@ -570,7 +570,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
         }
     }
     if shell.draft {
-        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/draft\"><strong>Draft a court document</strong><span>Fill in the details, then write in the editor</span></a></li>");
+        tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/draft\"><strong>Draft a court document</strong><span>Choose a document, then write in the editor</span></a></li>");
     }
     if shell.convert {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/convert\"><strong>Convert a file to text</strong><span>Get the text from a PDF or Word file</span></a></li>");

@@ -7,10 +7,12 @@
 use super::super::plugin_pages::Client;
 use super::super::ui::{Button, ENTER};
 use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_escape, media_type_is, misdirected, page, session_cookie};
+use super::case::{self, CaseForm, CaseTab, Reach};
 use super::form::{self, Entered, Step, View};
 use super::research::{self, Source, sources};
 use super::{Draft, EXPIRED, Fail, Page, Staff, Stop, access, call, call_raw, delegate, hidden, titled, valid_id, when};
 use crate::draft::DraftState;
+use crate::firm_settings::FirmSettingsStore;
 use axum::{
     Form,
     body::{Body, Bytes},
@@ -19,21 +21,25 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use linchpin_draft_contract::{Document, Values};
+use linchpin_draft_contract::{Contract, Document, Problem, Values};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const SCRIPT: &str = include_str!("../../../assets/draft-editor.js");
-const FORM_SCRIPT: &str = include_str!("../../../assets/draft-form.js");
+const LIST_SCRIPT: &str = include_str!("../../../assets/draft-list.js");
 const PERSON: &str = "x-linchpin-person";
 
 /// One document with its values and its Word file.
 #[derive(Deserialize)]
 pub(super) struct OpenDocument {
     pub document: Draft,
-    proceeding: Values,
+    /// The values that this document has of its case.
+    pub proceeding: Values,
     details: Values,
     kept: BTreeSet<String>,
     sources: Vec<Source>,
@@ -82,7 +88,9 @@ pub(super) async fn open(State(s): State<AppState>, headers: HeaderMap, Form(bod
 
 pub(super) async fn show(staff: &Staff, id: &str) -> Page {
     let (open, research) = tokio::join!(read(staff, id), research::offered(staff.plugins.as_ref()));
-    Ok(editor_page(staff, &open?, None, research))
+    let open = open?;
+    let panels = panels(staff.reach(), &open, !staff.active).await;
+    Ok(editor_page(staff, &open, &panels, None, research))
 }
 
 #[derive(Deserialize)]
@@ -97,7 +105,8 @@ pub(super) async fn version(State(s): State<AppState>, headers: HeaderMap, Form(
     let staff = Staff::open(&s, &headers, true).await?;
     let open = with_version(&staff.draft, &staff.token, &body.id, Some(body.version)).await.map_err(|e| staff.fail(&e))?;
     let research = research::offered(staff.plugins.as_ref()).await;
-    Ok(editor_page(&staff, &open, Some(body.version), research))
+    let panels = panels(staff.reach(), &open, true).await;
+    Ok(editor_page(&staff, &open, &panels, Some(body.version), research))
 }
 
 /// The document, with the text and values of an earlier version if one is named.
@@ -117,30 +126,45 @@ async fn with_version(draft: &Arc<DraftState>, token: &str, id: &str, version: O
     Ok(open)
 }
 
-/// The HTML of both panels.
+/// What the panels show of the document.
 struct Panels {
-    shared: String,
+    case: CaseTab,
     details: String,
 }
 
-fn panels(draft: &DraftState, document: Option<&Document>, entered: &Entered, focus: Option<&str>, read_only: bool) -> Panels {
-    let Some(document) = document else {
-        let words = "<p>This version of Linchpin does not have the fields of this document. You can still edit and download its text.</p>".to_owned();
-        return Panels { shared: words.clone(), details: words };
+const NO_FIELDS: &str = "<p>This version of Linchpin does not have the fields of this document. You can still edit and download its text.</p>";
+
+async fn panels(reach: Reach<'_>, open: &OpenDocument, read_only: bool) -> Panels {
+    let Some(document) = open.document.document(reach.draft) else {
+        return Panels { case: CaseTab { html: NO_FIELDS.to_owned(), changed: String::new() }, details: NO_FIELDS.to_owned() };
     };
-    let (contract, template) = (&draft.contract, &document.template);
+    let case = if read_only {
+        CaseTab { html: case::read_only(reach.draft, document, open), changed: String::new() }
+    } else {
+        reach.tab(open, document).await
+    };
+    Panels { case, details: details(&reach.draft.contract, document, &open.entered(), None, read_only) }
+}
+
+/// The **To finish** view. `entered` has the case values that the document has, which can be older than the case.
+fn details(contract: &Contract, document: &Document, entered: &Entered, focus: Option<&str>, read_only: bool) -> String {
+    let template = &document.template;
     let checked = form::check(contract, template, entered);
     let view = View { contract, template: Some(template), entered, problems: &checked.problems, resolved: Some(&checked.resolved), focus, read_only };
-    Panels {
-        shared: format!("<p class=\"muted\">These values change this document only. The saved proceeding stays the same.</p>{}", view.shared()),
-        details: format!(
-            "{}{}{}{}",
-            form::problem_summary(contract, Some(template), &checked.problems),
-            view.missing(),
-            view.details(),
-            view.paragraphs()
-        ),
-    }
+    let own = serde_json::to_string(&entered.proceeding).unwrap_or_default();
+    format!(
+        "{}{}<ul class=\"setup-steps\">{}{}</ul>{}",
+        form::problem_summary(contract, Some(template), &checked.problems),
+        view.missing(),
+        view.details(),
+        view.paragraphs(),
+        hidden("own", &own)
+    )
+}
+
+/// The case of the document, for the header.
+fn case_name(document: &Draft) -> &str {
+    if document.linked_proceeding.is_none() && document.title.is_empty() { "No case yet" } else { titled(&document.title) }
 }
 
 fn versions(versions: &[u64], saved: &[Option<String>], read_only: bool) -> String {
@@ -178,13 +202,12 @@ fn versions(versions: &[u64], saved: &[Option<String>], read_only: bool) -> Stri
     format!("<p>Linchpin keeps the last 20 versions. Automatic saves do not count.</p><ul class=\"draft-versions\">{rows}</ul>")
 }
 
-fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, research: bool) -> Response {
+fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Option<u64>, research: bool) -> Response {
     let draft = &staff.draft;
     let document = &open.document;
     let read_only = !staff.active || version.is_some();
     let kind = document.kind(draft);
     let name = document.name(draft);
-    let panels = panels(draft, document.document(draft), &open.entered(), None, read_only);
     let (js, wasm) = draft.editor.as_ref().map(|e| (e.js.as_str(), e.wasm.as_str())).unwrap_or_default();
     let number = version.map(|v| v.to_string()).unwrap_or_default();
     let state = match version {
@@ -192,15 +215,7 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
         None if !staff.active => EXPIRED.to_owned(),
         None => format!("Saved {}", when(&document.updated)),
     };
-    let edit = if read_only {
-        String::new()
-    } else {
-        format!(
-            "{apply_details} {save}",
-            apply_details = Button::main("Apply details").id("draft-apply").disabled(true),
-            save = Button::soft("Save").id("draft-save").disabled(true)
-        )
-    };
+    let edit = if read_only { String::new() } else { Button::main("Save").id("draft-save").disabled(true).to_string() };
     // An earlier version has its own download, and only a current revision goes to Share.
     let files = if version.is_some() {
         Button::soft("Download Word").sends("version", &number.to_string()).attr("form", "draft-word").to_string()
@@ -222,29 +237,45 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
             download_pdf = Button::soft("Download PDF").attr("data-draft-export", "pdf")
         )
     };
+    // A page that only reads has nothing to apply or to save.
+    let unapplied = if read_only {
+        String::new()
+    } else {
+        format!(
+            "<div id=\"draft-unapplied\" class=\"message\" data-tone=\"warn\" role=\"group\" aria-label=\"Changes that are not in the document\" hidden><div><strong>Your changes are not in the document yet.</strong> Apply puts them in and clears the Undo history. It does not correct text that you wrote or changed. Check the names and dates in that text.</div>\
+         <div class=\"draft-actions\">{discard} {apply}</div></div>\
+         <div id=\"draft-case-unsaved\" class=\"message\" data-tone=\"warn\" role=\"group\" aria-label=\"Changes to the case\" hidden><div><strong>Your changes to the case are not saved.</strong> Save case also puts them in this document and clears the Undo history. Check the names and dates in text that you wrote.</div>\
+         <div class=\"draft-actions\">{discard_case} {save_case}</div></div>",
+            discard = Button::quiet("Discard").attr("data-draft-discard", "").named("Discard the changes that are not in the document"),
+            apply = Button::soft("Apply").id("draft-apply").disabled(true),
+            discard_case = Button::quiet("Discard").attr("data-draft-discard", "").named("Discard the changes to the case"),
+            save_case = Button::soft("Save case").attr("data-draft-case", "save"),
+        )
+    };
     let main = format!(
         "<div id=\"draft-editor\" data-person=\"{person}\" data-id=\"{id}\" data-revision=\"{revision}\" data-version=\"{number}\" data-read-only=\"{read_only}\" data-js=\"{js}\" data-wasm=\"{wasm}\">\
          <form id=\"draft-word\" method=\"post\" action=\"/app/draft/download\">{id_field}{revision_field}{name_field}</form>\
          <form id=\"draft-version\" method=\"post\" action=\"/app/draft/version\" target=\"_blank\">{id_field}</form>\
          <form id=\"draft-reopen\" method=\"post\" action=\"/app/draft/open\">{id_field}</form>\
+         <form id=\"draft-other\" method=\"post\" action=\"/app/draft/open\"></form>\
+         <form id=\"draft-new\" method=\"post\" action=\"/app/draft/new\">{owner_field}{proceeding_field}</form>\
          <section id=\"draft-locked\" class=\"product-preview-content\" hidden><h1>Sign in again</h1>\
          <p>Your session ended. Your work is not saved. It is still in this tab. Do not close the tab.</p>\
          <p><a href=\"/login?next=/app/draft\" target=\"_blank\" rel=\"noopener\">Sign in on a new tab</a></p>\
          <p>Then come back here. Sign in as the same person.</p>\
          <p>{i_signed_in}</p><p id=\"draft-locked-state\" role=\"status\"></p></section>\
-         <form id=\"draft-fields\" autocomplete=\"off\" novalidate>{ENTER}{id_field}{template_field}{template_version_field}\
-         <div class=\"product-grid\" data-workspace-name=\"Workspace\">\
-         <section class=\"product-panel product-workspace\" data-panel-name=\"Workspace\" aria-label=\"Workspace\" data-product-tabs=\"draft-workspace\"><h2>Workspace</h2>\
-         <details open data-product-tab><summary>Shared details</summary><div id=\"draft-shared\">{shared}</div></details>\
+         <form id=\"draft-fields\" autocomplete=\"off\" novalidate>{ENTER}{id_field}{owner_field}{template_field}{template_version_field}{linked_field}\
+         <div class=\"product-grid\" data-workspace-name=\"Setup\">\
+         <section class=\"product-panel product-workspace\" data-panel-name=\"Setup\" data-short-name=\"Case\" aria-label=\"Setup\" data-product-tabs=\"draft-workspace\"><h2>Setup</h2>\
+         <details open data-product-tab><summary>Case</summary><div id=\"draft-case\">{case}</div></details>\
          <details data-product-tab data-panel-id=\"outline\"><summary>Outline</summary><div id=\"draft-outline\"><p id=\"draft-outline-state\" role=\"status\">The outline needs the editor.</p>\
          <ul id=\"draft-headings\" class=\"draft-outline\"></ul></div></details></section>\
          <section class=\"product-preview\" aria-label=\"Document\">\
-         <header class=\"product-taskbar\"><div><h1>{title}</h1><p>{kind}{incomplete}</p><p id=\"draft-state\" role=\"status\">{state}</p>\
+         <header class=\"product-taskbar\"><div><h1>{kind}</h1><p><span id=\"draft-case-name\">{case_name}</span> · <span id=\"draft-state\" role=\"status\">{state}</span></p>\
          <p class=\"draft-keys\">Keyboard: F6 goes from the document to the panels. Shift+F6 goes to these buttons.</p></div><div class=\"draft-actions\">{edit}{files}</div></header>\
          <div id=\"draft-message\" class=\"message\" data-tone=\"warn\" role=\"alert\" tabindex=\"-1\" hidden></div>\
-         <div id=\"draft-unapplied\" class=\"message\" data-tone=\"warn\" hidden><p><strong>You changed details that are not in the document yet.</strong> Apply puts them in. It also clears the Undo history.</p>\
-         <p>Apply does not correct text that you wrote or changed. Check the names and dates in that text.</p>\
-         <p>{undo_the_changes_to_the_deta}</p></div>\
+         <div id=\"draft-changed\" class=\"message\" data-tone=\"info\" role=\"group\" aria-label=\"The case changed\" hidden>{changed}</div>\
+         {unapplied}\
          <div id=\"draft-check\" class=\"message\" data-tone=\"warn\" role=\"group\" aria-labelledby=\"draft-check-h\" tabindex=\"-1\" hidden>\
          <p id=\"draft-check-h\"><strong>Check these paragraphs. They can have an old value.</strong> You changed these details, but Apply could not change them in the text. The paragraph is not connected to the detail any more.</p>\
          <ul id=\"draft-check-list\"></ul><p>Read each paragraph and correct the text yourself.</p>\
@@ -256,10 +287,9 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
          <div id=\"draft-failed\" class=\"message\" data-tone=\"warn\" hidden><p><strong>The editor could not start.</strong> Your document is safe. You can still download the Word file and change the details.</p></div>\
          <noscript><div class=\"message\" data-tone=\"warn\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
-         <section class=\"product-panel product-tools\" data-panel-name=\"Document details\" data-short-name=\"Details\" aria-label=\"Document details\" data-product-tabs=\"draft-tools\"><h2>Document details</h2>\
-         <details open data-product-tab><summary>Details</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
-         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}\
-         <details data-product-tab><summary>Ask Assistant</summary><p>Ask Assistant is not available yet. Nothing from this document goes to an assistant.</p></details></section>\
+         <section class=\"product-panel product-tools\" data-panel-name=\"Document tools\" data-short-name=\"To finish\" aria-label=\"Document tools\" data-product-tabs=\"draft-tools\"><h2>Document tools</h2>\
+         <details open data-product-tab><summary>To finish</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
+         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}</section>\
          </div></form></div><script type=\"module\" src=\"/app/draft/page.js\"></script>",
         person = person_tag(&staff.person),
         id = html_escape(&document.id),
@@ -269,21 +299,19 @@ fn editor_page(staff: &Staff, open: &OpenDocument, version: Option<u64>, researc
         name_field = hidden("name", &name),
         template_field = hidden("template", &document.template),
         template_version_field = hidden("template_version", &document.template_version.to_string()),
-        shared = panels.shared,
+        owner_field = hidden("owner", &document.owner),
+        proceeding_field = document.linked_proceeding.as_ref().map(|link| hidden("proceeding", &link.id)).unwrap_or_default(),
+        linked_field = hidden("linked", if document.linked_proceeding.is_some() { "yes" } else { "" }),
+        case = panels.case.html,
+        changed = panels.case.changed,
         details = panels.details,
         sources = sources(&open.sources),
         research = if research && staff.active { research::TAB } else { "" },
         versions = versions(&document.versions, &document.saved, read_only),
-        title = html_escape(titled(&document.title)),
+        case_name = html_escape(case_name(document)),
         kind = html_escape(&kind),
-        incomplete = if document.incomplete {
-            " <strong id=\"draft-incomplete\">Incomplete</strong>"
-        } else {
-            " <strong id=\"draft-incomplete\" hidden>Incomplete</strong>"
-        },
         state = html_escape(&state),
         i_signed_in = Button::main("I signed in").id("draft-unlock"),
-        undo_the_changes_to_the_deta = Button::soft("Undo the changes to the details").id("draft-discard"),
         i_checked_the_paragraphs = Button::soft("I checked the paragraphs").id("draft-checked"),
         save_my_text_as_a_new_docume = Button::soft("Save my text as a new document").id("draft-copy"),
         open_the_newer_version_and_l = Button::danger("Open the newer version and lose my changes").id("draft-newer")
@@ -297,8 +325,8 @@ pub(super) async fn script(State(s): State<AppState>, headers: HeaderMap) -> Res
     javascript(&s, &headers, SCRIPT)
 }
 
-pub(super) async fn form_script(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    javascript(&s, &headers, FORM_SCRIPT)
+pub(super) async fn list_script(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    javascript(&s, &headers, LIST_SCRIPT)
 }
 
 fn javascript(s: &AppState, headers: &HeaderMap, text: &'static str) -> Response {
@@ -421,6 +449,13 @@ struct Call {
     token: String,
     person: String,
     plugins: Option<Client>,
+    settings: Option<Arc<FirmSettingsStore>>,
+}
+
+impl Call {
+    fn reach(&self) -> Reach<'_> {
+        Reach { draft: &self.draft, token: &self.token, settings: self.settings.as_ref() }
+    }
 }
 
 /// Checks in order: host, origin, session, Draft, person.
@@ -446,11 +481,11 @@ async fn admit(s: &AppState, headers: &HeaderMap) -> Result<Call, Box<Response>>
     if named != Some(person_tag(&person).as_str()) {
         return refuse(StatusCode::FORBIDDEN, "other_person");
     }
-    Ok(Call { draft, token, person, plugins: Client::new(s, session) })
+    Ok(Call { draft, token, person, plugins: Client::new(s, session), settings: s.firm_settings.clone() })
 }
 
 pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, headers: HeaderMap, body: Bytes) -> Response {
-    let form = matches!(name.as_str(), "panels" | "apply");
+    let form = matches!(name.as_str(), "panels" | "case" | "apply" | "use_case" | "save_case");
     if !media_type_is(&headers, if form { "application/x-www-form-urlencoded" } else { "application/json" }) {
         return api_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
     }
@@ -463,7 +498,11 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
         "person" => return answer(StatusCode::OK, &json!({})),
         "open" => return open_document(&caller, &body).await,
         "panels" => return update_panels(&caller, &body).await,
+        "case" => return show_case(&caller, &body).await,
         "apply" => return apply(&caller, &body).await,
+        "use_case" => return use_case(&caller, &body).await,
+        "save_case" => return save_case(&caller, &body).await,
+        "keep" => "documents/keep-values",
         "save" => return save(&caller, body).await,
         "research" | "research_run" => return research_call(&caller, name == "research_run", &body).await,
         "copy" => "documents/copy",
@@ -536,76 +575,239 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
         Err(fail) => return failed(draft, None, &fail),
     };
     let document = &open.document;
-    let panels = panels(draft, document.document(draft), &open.entered(), None, wanted.read_only);
+    let panels = panels(caller.reach(), &open, wanted.read_only).await;
     answer(
         StatusCode::OK,
         &json!({
-            "revision": document.revision, "updated": document.updated, "title": titled(&document.title), "incomplete": document.incomplete,
+            "revision": document.revision, "updated": document.updated, "case_name": case_name(document),
+            "proceeding": document.linked_proceeding.as_ref().map(|link| &link.id),
             "name": file_name(&document.name(draft)), "docx": open.docx,
-            "shared": panels.shared, "details": panels.details, "sources": sources(&open.sources), "versions": versions(&document.versions, &document.saved, wanted.read_only),
+            "case": panels.case.html, "changed": panels.case.changed, "details": panels.details, "sources": sources(&open.sources), "versions": versions(&document.versions, &document.saved, wanted.read_only),
         }),
     )
 }
 
-const CONTROLS: [&str; 6] = ["id", "revision", "template", "template_version", "do", "focus"];
+const CONTROLS: [&str; 15] = [
+    "id",
+    "owner",
+    "revision",
+    "template",
+    "template_version",
+    "linked",
+    "own",
+    "do",
+    "focus",
+    "case_id",
+    "case_revision",
+    "once",
+    "lawyer",
+    "use_id",
+    "use_revision",
+];
 
-/// The document type and the submitted fields. `None` for a form that the page does not make.
-fn submitted<'a>(draft: &'a DraftState, body: &Bytes) -> Option<(&'a Document, form::Submitted)> {
+/// The submitted panels.
+struct Sent<'a> {
+    document: &'a Document,
+    /// The fields of the case, if the Case tab shows them.
+    case: Values,
+    /// The case values that the document has, and the fields of the document.
+    entered: Entered,
+    controls: BTreeMap<String, String>,
+}
+
+impl Sent<'_> {
+    fn control(&self, name: &str) -> &str {
+        self.controls.get(name).map(String::as_str).unwrap_or_default()
+    }
+
+    /// An ID and a revision that are in two controls.
+    fn named(&self, id: &str, revision: &str) -> Option<(String, u64)> {
+        let id = self.control(id);
+        Some((valid_id(id).then(|| id.to_owned())?, self.control(revision).parse().ok()?))
+    }
+
+    /// The case on the Case tab, or `None` if the tab shows no fields or the page did not make them.
+    fn case_form<'a>(&self, problems: &'a [Problem], focus: Option<&'a str>) -> Option<CaseForm<'a>> {
+        let saved = match self.controls.get("case_id")?.as_str() {
+            "" => None,
+            _ => Some(self.named("case_id", "case_revision")?),
+        };
+        Some(CaseForm { values: self.case.clone(), saved, once: self.control("once").to_owned(), problems, focus })
+    }
+}
+
+/// Reads the panels. `None` for a form that the page does not make.
+fn submitted<'a>(draft: &'a DraftState, body: &Bytes) -> Option<Sent<'a>> {
     let pairs: Vec<(String, String)> = url::form_urlencoded::parse(body).into_owned().collect();
     let find = |name: &str| pairs.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
     let document = draft.release.document(find("template")?, find("template_version")?.parse().ok()?)?;
+    let own = Contract::read_values(find("own")?.as_bytes()).ok()?;
     let sent = form::read(pairs, &draft.contract, Some(&document.template), &CONTROLS)?;
-    Some((document, sent))
+    let mut entered = sent.entered;
+    let case = std::mem::replace(&mut entered.proceeding, own);
+    Some(Sent { document, case, entered, controls: sent.controls })
 }
 
-/// Shows the panels again after an answer changed, or after a button in a list.
+fn bad() -> Response {
+    api_error(StatusCode::BAD_REQUEST, "invalid_input")
+}
+
+/// Shows the fields again after an answer changed, or after a button in a list.
 async fn update_panels(caller: &Call, body: &Bytes) -> Response {
-    let draft = &caller.draft;
-    let bad = || api_error(StatusCode::BAD_REQUEST, "invalid_input");
-    let Some((document, mut sent)) = submitted(draft, body) else { return bad() };
-    let Some(step) = sent.controls.get("do").and_then(|step| Step::parse(step)) else { return bad() };
-    let Some(focus) = sent.entered.step(&step, &draft.contract, Some(&document.template)) else { return bad() };
-    sent.entered.compact();
-    let focus = focus.or_else(|| sent.controls.get("focus").filter(|f| !f.is_empty()).cloned());
-    let panels = panels(draft, Some(document), &sent.entered, focus.as_deref(), false);
-    answer(StatusCode::OK, &json!({"shared": panels.shared, "details": panels.details}))
+    let contract = &caller.draft.contract;
+    let Some(mut sent) = submitted(&caller.draft, body) else { return bad() };
+    let template = &sent.document.template;
+    let mut words = String::new();
+    // A step names a field of the case or of the document, so it goes through the values that have it.
+    let mut both = Entered { proceeding: std::mem::take(&mut sent.case), details: std::mem::take(&mut sent.entered.details), ..Default::default() };
+    let focus = if sent.control("do") == "lawyer" {
+        if !caller.reach().use_lawyer(sent.control("lawyer"), &mut both.proceeding) {
+            "That lawyer is not in Settings now. Nothing was filled in.".clone_into(&mut words);
+        }
+        Some("p.lawyer_name".to_owned())
+    } else {
+        let Some(focus) = Step::parse(sent.control("do")).and_then(|step| both.step(&step, contract, Some(template))) else { return bad() };
+        focus.or_else(|| Some(sent.control("focus").to_owned()).filter(|f| !f.is_empty()))
+    };
+    both.compact();
+    (sent.case, sent.entered.details) = (both.proceeding, both.details);
+    let problems = contract.check_proceeding(&sent.case).err().unwrap_or_default();
+    let case = sent.case_form(&problems, focus.as_deref()).map(|form| caller.reach().fields(sent.document, &form));
+    let details = details(contract, sent.document, &sent.entered, focus.as_deref(), false);
+    answer(StatusCode::OK, &json!({"case_fields": case, "details": details, "message": words}))
 }
 
-/// Puts both panels into the saved document, as one new revision.
-async fn apply(caller: &Call, body: &Bytes) -> Response {
+/// Shows the picker or a new case on the Case tab. This changes nothing.
+async fn show_case(caller: &Call, body: &Bytes) -> Response {
+    let Some(sent) = submitted(&caller.draft, body) else { return bad() };
+    let linked = sent.control("linked") == "yes";
+    let html = match sent.control("do") {
+        "pick" => caller.reach().pick(sent.control("owner"), sent.document, linked).await,
+        // The values of another case must not go into a new one.
+        "new" => Ok(caller.reach().new_case(sent.document, if linked { Values::new() } else { sent.entered.proceeding })),
+        _ => return bad(),
+    };
+    match html {
+        Ok(html) => answer(StatusCode::OK, &json!({"case": html})),
+        Err(fail) => failed(&caller.draft, None, &fail),
+    }
+}
+
+/// The answer for values that the contract does not accept: the panels again, and the first wrong field.
+fn refused(caller: &Call, sent: &Sent, problems: &[Problem], of_case: bool) -> Response {
+    let contract = &caller.draft.contract;
+    let first = problems.first().map(|p| (p.field.as_str(), form::problem_text(p))).unwrap_or_default();
+    let (panel, prefix, nothing) =
+        if of_case { ("draft-workspace", "p.", "The case was not saved.") } else { ("draft-tools", "d.", "Nothing was applied.") };
+    let case = if of_case { sent.case_form(problems, None).map(|form| caller.reach().fields(sent.document, &form)) } else { None };
+    let label = form::label(contract, Some(&sent.document.template), first.0);
+    answer(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &json!({
+            "error": "values", "message": format!("{nothing} {label}: {}", first.1), "panel": panel, "field": format!("f-{prefix}{}", first.0),
+            "case_fields": case, "details": details(contract, sent.document, &sent.entered, None, false),
+        }),
+    )
+}
+
+/// Puts the fields of the document into the saved document, as one new revision. `case` is a case whose values go in
+/// too. Without it, the document keeps the case values that it has.
+async fn change(caller: &Call, sent: &Sent<'_>, case: Option<&(String, u64)>) -> Result<Value, Fail> {
     #[derive(Deserialize)]
     struct Applied {
         revision: u64,
         disconnected: Vec<form::Disconnected>,
     }
-    let draft = &caller.draft;
-    let bad = || api_error(StatusCode::BAD_REQUEST, "invalid_input");
-    let Some((document, mut sent)) = submitted(draft, body) else { return bad() };
-    let Some(revision) = sent.controls.get("revision").and_then(|r| r.parse::<u64>().ok()) else { return bad() };
-    let Some(id) = sent.controls.get("id").filter(|id| valid_id(id)).cloned() else { return bad() };
+    let (id, revision) = sent.named("id", "revision").ok_or(Fail::NotSent)?;
+    let case = case.map(|(id, revision)| json!({"id": id, "revision": revision}));
+    let request = json!({"id": id, "revision": revision, "linked_proceeding": case, "details": sent.entered.details, "kept": sent.entered.kept});
+    let done: Applied = call(&caller.draft, &caller.token, "documents/apply", &request).await?;
+    let check = form::disconnected_list(&caller.draft.contract, &sent.document.template, &done.disconnected);
+    Ok(json!({"revision": done.revision, "check": check}))
+}
+
+/// The submitted panels, if the fields of the document have no wrong value.
+fn admitted<'a>(caller: &'a Call, body: &Bytes) -> Result<Sent<'a>, Box<Response>> {
+    let mut sent = submitted(&caller.draft, body).filter(|sent| sent.named("id", "revision").is_some()).ok_or_else(|| Box::new(bad()))?;
+    let mut case = Entered { proceeding: sent.case, ..Default::default() };
+    case.compact();
+    sent.case = case.proceeding;
     sent.entered.compact();
-    let checked = form::check(&draft.contract, &document.template, &sent.entered);
-    if let Some(first) = checked.problems.first() {
-        let shared = draft.contract.shared(first.field.split('.').next().unwrap_or_default()).is_some();
-        let (panel, prefix, words) = if shared { ("draft-workspace", "p.", "Shared details") } else { ("draft-tools", "d.", "Document details") };
-        let panels = panels(draft, Some(document), &sent.entered, None, false);
-        let label = form::label(&draft.contract, Some(&document.template), &first.field);
-        return answer(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &json!({
-                "error": "values", "message": format!("Nothing was applied. {words}, {label}: {}", form::problem_text(first)),
-                "panel": panel, "field": format!("f-{prefix}{}", first.field), "shared": panels.shared, "details": panels.details,
-            }),
-        );
+    let mut problems = form::check(&caller.draft.contract, &sent.document.template, &sent.entered).problems;
+    // The values of the case are not in this form. They come from the document or from the case.
+    problems.retain(|p| caller.draft.contract.shared(p.field.split('.').next().unwrap_or_default()).is_none());
+    if problems.is_empty() { Ok(sent) } else { Err(Box::new(refused(caller, &sent, &problems, false))) }
+}
+
+async fn apply(caller: &Call, body: &Bytes) -> Response {
+    let sent = match admitted(caller, body) {
+        Ok(sent) => sent,
+        Err(response) => return *response,
+    };
+    match change(caller, &sent, None).await {
+        Ok(done) => answer(StatusCode::OK, &done),
+        Err(fail) => failed(&caller.draft, Some(sent.document), &fail),
     }
-    let entered = sent.entered;
-    let request = json!({"id": id, "revision": revision, "proceeding": entered.proceeding, "details": entered.details, "kept": entered.kept});
-    match call::<Applied>(draft, &caller.token, "documents/apply", &request).await {
-        Ok(done) => {
-            let check = form::disconnected_list(&draft.contract, &document.template, &done.disconnected);
-            answer(StatusCode::OK, &json!({"revision": done.revision, "check": check}))
+}
+
+/// The document gets the values of a case that is saved already.
+async fn use_case(caller: &Call, body: &Bytes) -> Response {
+    let sent = match admitted(caller, body) {
+        Ok(sent) => sent,
+        Err(response) => return *response,
+    };
+    let Some(case) = sent.named("use_id", "use_revision") else { return bad() };
+    let fail = match change(caller, &sent, Some(&case)).await {
+        Ok(done) => return answer(StatusCode::OK, &done),
+        Err(fail) => fail,
+    };
+    if fail.is("conflict") {
+        // Either the document or the case is newer. The page finds out which when it opens the document again.
+        let words = "The case or the document changed. Nothing was applied. Look at the case again.";
+        return answer(StatusCode::CONFLICT, &json!({"error": "case_conflict", "message": words}));
+    }
+    failed(&caller.draft, Some(sent.document), &fail)
+}
+
+/// Saves the case, and then puts its values into the document. These are two records, so the second step can fail alone.
+async fn save_case(caller: &Call, body: &Bytes) -> Response {
+    let sent = match admitted(caller, body) {
+        Ok(sent) => sent,
+        Err(response) => return *response,
+    };
+    let draft = &caller.draft;
+    let problems = draft.contract.check_proceeding(&sent.case).err().unwrap_or_default();
+    if !problems.is_empty() {
+        return refused(caller, &sent, &problems, true);
+    }
+    let Some(mut form) = sent.case_form(&[], None) else { return bad() };
+    if form.saved.is_none() && !draft.once.spend(&form.once) {
+        let words = "This case was already saved. Discard the changes, then choose the case from the list.";
+        return answer(StatusCode::CONFLICT, &json!({"error": "repeated", "message": words}));
+    }
+    let saved = match case::save(caller.reach(), sent.control("owner"), &form).await {
+        Ok(saved) => saved,
+        Err(fail) if fail.is("conflict") => {
+            let words = "Someone changed this case after you opened it. Nothing was saved. Discard your changes to see the newer case.";
+            return answer(StatusCode::CONFLICT, &json!({"error": "case_conflict", "message": words}));
         }
-        Err(fail) => failed(draft, Some(document), &fail),
+        Err(fail) => return failed(draft, None, &fail),
+    };
+    match change(caller, &sent, Some(&saved)).await {
+        Ok(done) => answer(StatusCode::OK, &done),
+        Err(fail) => {
+            // The next Save case must change this case and not make a second one.
+            form.saved = Some(saved);
+            let (status, words) = fail.explain(draft, Some(sent.document));
+            let words = if fail.unsure() {
+                "The case is saved. Linchpin cannot confirm that its values are in this document. Open the document again to look.".to_owned()
+            } else if fail.is("refused") {
+                format!("The case is saved, but its values are not in this document. {words}")
+            } else {
+                "The case is saved, but its values are not in this document. Try Save case again.".to_owned()
+            };
+            answer(status, &json!({"error": fail.code(), "message": words, "case_fields": caller.reach().fields(sent.document, &form)}))
+        }
     }
 }
 

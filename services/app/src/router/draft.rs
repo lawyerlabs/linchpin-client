@@ -1,16 +1,19 @@
-//! Draft pages (ADR 0026): the list, saved proceedings, new documents and the editor.
+//! Draft pages (ADR 0026): the list of documents by case, new documents and the editor.
 //!
 //! Every page is server-rendered. IDs and revisions are in form fields and never in an address, so a
 //! page that needs one is the answer to a POST. The Draft service checks each request again; the
 //! checks here only choose what to show.
+//!
+//! The pages say "case". The contract and the Draft service say "proceeding" for the same record.
 
+mod case;
 mod editor;
 mod form;
 mod research;
 
-use super::icons::{Icon, Tone, state_html};
+use super::icons::counted_heading;
 use super::plugin_pages::Client;
-use super::ui::{Button, Column, ENTER, Message, empty, field, table};
+use super::ui::{Button, Column, Message, empty, table};
 use super::{
     AppState, AuthError, Shell, confirm, disconnected, exact_origin, gate, host_ok, html_escape, misdirected, missing, page, session_cookie,
     session_tag, signed_out,
@@ -27,16 +30,14 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use form::{Entered, Step, View};
 use linchpin_auth_client::Secret;
-use linchpin_draft_contract::{Document, Problem, Values};
+use linchpin_draft_contract::Document;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 const HOME: &str = "/app/draft";
-/// The values of the largest form, with three bytes for each byte that the browser encodes.
-const FORM_LIMIT: usize = 4 * 1024 * 1024;
 /// Forms with IDs only.
 const SMALL: usize = 4096;
 const RETENTION_DAYS: i64 = 30;
@@ -47,12 +48,9 @@ const UNSURE: &str = "Linchpin cannot confirm the result. Look at the list befor
 
 pub fn routes() -> Router<AppState> {
     let small = || DefaultBodyLimit::max(SMALL);
-    let fields = || DefaultBodyLimit::max(FORM_LIMIT);
     Router::new()
         .route(HOME, get(start).post(start_for).layer(small()))
-        .route("/app/draft/proceeding", post(proceeding_open).layer(small()))
-        .route("/app/draft/proceeding/save", post(proceeding_save).layer(fields()))
-        .route("/app/draft/new", post(new_document).layer(fields()))
+        .route("/app/draft/new", post(new_document).layer(small()))
         .route("/app/draft/open", post(editor::open).layer(small()))
         .route("/app/draft/version", post(editor::version).layer(small()))
         .route("/app/draft/download", post(editor::download).layer(small()))
@@ -60,7 +58,7 @@ pub fn routes() -> Router<AppState> {
         .route("/app/draft/delete/confirm", post(delete_confirm).layer(small()))
         .route("/app/draft/recover", post(recover).layer(small()))
         .route("/app/draft/page.js", get(editor::script))
-        .route("/app/draft/form.js", get(editor::form_script))
+        .route("/app/draft/list.js", get(editor::list_script))
         .route("/app/draft/editor/{*path}", get(editor::file))
         .route("/app/draft/api/{call}", post(editor::api).layer(DefaultBodyLimit::max(MAX_DOCUMENT_REQUEST)))
 }
@@ -349,6 +347,10 @@ impl Staff {
         call(&self.draft, &self.token, path, &body).await
     }
 
+    fn reach(&self) -> case::Reach<'_> {
+        case::Reach { draft: &self.draft, token: &self.token, settings: self.settings.as_ref() }
+    }
+
     fn respond(&self, status: StatusCode, main: &str) -> Response {
         page(status, "Draft", "draft", &self.shell, main)
     }
@@ -375,13 +377,6 @@ impl Staff {
     fn owner(&self, id: &str) -> Result<String, Stop> {
         if id == self.person || self.owners.iter().any(|o| o.user_id == id) { Ok(id.to_owned()) } else { Err(self.bad()) }
     }
-
-    fn owner_name(&self, id: &str) -> String {
-        if id == self.person {
-            return "You".to_owned();
-        }
-        self.owners.iter().find(|o| o.user_id == id).map_or_else(|| "Another person".to_owned(), |o| html_escape(&o.display_name))
-    }
 }
 
 fn alert(words: &str) -> String {
@@ -399,7 +394,7 @@ fn hidden(name: &str, value: &str) -> String {
 /// A form with one button.
 fn button(action: &str, fields: &[(&str, &str)], words: &str, about: &str) -> String {
     let fields: String = fields.iter().map(|(name, value)| hidden(name, value)).collect();
-    let button = if words == "Delete" { Button::danger(words) } else { Button::soft(words) };
+    let button = if words.starts_with("Delete") { Button::danger(words) } else { Button::soft(words) };
     format!("<form method=\"post\" action=\"{action}\">{fields}{}</form>", button.submit().named(&format!("{words}: {about}")))
 }
 
@@ -427,18 +422,30 @@ struct Draft {
     versions: Vec<u64>,
     saved: Vec<Option<String>>,
     incomplete: bool,
+    /// How many required values are missing. The service does not know it for a document from before the count.
+    missing: Option<usize>,
+    /// The case of the document. `None` also when that case is deleted.
+    linked_proceeding: Option<Link>,
     deleted_at: Option<String>,
     title: String,
     court_file_number: String,
 }
 
-/// A saved proceeding in a list.
+/// The case of a document, and the revision that the document got its values from.
+#[derive(Deserialize, Clone)]
+struct Link {
+    id: String,
+    revision: u64,
+}
+
+/// A saved case in a list.
 #[derive(Deserialize, Clone)]
 struct Proceeding {
     id: String,
     owner: String,
     updated: String,
     revision: u64,
+    proceeding_type: Option<String>,
     deleted_at: Option<String>,
     title: String,
     court_file_number: String,
@@ -456,16 +463,19 @@ impl Draft {
     fn name(&self, draft: &DraftState) -> String {
         format!("{} - {}", self.kind(draft), titled(&self.title))
     }
+
+    /// This says nothing about the text: a person must still read the document.
+    fn state(&self) -> String {
+        match (self.missing, self.incomplete) {
+            (Some(0), _) | (None, false) => "Fields filled in".to_owned(),
+            (Some(missing), _) => format!("{missing} to finish"),
+            (None, true) => "Values missing".to_owned(),
+        }
+    }
 }
 
 fn titled(title: &str) -> &str {
     if title.is_empty() { "No parties yet" } else { title }
-}
-
-#[derive(Deserialize)]
-struct OpenProceeding {
-    proceeding: Proceeding,
-    values: Values,
 }
 
 // ── start page ───────────────────────────────────────────────────────────────
@@ -473,23 +483,39 @@ struct OpenProceeding {
 async fn start(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let staff = Staff::open(&s, &headers, false).await?;
     let owner = staff.person.clone();
-    start_page(&staff, &owner, "").await
+    start_page(&staff, &owner, GroupBy::Case, "").await
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum GroupBy {
+    #[default]
+    Case,
+    Nothing,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ForOwner {
     owner: String,
+    #[serde(default)]
+    group: GroupBy,
 }
 
 async fn start_for(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<ForOwner>) -> Page {
     let staff = Staff::open(&s, &headers, true).await?;
     let owner = staff.owner(&body.owner)?;
-    start_page(&staff, &owner, "").await
+    start_page(&staff, &owner, body.group, "").await
+}
+
+/// Documents in one part of the list.
+struct Part<'a> {
+    case: Option<&'a Proceeding>,
+    documents: Vec<&'a Draft>,
 }
 
 /// `said` is HTML that comes first, such as the result of the last step.
-async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
+async fn start_page(staff: &Staff, owner: &str, by: GroupBy, said: &str) -> Page {
     #[derive(Deserialize)]
     struct Documents {
         documents: Vec<Draft>,
@@ -503,113 +529,169 @@ async fn start_page(staff: &Staff, owner: &str, said: &str) -> Page {
         unavailable: usize,
     }
     let body = json!({"owner": owner});
-    let (documents, proceedings) =
+    let (documents, cases) =
         tokio::join!(staff.call::<Documents>("documents/list", body.clone()), staff.call::<Proceedings>("proceedings/list", body.clone()));
     let mut documents = documents.map_err(|e| staff.fail(&e))?;
-    let mut proceedings = proceedings.map_err(|e| staff.fail(&e))?;
+    let mut cases = cases.map_err(|e| staff.fail(&e))?;
     documents.documents.sort_by(|a, b| b.updated.cmp(&a.updated));
-    proceedings.proceedings.sort_by(|a, b| b.updated.cmp(&a.updated));
+    cases.proceedings.sort_by(|a, b| b.updated.cmp(&a.updated));
     let (old_documents, documents_now): (Vec<_>, Vec<_>) = documents.documents.into_iter().partition(|d| d.deleted_at.is_some());
-    let (old_proceedings, proceedings_now): (Vec<_>, Vec<_>) = proceedings.proceedings.into_iter().partition(|p| p.deleted_at.is_some());
+    let (old_cases, cases_now): (Vec<_>, Vec<_>) = cases.proceedings.into_iter().partition(|p| p.deleted_at.is_some());
 
-    let mut main = format!("<h1>Draft</h1>{said}");
+    let count = documents_now.len();
+    let new = if staff.active {
+        let new = Button::main("New document").submit();
+        format!("<form method=\"post\" action=\"/app/draft/new\" class=\"list-new\">{}{new}</form></div>", hidden("owner", owner))
+    } else {
+        "</div>".to_owned()
+    };
+    let mut main = counted_heading("Documents", &count.to_string(), &format!("Number of documents: {count}.")).replace("</div>", &new);
+    main += said;
     if !staff.active {
         main += &alert(EXPIRED);
     }
-    if !staff.owners.is_empty() {
-        let options: String = std::iter::once((staff.person.as_str(), "Your documents".to_owned()))
-            .chain(staff.owners.iter().map(|o| (o.user_id.as_str(), html_escape(&o.display_name))))
-            .map(|(id, name)| format!("<option value=\"{}\"{}>{name}</option>", html_escape(id), if id == owner { " selected" } else { "" }))
-            .collect();
-        main += &format!(
-            "<form method=\"post\" action=\"{HOME}\" class=\"list-filter\"><p><label for=\"draft-owner\">Whose documents</label>\
-             <select id=\"draft-owner\" name=\"owner\">{options}</select></p><p>{show}</p></form>",
-            show = Button::soft("Show").submit()
-        );
-    }
-    if documents.unavailable + proceedings.unavailable > 0 {
+    if documents.unavailable + cases.unavailable > 0 {
         main += &alert("Some items cannot be read now, so this list is not complete. Try again later.");
     }
-    if documents.damaged + proceedings.damaged > 0 {
+    if documents.damaged + cases.damaged > 0 {
         main += &alert("The data of some items is damaged, so this list is not complete. Contact your administrator.");
     }
-    if staff.active {
-        main += &new_document_section(staff, owner, &proceedings_now, None);
+    if count + cases_now.len() > 0 || !staff.owners.is_empty() {
+        main += &filter(staff, owner, by);
     }
 
-    main += "<section class=\"draft-section\" aria-labelledby=\"h-draft-proceedings\"><h2 id=\"h-draft-proceedings\">Saved proceedings</h2>";
-    if staff.active {
-        main += &format!(
-            "<form method=\"post\" action=\"/app/draft/proceeding\">{}<p>{new_proceeding}</p></form>",
-            hidden("owner", owner),
-            new_proceeding = Button::soft("New proceeding").submit()
-        );
-    }
-    if proceedings_now.is_empty() {
-        main += &empty(
-            "There are no saved proceedings. A proceeding holds the court, the parties and the lawyers. You can use it for more than one document.",
-        );
-    } else {
-        let rows = proceedings_now.iter().map(|p| {
-            vec![
-                format!("{}{}", opens("/app/draft/proceeding", &p.id, titled(&p.title), titled(&p.title)), facts(&[&p.court_file_number])),
-                when(&p.updated),
-                button("/app/draft/delete", &[("kind", "proceeding"), ("id", &p.id)], "Delete", titled(&p.title)),
-            ]
-        });
-        main += &table("h-draft-proceedings", &[Column::Name("Title"), Column::Detail("Last change"), Column::Actions("Actions")], rows);
-    }
-    main += "</section><section class=\"draft-section\" aria-labelledby=\"h-draft-documents\"><h2 id=\"h-draft-documents\">Documents</h2>";
-    if documents_now.is_empty() {
+    if count + cases_now.len() == 0 {
         main += &empty("There are no documents.");
+    } else if by == GroupBy::Nothing {
+        let all: Vec<&Draft> = documents_now.iter().collect();
+        main += if all.is_empty() { empty("There are no documents.") } else { document_table(staff, "list-h", &all, None) }.as_str();
     } else {
-        let rows = documents_now.iter().map(|d| {
-            let name = d.name(&staff.draft);
-            vec![
-                format!(
-                    "{}{}<div>Owner: {}</div>",
-                    opens("/app/draft/open", &d.id, titled(&d.title), &name),
-                    facts(&[&d.kind(&staff.draft), &d.court_file_number]),
-                    staff.owner_name(&d.owner)
-                ),
-                when(&d.updated),
-                if d.incomplete { state_html("Incomplete", Icon::Draft, Tone::Plain) } else { state_html("Complete", Icon::Check, Tone::Good) },
-                button("/app/draft/delete", &[("kind", "document"), ("id", &d.id)], "Delete", &name),
-            ]
-        });
-        main += &table(
-            "h-draft-documents",
-            &[Column::Name("Title"), Column::Detail("Last change"), Column::State("State"), Column::Actions("Actions")],
-            rows,
-        );
+        main += &format!("<ul class=\"setup-steps draft-list-groups\">{}</ul>", groups(staff, owner, &documents_now, &cases_now));
     }
-    main += "</section>";
-    if !old_documents.is_empty() || !old_proceedings.is_empty() {
-        let row = |title: &str, kind: &str, words: &str, id: &str, deleted: Option<&String>| {
-            let deleted = deleted.map(String::as_str).unwrap_or_default();
-            let last = chrono::DateTime::parse_from_rfc3339(deleted)
-                .map_or_else(|_| "Unknown".to_owned(), |t| super::time_html((t + chrono::Duration::days(RETENTION_DAYS)).timestamp()));
-            vec![
-                html_escape(titled(title)),
-                html_escape(words),
-                last,
-                button("/app/draft/recover", &[("kind", kind), ("id", id), ("owner", owner)], "Recover", titled(title)),
-            ]
+    main += "<p id=\"draft-none\" class=\"empty\" role=\"status\" hidden>Nothing matches.</p>";
+    main += &deleted(staff, owner, &old_documents, &old_cases);
+    Ok(staff.respond(StatusCode::OK, &format!("{main}<script type=\"module\" src=\"/app/draft/list.js\"></script>")))
+}
+
+/// The search works in the page, because an address must not have client text.
+fn filter(staff: &Staff, owner: &str, by: GroupBy) -> String {
+    let option = |value: &str, words: &str, on: bool| {
+        format!("<option value=\"{}\"{}>{}</option>", html_escape(value), if on { " selected" } else { "" }, html_escape(words))
+    };
+    let owners = if staff.owners.is_empty() {
+        hidden("owner", owner)
+    } else {
+        let options: String = std::iter::once(option(&staff.person, "Your documents", staff.person == owner))
+            .chain(staff.owners.iter().map(|o| option(&o.user_id, &o.display_name, o.user_id == owner)))
+            .collect();
+        format!("<p><label for=\"draft-owner\">Whose documents</label><select id=\"draft-owner\" name=\"owner\">{options}</select></p>")
+    };
+    let groups = option("case", "Case", by == GroupBy::Case) + &option("nothing", "Nothing", by == GroupBy::Nothing);
+    format!(
+        "<form id=\"draft-filter\" method=\"post\" action=\"{HOME}\" class=\"list-filter\">\
+         <p class=\"list-find\" hidden><label for=\"draft-find\">Find a document or a case</label><input type=\"search\" id=\"draft-find\" autocomplete=\"off\"></p>\
+         {owners}<p><label for=\"draft-group\">Group by</label><select id=\"draft-group\" name=\"group\">{groups}</select></p><p>{}</p></form>",
+        Button::soft("Show").submit()
+    )
+}
+
+/// One group for each case, the latest change first, and then the documents without a case.
+fn groups(staff: &Staff, owner: &str, documents: &[Draft], cases: &[Proceeding]) -> String {
+    let mut parts: BTreeMap<&str, Part> = cases.iter().map(|case| (case.id.as_str(), Part { case: Some(case), documents: vec![] })).collect();
+    let mut alone = Part { case: None, documents: vec![] };
+    for document in documents {
+        let of_case = document.linked_proceeding.as_ref().and_then(|link| parts.get_mut(link.id.as_str()));
+        of_case.unwrap_or(&mut alone).documents.push(document);
+    }
+    let latest = |part: &Part| {
+        let case = part.case.map(|case| case.updated.clone()).unwrap_or_default();
+        part.documents.first().map_or(case.clone(), |document| document.updated.clone().max(case))
+    };
+    let mut parts: Vec<Part> = parts.into_values().collect();
+    parts.sort_by_key(|part| std::cmp::Reverse(latest(part)));
+    let first = parts.len();
+    if !alone.documents.is_empty() {
+        parts.push(alone);
+    }
+    let one = |(at, part): (usize, &Part)| {
+        let heading = format!("draft-group-{at}");
+        let title = match part.case {
+            Some(case) => {
+                format!("<span id=\"{heading}\">{}</span><small>{}</small>", html_escape(titled(&case.title)), html_escape(&case.court_file_number))
+            }
+            None => format!("<span id=\"{heading}\">No case yet</span>"),
         };
-        let rows = old_documents
-            .iter()
-            .map(|d| row(&d.title, "document", &d.kind(&staff.draft), &d.id, d.deleted_at.as_ref()))
-            .chain(old_proceedings.iter().map(|p| row(&p.title, "proceeding", "Proceeding", &p.id, p.deleted_at.as_ref())));
-        main += &format!(
-            "<details><summary id=\"h-draft-deleted\">Deleted items</summary><p>You can recover an item for {RETENTION_DAYS} days. Then it is deleted permanently.</p>{}</details>",
-            table(
-                "h-draft-deleted",
-                &[Column::Name("Title"), Column::Fact("Item"), Column::Detail("Deleted permanently after"), Column::Actions("Actions")],
-                rows
-            )
-        );
+        let count = part.documents.len();
+        let mut body = if count == 0 {
+            "<p class=\"muted\">There are no documents in this case.</p>".to_owned()
+        } else {
+            document_table(staff, &heading, &part.documents, part.case)
+        };
+        if let Some(case) = part.case {
+            let name = titled(&case.title);
+            let new = if staff.active {
+                button("/app/draft/new", &[("owner", owner), ("proceeding", &case.id)], "New document", name)
+            } else {
+                String::new()
+            };
+            body += &format!(
+                "<div class=\"draft-buttons\">{new}{}</div>",
+                button("/app/draft/delete", &[("kind", "proceeding"), ("id", &case.id)], "Delete case", name)
+            );
+        }
+        let words = if count == 1 { "1 document".to_owned() } else { format!("{count} documents") };
+        // The case with the latest work, and the documents that still need one.
+        form::step(&format!("group-{at}"), &title, &form::fact(&words), &body, at == 0 || at == first)
+    };
+    parts.iter().enumerate().map(one).collect()
+}
+
+/// `case` is the case of the group. A document with other parties shows them.
+fn document_table(staff: &Staff, label: &str, documents: &[&Draft], case: Option<&Proceeding>) -> String {
+    let rows = documents.iter().map(|d| {
+        let name = d.name(&staff.draft);
+        let below = if case.is_some_and(|case| case.title == d.title) || d.title.is_empty() {
+            String::new()
+        } else {
+            facts(&[&d.title, &d.court_file_number])
+        };
+        vec![
+            format!("{}{below}", opens("/app/draft/open", &d.id, &d.kind(&staff.draft), &name)),
+            when(&d.updated),
+            form::fact(&d.state()),
+            button("/app/draft/delete", &[("kind", "document"), ("id", &d.id)], "Delete", &name),
+        ]
+    });
+    table(label, &[Column::Name("Document"), Column::Detail("Last change"), Column::State("State"), Column::Actions("Actions")], rows)
+}
+
+fn deleted(staff: &Staff, owner: &str, documents: &[Draft], cases: &[Proceeding]) -> String {
+    if documents.is_empty() && cases.is_empty() {
+        return String::new();
     }
-    Ok(staff.respond(StatusCode::OK, &main))
+    let row = |title: &str, kind: &str, words: &str, id: &str, deleted: Option<&String>| {
+        let deleted = deleted.map(String::as_str).unwrap_or_default();
+        let last = chrono::DateTime::parse_from_rfc3339(deleted)
+            .map_or_else(|_| "Unknown".to_owned(), |t| super::time_html((t + chrono::Duration::days(RETENTION_DAYS)).timestamp()));
+        vec![
+            html_escape(titled(title)),
+            html_escape(words),
+            last,
+            button("/app/draft/recover", &[("kind", kind), ("id", id), ("owner", owner)], "Recover", titled(title)),
+        ]
+    };
+    let rows = documents
+        .iter()
+        .map(|d| row(&d.title, "document", &d.kind(&staff.draft), &d.id, d.deleted_at.as_ref()))
+        .chain(cases.iter().map(|p| row(&p.title, "proceeding", "Case", &p.id, p.deleted_at.as_ref())));
+    format!(
+        "<details><summary id=\"h-draft-deleted\">Deleted items</summary><p>You can recover an item for {RETENTION_DAYS} days. Then it is deleted permanently.</p>{}</details>",
+        table(
+            "h-draft-deleted",
+            &[Column::Name("Title"), Column::Fact("Item"), Column::Detail("Deleted permanently after"), Column::Actions("Actions")],
+            rows
+        )
+    )
 }
 
 /// Facts below a title. A column for each would push the buttons out of a small window.
@@ -623,378 +705,118 @@ fn form_words(document: &Document) -> String {
     match (&form.number, &form.version_date) {
         (Some(number), Some(date)) => format!("Form {number}, version of {date}"),
         (Some(number), None) => format!("Form {number}"),
-        (None, Some(date)) => format!("rules of {date}"),
-        (None, None) => String::new(),
+        (None, Some(date)) => format!("No form number. Rules of {date}"),
+        (None, None) => "No form number".to_owned(),
     }
-}
-
-fn new_document_section(staff: &Staff, owner: &str, proceedings: &[Proceeding], chosen: Option<&str>) -> String {
-    let heading = "<section aria-labelledby=\"h-draft-new\"><h2 id=\"h-draft-new\">New document</h2>";
-    if proceedings.is_empty() {
-        return format!("{heading}<p>Save a proceeding first. Then choose a document.</p></section>");
-    }
-    let options: String = proceedings
-        .iter()
-        .map(|p| {
-            let number = if p.court_file_number.is_empty() { String::new() } else { format!(" ({})", p.court_file_number) };
-            let selected = if chosen == Some(p.id.as_str()) { " selected" } else { "" };
-            format!("<option value=\"{}\"{selected}>{}</option>", p.id, html_escape(&format!("{}{number}", titled(&p.title))))
-        })
-        .collect();
-    let kinds: String = staff
-        .draft
-        .release
-        .offered()
-        .map(|d| {
-            let form = form_words(d);
-            let form = if form.is_empty() { form } else { format!(" ({form})") };
-            format!("<option value=\"{}\">{}</option>", html_escape(&d.template.slug), html_escape(&format!("{}{form}", d.template.name)))
-        })
-        .collect();
-    format!(
-        "{heading}<form method=\"post\" action=\"/app/draft/new\" class=\"list-filter\">{}\
-         <p><label for=\"draft-proceeding\">Proceeding</label><select id=\"draft-proceeding\" name=\"proceeding\">{options}</select></p>\
-         <p><label for=\"draft-template\">Document</label><select id=\"draft-template\" name=\"template\">{kinds}</select></p>\
-         <p>{continue}</p></form></section>",
-        hidden("owner", owner),
-        continue = Button::main("Continue").sends("do", "continue")
-    )
-}
-
-// ── proceedings ──────────────────────────────────────────────────────────────
-
-const FORM_SCRIPT: &str = "<script type=\"module\" src=\"/app/draft/form.js\"></script>";
-
-struct ProceedingForm {
-    owner: String,
-    /// The ID and revision, or `None` for a new proceeding.
-    saved: Option<(String, u64)>,
-    /// A new proceeding is created once, also when the browser sends the form again.
-    once: String,
-    entered: Entered,
-}
-
-fn proceeding_page(
-    staff: &Staff,
-    status: StatusCode,
-    form: &ProceedingForm,
-    problems: &[Problem],
-    focus: Option<&str>,
-    said: &str,
-    unsaved: bool,
-) -> Response {
-    let view =
-        View { contract: &staff.draft.contract, template: None, entered: &form.entered, problems, resolved: None, focus, read_only: !staff.active };
-    let (id, revision) = form.saved.as_ref().map(|(id, revision)| (id.as_str(), revision.to_string())).unwrap_or_default();
-    let said = if staff.active { said.to_owned() } else { format!("{}{said}", alert(EXPIRED)) };
-    let change =
-        if form.saved.is_some() { "<p>A change here affects new documents only. Documents that you have keep their values.</p>" } else { "" };
-    let actions = if staff.active {
-        &format!(
-            "<p class=\"draft-buttons\">{save_proceeding} \
-         {save_and_start_a_document} <a href=\"/app/draft\">Cancel</a></p>\
-         <p class=\"muted\">You can save a proceeding that is not complete.</p>",
-            save_proceeding = Button::main("Save proceeding").sends("do", "save"),
-            save_and_start_a_document = Button::soft("Save and start a document").sends("do", "start")
-        )
-    } else {
-        "<p><a href=\"/app/draft\">Back to Draft</a></p>"
-    };
-    let main = format!(
-        "<h1>{}</h1>{said}{}{change}<form method=\"post\" action=\"/app/draft/proceeding/save\" class=\"draft-form\" autocomplete=\"off\" novalidate data-guard{}>\
-         {ENTER}{}{}{}{}{}{}{actions}</form>{FORM_SCRIPT}",
-        if form.saved.is_some() { "Proceeding" } else { "New proceeding" },
-        form::problem_summary(&staff.draft.contract, None, problems),
-        if unsaved { " data-unsaved" } else { "" },
-        hidden("owner", &form.owner),
-        hidden("id", id),
-        hidden("revision", &revision),
-        hidden("once", &form.once),
-        if staff.active { lawyers(staff) } else { String::new() },
-        view.shared(),
-    );
-    staff.respond(status, &main)
-}
-
-fn lawyers(staff: &Staff) -> String {
-    let saved = staff.settings.as_ref().and_then(|store| store.read().ok()).map(|settings| settings.lawyers).unwrap_or_default();
-    if saved.is_empty() {
-        return "<p class=\"muted\">An administrator can add your firm's lawyers in Settings, Firm details. Then you can choose one here.</p>"
-            .to_owned();
-    }
-    let options: String = saved.iter().map(|l| format!("<option value=\"{}\">{}</option>", html_escape(&l.id), html_escape(&l.name))).collect();
-    field(
-        "draft-lawyer",
-        "Use a lawyer from Settings",
-        &format!("<select id=\"draft-lawyer\" name=\"lawyer\">{options}</select>"),
-        &Button::soft("Fill in the lawyer").sends("do", "lawyer").to_string(),
-    )
-}
-
-/// Copies the firm and one lawyer from Settings into the fields.
-fn use_lawyer(staff: &Staff, id: &str, values: &mut Values) -> bool {
-    let Some(settings) = staff.settings.as_ref().and_then(|store| store.read().ok()) else { return false };
-    let Some(lawyer) = settings.lawyers.iter().find(|l| l.id == id) else { return false };
-    for (key, value) in [
-        ("firm_name", settings.firm_name.as_deref().unwrap_or_default()),
-        ("lawyer_address", settings.firm_address.as_deref().unwrap_or_default()),
-        ("lawyer_name", &lawyer.name),
-        ("lawyer_lso_number", &lawyer.lso_number),
-        ("lawyer_phone", &lawyer.phone),
-        ("lawyer_email", &lawyer.email),
-    ] {
-        if !value.is_empty() {
-            values.insert(key.to_owned(), json!(value));
-        }
-    }
-    true
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WhichProceeding {
-    /// For a new proceeding.
-    owner: Option<String>,
-    id: Option<String>,
-}
-
-async fn proceeding_open(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<WhichProceeding>) -> Page {
-    let staff = Staff::open(&s, &headers, true).await?;
-    let form = match (body.owner, body.id) {
-        (Some(owner), None) => {
-            staff.need_licence()?;
-            ProceedingForm { owner: staff.owner(&owner)?, saved: None, once: once(&staff)?, entered: Entered::default() }
-        }
-        (None, Some(id)) => load_proceeding(&staff, &id).await?,
-        _ => return Err(staff.bad()),
-    };
-    Ok(proceeding_page(&staff, StatusCode::OK, &form, &[], None, "", false))
-}
-
-async fn load_proceeding(staff: &Staff, id: &str) -> Result<ProceedingForm, Stop> {
-    let open: OpenProceeding = read_proceeding(staff, id).await?;
-    Ok(ProceedingForm {
-        owner: open.proceeding.owner,
-        saved: Some((open.proceeding.id, open.proceeding.revision)),
-        once: String::new(),
-        entered: Entered { proceeding: open.values, ..Default::default() },
-    })
-}
-
-async fn read_proceeding(staff: &Staff, id: &str) -> Result<OpenProceeding, Stop> {
-    if !valid_id(id) {
-        return Err(staff.bad());
-    }
-    staff.call("proceedings/read", json!({"id": id})).await.map_err(|e| staff.fail(&e))
-}
-
-fn once(staff: &Staff) -> Result<String, Stop> {
-    staff.draft.once.issue().ok_or_else(|| staff.stop(StatusCode::SERVICE_UNAVAILABLE, "Linchpin cannot start this step. Try again."))
 }
 
 const REPEATED: &str = "This was already saved. Find it in the list.";
 
-async fn proceeding_save(State(s): State<AppState>, headers: HeaderMap, Form(pairs): Form<Vec<(String, String)>>) -> Page {
-    let staff = Staff::open(&s, &headers, true).await?;
-    staff.need_licence()?;
-    let contract = &staff.draft.contract;
-    let mut sent = form::read(pairs, contract, None, &["owner", "id", "revision", "once", "do", "focus", "lawyer"]).ok_or_else(|| staff.bad())?;
-    let control = |name: &str| sent.controls.get(name).map(String::as_str).unwrap_or_default();
-    let saved = match (control("id"), control("revision")) {
-        ("", "") => None,
-        (id, revision) if valid_id(id) => Some((id.to_owned(), revision.parse().map_err(|_| staff.bad())?)),
-        _ => return Err(staff.bad()),
-    };
-    let (action, once, lawyer) = (control("do").to_owned(), control("once").to_owned(), control("lawyer").to_owned());
-    let mut focus = Some(control("focus").to_owned()).filter(|f| !f.is_empty());
-    let owner = staff.owner(control("owner"))?;
-    if let Some(step) = Step::parse(&action) {
-        focus = sent.entered.step(&step, contract, None).ok_or_else(|| staff.bad())?.or(focus);
-    }
-    sent.entered.compact();
-    let mut form = ProceedingForm { owner, saved, once, entered: sent.entered };
-    let problems = contract.check_proceeding(&form.entered.proceeding).err().unwrap_or_default();
-    match action.as_str() {
-        "save" | "start" => {}
-        "lawyer" => {
-            let said = if use_lawyer(&staff, &lawyer, &mut form.entered.proceeding) {
-                note("The lawyer's details are filled in. Check them, then save.")
-            } else {
-                alert("That lawyer is not in Settings now. Nothing was filled in.")
-            };
-            let problems = contract.check_proceeding(&form.entered.proceeding).err().unwrap_or_default();
-            return Ok(proceeding_page(&staff, StatusCode::OK, &form, &problems, Some("p.lawyer_name"), &said, true));
-        }
-        _ if Step::parse(&action).is_some() => return Ok(proceeding_page(&staff, StatusCode::OK, &form, &problems, focus.as_deref(), "", true)),
-        _ => return Err(staff.bad()),
-    }
-    if !problems.is_empty() {
-        return Ok(proceeding_page(&staff, StatusCode::UNPROCESSABLE_ENTITY, &form, &problems, None, "", true));
-    }
-    #[derive(Deserialize)]
-    struct Saved {
-        id: String,
-    }
-    let values = &form.entered.proceeding;
-    let result: Result<Saved, Fail> = match &form.saved {
-        Some((id, revision)) => staff.call("proceedings/save", json!({"id": id, "revision": revision, "values": values})).await,
-        None => {
-            if !staff.draft.once.spend(&form.once) {
-                return start_page(&staff, &form.owner, &note(REPEATED)).await;
-            }
-            staff.call("proceedings/create", json!({"owner": form.owner, "values": values})).await
-        }
-    };
-    let id = match result {
-        Ok(saved) => saved.id,
-        Err(fail) => {
-            if form.saved.is_none() && !fail.unsure() {
-                staff.draft.once.give_back(&form.once);
-            }
-            if fail.is("conflict") {
-                let (old, _) = form.saved.take().unwrap_or_default();
-                form.once = crate::router::draft::once(&staff)?;
-                let said = format!(
-                    "{}<p>Your values are still here. Save them as a new proceeding, or open the newer version. The newer version replaces what is on this page.</p>{}",
-                    alert("Someone changed this proceeding after you opened it. Nothing was saved."),
-                    button("/app/draft/proceeding", &[("id", &old)], "Open the newer version", "proceeding")
-                );
-                return Ok(proceeding_page(&staff, StatusCode::CONFLICT, &form, &[], None, &said, true));
-            }
-            let (status, words) = fail.explain(&staff.draft, None);
-            return Ok(proceeding_page(&staff, status, &form, &[], None, &alert(&words), true));
-        }
-    };
-    if action == "start" {
-        let open = read_proceeding(&staff, &id).await?;
-        let body =
-            format!("<h1>Draft</h1>{}{}", note("The proceeding is saved."), new_document_section(&staff, &form.owner, &[open.proceeding], Some(&id)));
-        return Ok(staff.respond(StatusCode::OK, &body));
-    }
-    start_page(&staff, &form.owner, &note("The proceeding is saved.")).await
-}
-
 // ── new document ─────────────────────────────────────────────────────────────
 
-async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(pairs): Form<Vec<(String, String)>>) -> Page {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewDocument {
+    owner: String,
+    /// The case that a person started from.
+    proceeding: Option<String>,
+    /// Without one, the page shows the documents to choose from.
+    template: Option<String>,
+    once: Option<String>,
+}
+
+async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<NewDocument>) -> Page {
     let staff = Staff::open(&s, &headers, true).await?;
     staff.need_licence()?;
-    let contract = &staff.draft.contract;
-    let slug = pairs.iter().find(|(name, _)| name == "template").map(|(_, slug)| slug.clone()).unwrap_or_default();
-    let document = staff.draft.release.offered().find(|d| d.template.slug == slug).ok_or_else(|| staff.bad())?;
-    let template = &document.template;
-    let controls = ["owner", "proceeding", "template", "revision", "once", "do", "focus"];
-    let mut sent =
-        form::read(pairs, contract, Some(template), &controls).filter(|sent| sent.entered.proceeding.is_empty()).ok_or_else(|| staff.bad())?;
-    let control = |name: &str| sent.controls.get(name).map(String::as_str).unwrap_or_default();
-    let owner = staff.owner(control("owner"))?;
-    let action = control("do").to_owned();
-    let mut focus = Some(control("focus").to_owned()).filter(|f| !f.is_empty());
-    let open = read_proceeding(&staff, control("proceeding")).await?;
-    if open.proceeding.owner != owner || open.proceeding.deleted_at.is_some() {
+    let owner = staff.owner(&body.owner)?;
+    let case = match &body.proceeding {
+        Some(id) => {
+            let case = read_case(&staff, id).await?.proceeding;
+            if case.owner != owner || case.deleted_at.is_some() {
+                return Err(staff.bad());
+            }
+            Some(case)
+        }
+        None => None,
+    };
+    let Some(slug) = body.template else { return choose(&staff, &owner, case.as_ref(), None, StatusCode::OK, "") };
+    let fits = |d: &&Document| d.template.slug == slug && case.as_ref().is_none_or(|case| case::fits(case, d));
+    let document = staff.draft.release.offered().find(fits).ok_or_else(|| staff.bad())?;
+    let token = body.once.filter(|token| valid_id(token)).ok_or_else(|| staff.bad())?;
+    // Each choice of the page is a different document. A person can go back and make a second choice.
+    let of_choice: String = Sha256::digest(format!("{token} {slug}"))[..16].iter().map(|b| format!("{b:02x}")).collect();
+    let once = &staff.draft.once;
+    if !once.spend(&of_choice) {
+        // The service decides if this person can open it. A document that is gone is not in the way of the list.
+        if let Some(id) = once.made_by(&of_choice)
+            && let Ok(page) = editor::show(&staff, &id).await
+        {
+            return Ok(page);
+        }
+        return start_page(&staff, &owner, GroupBy::Case, &note(REPEATED)).await;
+    }
+    #[derive(Deserialize)]
+    struct Created {
+        id: String,
+    }
+    let request = json!({
+        "owner": owner, "proceeding": case.as_ref().map(|case| &case.id), "template": slug, "details": {}, "kept": form::suggested(&document.template),
+    });
+    match staff.call::<Created>("documents/create", request).await {
+        Ok(created) => {
+            once.made(&of_choice, &created.id);
+            editor::show(&staff, &created.id).await
+        }
+        Err(fail) => {
+            if !fail.unsure() {
+                once.give_back(&of_choice);
+            }
+            let (status, words) = fail.explain(&staff.draft, Some(document));
+            choose(&staff, &owner, case.as_ref(), Some(&token), status, &alert(&words))
+        }
+    }
+}
+
+/// The documents that a person can start. One click makes the document and opens it.
+fn choose(staff: &Staff, owner: &str, case: Option<&Proceeding>, once: Option<&str>, status: StatusCode, said: &str) -> Page {
+    let once = match once {
+        Some(token) => token.to_owned(),
+        None => staff.draft.once.issue().ok_or_else(|| staff.stop(StatusCode::SERVICE_UNAVAILABLE, "Linchpin cannot start this step. Try again."))?,
+    };
+    let list = |title: &str, starts: bool| {
+        let rows: String = staff
+            .draft
+            .release
+            .offered()
+            .filter(|d| d.template.shared.fixed.contains_key("proceeding_type") == starts && case.is_none_or(|case| case::fits(case, d)))
+            .map(|d| {
+                let open = Button::link(&d.template.name).sends("template", &d.template.slug);
+                format!("<li>{open}<span class=\"status\">{}</span></li>", html_escape(&form_words(d)))
+            })
+            .collect();
+        if rows.is_empty() { rows } else { format!("<h2>{title}</h2><ul class=\"settings-list draft-kinds\">{rows}</ul>") }
+    };
+    let about = match case {
+        Some(case) => format!("For <strong>{}</strong>. Choose a document. It opens at once.", html_escape(titled(&case.title))),
+        None => "Choose a document. It opens at once. You can add the case now or later.".to_owned(),
+    };
+    let main = format!(
+        "<h1>New document</h1><p class=\"muted\">{about}</p>{said}<form method=\"post\" action=\"/app/draft/new\">{}{}{}{}{}</form>\
+         <p><a href=\"{HOME}\">Back to Documents</a></p>",
+        hidden("owner", owner),
+        case.map(|case| hidden("proceeding", &case.id)).unwrap_or_default(),
+        hidden("once", &once),
+        list("Start or answer a case", true),
+        list("In a case", false)
+    );
+    Ok(staff.respond(status, &main))
+}
+
+async fn read_case(staff: &Staff, id: &str) -> Result<case::OpenCase, Stop> {
+    if !valid_id(id) {
         return Err(staff.bad());
     }
-    let same = control("revision") == open.proceeding.revision.to_string();
-    let once = match control("once") {
-        "" => once(&staff)?,
-        token => token.to_owned(),
-    };
-    if let Some(step) = Step::parse(&action) {
-        focus = sent.entered.step(&step, contract, Some(template)).ok_or_else(|| staff.bad())?.or(focus);
-    } else if action == "continue" {
-        sent.entered.kept = form::suggested(template);
-    }
-    sent.entered.proceeding = open.values;
-    sent.entered.compact();
-    let checked = form::check(contract, template, &sent.entered);
-    let view = View {
-        contract,
-        template: Some(template),
-        entered: &sent.entered,
-        problems: &checked.problems,
-        resolved: Some(&checked.resolved),
-        focus: focus.as_deref(),
-        read_only: false,
-    };
-    let revision = open.proceeding.revision.to_string();
-    let respond = |status: StatusCode, said: &str, body: &str| {
-        let form = form_words(document);
-        // A company name can end with a period.
-        let stop = if titled(&open.proceeding.title).ends_with('.') { "" } else { "." };
-        let form = if form.is_empty() { stop.to_owned() } else { format!("{stop} {}.", html_escape(&form)) };
-        let main = format!(
-            "<h1>{}</h1><p>For {}{form}</p>{said}<form method=\"post\" action=\"/app/draft/new\" class=\"draft-form\" autocomplete=\"off\" novalidate data-guard data-unsaved>\
-             {ENTER}{}{}{}{}{}{body}</form>{FORM_SCRIPT}",
-            html_escape(&template.name),
-            html_escape(titled(&open.proceeding.title)),
-            hidden("owner", &owner),
-            hidden("proceeding", &open.proceeding.id),
-            hidden("template", &template.slug),
-            hidden("revision", &revision),
-            hidden("once", &once),
-        );
-        Ok(staff.respond(status, &main))
-    };
-    let fields = format!("{}{}", view.details(), view.paragraphs());
-    let edit = |status: StatusCode| {
-        let body = format!(
-            "{fields}<p class=\"draft-buttons\">{review} <a href=\"{HOME}\">Cancel</a></p>\
-             <p class=\"muted\">You can create a document that is not complete, and add the values later.</p>",
-            review = Button::main("Review").sends("do", "review")
-        );
-        respond(status, &form::problem_summary(contract, Some(template), &checked.problems), &body)
-    };
-    let review = |status: StatusCode, said: &str| {
-        let body = format!(
-            "<h2>Review</h2>{}{}<div hidden>{fields}</div>\
-             <p class=\"draft-buttons\">{create_document} \
-             {change}</p>",
-            view.missing(),
-            view.review(),
-            create_document = Button::main("Create document").sends("do", "create"),
-            change = Button::soft("Change").sends("do", "change")
-        );
-        respond(status, said, &body)
-    };
-    match action.as_str() {
-        "review" | "create" if !checked.problems.is_empty() => edit(StatusCode::UNPROCESSABLE_ENTITY),
-        "review" => review(StatusCode::OK, ""),
-        "create" if !same => review(StatusCode::CONFLICT, &alert("Someone changed the proceeding. Nothing was created. Check the values again.")),
-        "create" => {
-            if !staff.draft.once.spend(&once) {
-                // The service decides if this person can open it. A document that is gone is not in the way of the list.
-                if let Some(id) = staff.draft.once.made_by(&once)
-                    && let Ok(page) = editor::show(&staff, &id).await
-                {
-                    return Ok(page);
-                }
-                return start_page(&staff, &owner, &note(REPEATED)).await;
-            }
-            #[derive(Deserialize)]
-            struct Created {
-                id: String,
-            }
-            let request = json!({
-                "owner": owner, "proceeding": open.proceeding.id, "template": template.slug, "details": sent.entered.details, "kept": sent.entered.kept,
-            });
-            match staff.call::<Created>("documents/create", request).await {
-                Ok(created) => {
-                    staff.draft.once.made(&once, &created.id);
-                    editor::show(&staff, &created.id).await
-                }
-                Err(fail) => {
-                    if !fail.unsure() {
-                        staff.draft.once.give_back(&once);
-                    }
-                    let (status, words) = fail.explain(&staff.draft, Some(document));
-                    review(status, &alert(&words))
-                }
-            }
-        }
-        "continue" | "change" => edit(StatusCode::OK),
-        _ if Step::parse(&action).is_some() => edit(StatusCode::OK),
-        _ => Err(staff.bad()),
-    }
+    staff.call("proceedings/read", json!({"id": id})).await.map_err(|e| staff.fail(&e))
 }
 
 // ── delete and recover ───────────────────────────────────────────────────────
@@ -1021,21 +843,22 @@ struct Item {
 
 async fn delete(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<Item>) -> Page {
     let staff = Staff::open(&s, &headers, true).await?;
-    let (name, owner, kind) = match body.kind {
+    let (name, owner, kind, more) = match body.kind {
         Kind::Document => {
             let open = editor::read(&staff, &body.id).await?;
-            (open.document.name(&staff.draft), open.document.owner, "document")
+            (open.document.name(&staff.draft), open.document.owner, "document", "")
         }
         Kind::Proceeding => {
-            let open = read_proceeding(&staff, &body.id).await?;
-            (format!("Proceeding - {}", titled(&open.proceeding.title)), open.proceeding.owner, "proceeding")
+            let case = read_case(&staff, &body.id).await?.proceeding;
+            let more = "<p>The documents of the case stay, and they keep their values. The list then shows them without a case.</p>";
+            (format!("Case - {}", titled(&case.title)), case.owner, "proceeding", more)
         }
     };
     let token = confirm::mint_confirm("draft-delete", &staff.person, &body.id, &staff.session)
         .ok_or_else(|| staff.stop(StatusCode::SERVICE_UNAVAILABLE, "Linchpin cannot start this step. Try again."))?;
     let fields = format!("{}{}{}", hidden("kind", kind), hidden("id", &body.id), hidden("owner", &owner));
     let main = format!(
-        "<h1>Delete</h1><p>Delete <strong>{}</strong>?</p><p>You can recover it for {RETENTION_DAYS} days. Then it is deleted permanently. A copy can stay in a backup of your firm.</p>{}",
+        "<h1>Delete</h1><p>Delete <strong>{}</strong>?</p><p>You can recover it for {RETENTION_DAYS} days. Then it is deleted permanently. A copy can stay in a backup of your firm.</p>{more}{}",
         html_escape(&name),
         confirm::confirm_form("/app/draft/delete/confirm", &fields, &token, "Delete", HOME)
     );
@@ -1073,5 +896,11 @@ async fn flag(staff: &Staff, body: &Change, verb: &str, done: &str) -> Page {
         return Err(staff.bad());
     }
     staff.call::<Value>(&format!("{}/{verb}", body.kind.path()), json!({"id": body.id})).await.map_err(|e| staff.fail(&e))?;
-    start_page(staff, &owner, &note(done)).await
+    start_page(staff, &owner, GroupBy::Case, &note(done)).await
+}
+
+/// The groups of a case for the catalogue, with synthetic values.
+#[cfg(any(test, feature = "catalog"))]
+pub(super) fn example() -> String {
+    form::example()
 }

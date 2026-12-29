@@ -252,21 +252,70 @@ def tool(page, name):
     page.locator(".tool-strip").get_by_role("button", name=name, exact=True).click()
 
 
-def fill_proceeding(page, first="Synthetic Plaintiff One Inc."):
-    page.get_by_role("button", name="New proceeding", exact=True).click()
-    page.locator("[name='p.court_name']").select_option("scj")
-    # Some choices load the page again.
-    page.wait_for_load_state()
-    page.locator("[name='p.proceeding_type']").select_option("action")
-    page.wait_for_load_state("networkidle")
+def field(page, name):
+    """A field of a panel. It opens the panel and the group that have the field."""
+    place = page.locator(f"[name='{name}']")
+    if name.startswith("d.") and not page.locator("#draft-details").is_visible():
+        tool(page, "To finish")
+    if not place.is_visible():
+        page.locator(f".setup-step:has([name='{name}']) > summary").click()
+    expect(place).to_be_visible()
+    return place
+
+
+def settled(page):
+    """The page finished its present work."""
+    expect(page.locator("#draft-state")).not_to_contain_text("…", timeout=60_000)
+
+
+def new_document(page, kind="Statement of Claim"):
+    """One click on a kind makes the document and opens it. There is no case yet."""
+    page.goto(ORIGIN + "/app/draft")
+    page.get_by_role("button", name="New document", exact=True).click()
+    page.get_by_role("button", name=kind, exact=True).click()
+    page.locator("#draft-editor").wait_for()
+    editor_ready(page)
+
+
+def fill_case(page, first="Synthetic Plaintiff One Inc."):
+    """The fields of a new case, in the Case tab of a statement of claim."""
+    expect(page.get_by_role("heading", name="New case", exact=True)).to_be_visible()
+    field(page, "p.court_name").select_option("scj")
+    # Some choices draw the groups again.
+    settled(page)
     for name, value in {
         "court_location": "Toronto", "court_file_number": "SYN-0001", "first_parties.0": first,
         "second_parties.0": "Synthetic Defendant Ltd.", "firm_name": "Synthetic Law Firm LLP",
         "lawyer_address": "1 Test Street\nToronto, Ontario\nX0X 0X0", "lawyer_name": "Synthetic Lawyer",
         "lawyer_lso_number": "00000A", "lawyer_phone": "416-555-0100", "lawyer_email": "lawyer@example.invalid",
     }.items():
-        page.locator(f"[name='p.{name}']").fill(value)
-    page.locator("[name='p.lawyer_for']").select_option("first")
+        field(page, f"p.{name}").fill(value)
+    field(page, "p.lawyer_for").select_option("first")
+    settled(page)
+
+
+def save_case(page):
+    """Saves the case. This also puts its values in the open document."""
+    page.locator("#draft-case [data-draft-case='save']").click()
+    expect(page.locator("#draft-case-unsaved")).to_be_hidden(timeout=60_000)
+    expect(page.locator("#draft-state")).to_contain_text(re.compile("^Saved"), timeout=60_000)
+
+
+def apply(page):
+    page.locator("#draft-apply").click()
+    expect(page.locator("#draft-unapplied")).to_be_hidden(timeout=60_000)
+    settled(page)
+
+
+def in_case(page, kind, party):
+    """A new document from the list, for a case that is there already. Gives the bytes that the page gets."""
+    page.goto(ORIGIN + "/app/draft")
+    page.get_by_role("button", name=f"New document: {party}").click()
+    with page.expect_response("**/app/draft/api/open", timeout=EDITOR_WAIT) as opened:
+        page.get_by_role("button", name=kind, exact=True).click()
+    file = base64.b64decode(opened.value.json()["docx"])
+    editor_ready(page)
+    return file
 
 
 def pdf_words(pdf):
@@ -293,28 +342,22 @@ def refused(page, words):
 
 
 def create(desk, session=SESSION):
-    """A context and a page with a new document in the editor."""
+    """A context and a page with a new document and its new case in the editor."""
     context = desk.context(session=session)
     page = context.new_page()
-    page.goto(ORIGIN + "/app/draft")
-    fill_proceeding(page)
-    page.get_by_role("button", name="Save and start a document").click()
-    page.get_by_role("button", name="Continue", exact=True).click()
-    desk.shot(page, "new-document")
-    page.get_by_role("button", name="Review", exact=True).click()
-    desk.shot(page, "review")
-    page.get_by_role("button", name="Create document", exact=True).click()
-    page.locator("#draft-editor").wait_for()
+    new_document(page)
     desk.document = page.locator("#draft-editor").get_attribute("data-id")
-    editor_ready(page)
+    desk.shot(page, "new-document")
+    fill_case(page)
+    desk.shot(page, "new-case")
+    save_case(page)
+    until(page, lambda: "Synthetic Plaintiff One Inc." in editor_text(page), "the document does not have the parties of the case")
     return context, page
 
 
 def edit(desk):
     """Type, save, reload, Apply and download."""
     _, page = create(desk)
-    assert "Synthetic Plaintiff One Inc." in editor_text(page), "the new document has the parties"
-
     type_text(page, "FIRSTEDIT")
     save(page)
     tool(page, "Versions")
@@ -325,14 +368,18 @@ def edit(desk):
     assert page.locator("#draft-editor").get_attribute("data-id") == desk.document, "a reload opens another document"
     until(page, lambda: "FIRSTEDIT" in editor_text(page), "the saved text is not there after a reload")
 
-    # Apply changes the document and keeps the typed text.
-    page.locator("[name='p.second_parties.0']").fill("Changed Defendant Ltd.")
-    expect(page.locator("#draft-unapplied")).to_be_visible()
-    desk.shot(page, "unapplied")
-    page.locator("#draft-apply").click()
-    expect(page.locator("#draft-unapplied")).to_be_hidden(timeout=60_000)
-    until(page, lambda: "Changed Defendant Ltd." in editor_text(page), "Apply did not change the open document")
-    assert "FIRSTEDIT" in editor_text(page), "Apply keeps the typed text"
+    # Discard brings the saved value back. Save case changes the document and keeps the typed text.
+    field(page, "p.second_parties.0").fill("Unwanted Defendant Ltd.")
+    expect(page.locator("#draft-case-unsaved")).to_be_visible()
+    page.get_by_role("button", name="Discard the changes to the case", exact=True).click()
+    expect(page.locator("#draft-case-unsaved")).to_be_hidden(timeout=60_000)
+    expect(page.locator("[name='p.second_parties.0']")).to_have_value("Synthetic Defendant Ltd.")
+    field(page, "p.second_parties.0").fill("Changed Defendant Ltd.")
+    expect(page.locator("#draft-case-unsaved")).to_be_visible()
+    desk.shot(page, "case-unsaved")
+    save_case(page)
+    until(page, lambda: "Changed Defendant Ltd." in editor_text(page), "Save case did not change the open document")
+    assert "FIRSTEDIT" in editor_text(page), "Save case keeps the typed text"
 
     assert PROMPT in editor_text(page), "the document has a prompt that nobody replaced"
     with page.expect_download() as word:
@@ -385,9 +432,7 @@ def outline(desk):
     rows.first.focus()
     expect(rows.filter(has_text="OWNHEADING")).to_have_count(1, timeout=20_000)
 
-    tool(page, "Ask Assistant")
-    expect(page.get_by_text("Ask Assistant is not available yet.")).to_be_visible()
-    desk.shot(page, "assistant")
+    tool(page, "Versions")
     crowded = page.locator(".product-tools .product-tablist button").evaluate_all(
         "tabs => tabs.filter(tab => tab.scrollWidth > tab.clientWidth).map(tab => tab.textContent)")
     assert not crowded, f"tabs without space for their names: {crowded}"
@@ -427,7 +472,7 @@ def research(desk):
     until(page, lambda: "MYWORDS" + text in inner_text(page), "the citation is not at the cursor", 20)
     desk.shot(page, "inserted")
     save(page)
-    tool(page, "Details")
+    tool(page, "To finish")
     expect(sources).to_have_count(1)
     expect(sources).to_have_attribute("href", link)
 
@@ -463,10 +508,11 @@ def restore(desk):
     save(page)
     tool(page, "Versions")
     desk.shot(page, "versions")
-    page.locator("[data-draft-restore]").last.click()
+    # The first version is from before the document had a case.
+    page.locator("[data-draft-restore='2']").click()
     expect(page.locator("#draft-message")).to_contain_text("is restored", timeout=60_000)
     until(page, lambda: "FIRSTEDIT" not in editor_text(page), "the restored text is not in the editor")
-    page.get_by_role("button", name="Close Document details", exact=True).click()
+    page.get_by_role("button", name="Close Document tools", exact=True).click()
     type_text(page, "SECONDEDIT")
     save(page)
 
@@ -535,21 +581,24 @@ def looks(desk, size):
             space = max(two["x"] - one["x"] - one["width"], two["y"] - one["y"] - one["height"])
             assert space >= 8, f"list {name}: two buttons are {space} pixels apart"
         desk.shot(page, f"list-{name}")
-        page.get_by_role("button", name="New proceeding", exact=True).click()
-        page.wait_for_load_state()
-        desk.fits(page, f"proceeding {name}")
-        desk.shot(page, f"proceeding-{name}")
+        page.get_by_role("button", name="New document", exact=True).click()
+        expect(page.get_by_role("heading", name="Start or answer a case")).to_be_visible()
+        desk.fits(page, f"choices {name}")
+        desk.shot(page, f"choices-{name}")
         open_document(page)
         editor_ready(page)
         page.wait_for_timeout(1500)
         desk.fits(page, f"editor {name}")
-        opener = page.get_by_role("button", name="Details" if size[0] < 700 else "Versions", exact=True)
+        opener = page.get_by_role("button", name="To finish" if size[0] < 700 else "Versions", exact=True)
         expect(opener).to_be_visible()
         box = page.locator("#wordcraft_canvas").bounding_box()
         assert box["width"] >= 300 and box["height"] >= 300, f"editor {name}: the document area is {box}"
         desk.shot(page, f"editor-{name}")
         if size[0] < 700:
-            page.get_by_role("button", name="Workspace", exact=True).click()
+            page.get_by_role("button", name="Case", exact=True).click()
+            expect(page.locator("#draft-case")).to_be_visible()
+            desk.fits(page, f"case {name}")
+            desk.shot(page, f"case-{name}")
             page.locator("#draft-workspace-outline-tab").click()
             desk.fits(page, f"outline {name}")
             desk.shot(page, f"outline-{name}")
@@ -603,8 +652,8 @@ def people(desk):
     expect(ada.get_by_label("Whose documents")).to_have_count(0)
     desk.world("linked")
     ada.reload()
-    ada.get_by_label("Whose documents").select_option(index=1)
-    ada.get_by_role("button", name="Show", exact=True).click()
+    with ada.expect_navigation():
+        ada.get_by_label("Whose documents").select_option(index=1)
     open_from_list(ada)
     editor_ready(ada)
     type_text(ada, "ADATEXT")
@@ -631,7 +680,7 @@ def people(desk):
 
     # Restore the first version, delete the document and recover it.
     tool(page, "Versions")
-    page.locator("[data-draft-restore='1']").click()
+    page.locator("[data-draft-restore='2']").click()
     expect(page.locator("#draft-message")).to_contain_text("is restored", timeout=60_000)
     until(page, lambda: "BOTEXT" not in editor_text(page), "the first version is not in the editor")
     before = open_document(page)
@@ -639,7 +688,7 @@ def people(desk):
     page.goto(ORIGIN + "/app/draft")
     page.get_by_role("button", name=re.compile("^Delete: Statement of Claim")).click()
     page.get_by_role("button", name="Delete", exact=True).click()
-    expect(page.get_by_text("There are no documents.")).to_be_visible()
+    expect(page.get_by_text("There are no documents in this case.")).to_be_visible()
     page.get_by_text("Deleted items", exact=True).click()
     page.get_by_role("button", name=re.compile("^Recover: ")).click()
     expect(page.get_by_text("The item is recovered.")).to_be_visible()
@@ -648,29 +697,22 @@ def people(desk):
 
 
 def documents(desk):
-    """One proceeding gives each type of document. A later change to it changes none of them."""
+    """One case gives each kind of document. A later change to it changes no document until a person says so."""
     page = desk.context().new_page()
+    new_document(page)
+    fill_case(page, PLAINTIFF)
+    save_case(page)
     page.goto(ORIGIN + "/app/draft")
-    fill_proceeding(page, PLAINTIFF)
-    page.get_by_role("button", name="Save proceeding", exact=True).click()
+    page.get_by_role("button", name=f"New document: {PLAINTIFF}").click()
+    kinds = page.locator(".draft-kinds button").all_inner_texts()
+    assert len(kinds) >= 4 and "Notice of Application" not in kinds, kinds
     page.goto(ORIGIN + "/app/draft")
-    kinds = page.get_by_label("Document", exact=True).locator("option").all_inner_texts()
-    assert len(kinds) == 6, kinds
-    made, incomplete = {}, 0
-
-    def start(kind):
-        page.goto(ORIGIN + "/app/draft")
-        page.get_by_label("Document", exact=True).select_option(label=kind)
-        page.get_by_role("button", name="Continue", exact=True).click()
-        page.get_by_role("button", name="Review", exact=True).click()
-        with page.expect_response("**/app/draft/api/open", timeout=EDITOR_WAIT) as opened:
-            page.get_by_role("button", name="Create document", exact=True).click()
-        file = base64.b64decode(opened.value.json()["docx"])
-        editor_ready(page)
-        return file
+    page.get_by_role("button", name=re.compile("^Delete: Statement of Claim")).click()
+    page.get_by_role("button", name="Delete", exact=True).click()
+    made, unfinished = {}, 0
 
     for number, kind in enumerate(kinds):
-        made[kind] = start(kind)
+        made[kind] = in_case(page, kind, PLAINTIFF)
         # The editor permits a new paragraph above the locked heading of each kind.
         page.locator("#wordcraft_canvas").focus()
         page.evaluate("window.wordcraft.execute('edit.goto', {paragraph: 1})")
@@ -680,42 +722,61 @@ def documents(desk):
         until(page, lambda: "STAFFWORDS" in editor_text(page) and "Not saved" in page.locator("#draft-state").inner_text(), f"{kind}: the editor did not take the words")
         save(page)
         page.goto(ORIGIN + "/app/draft")
-        saved = open_from_list(page, kind.split(" (")[0] + " - ")
+        saved = open_from_list(page, kind + " - ")
         assert "STAFFWORDS" in words(saved) and tags(saved) == tags(made[kind]), f"{kind}: a save in the editor changed the controls"
         made[kind] = saved
         editor_ready(page)
         assert PLAINTIFF in words(made[kind]), f"{kind}: the file does not have the party as it was typed"
         until(page, lambda: json.dumps(PLAINTIFF, ensure_ascii=False)[1:-1] in editor_text(page), f"{kind}: the editor does not have the party as it was typed")
-        incomplete += page.locator("#draft-incomplete").is_visible()
+        unfinished += page.locator("#draft-details [data-draft-go]").count() > 0
         desk.shot(page, f"kind-{number}")
 
     page.goto(ORIGIN + "/app/draft")
     # The affidavits need more details. A document without them can be saved, and the list says so.
-    assert incomplete, "no document is incomplete"
-    expect(page.get_by_role("cell", name="Incomplete", exact=True)).to_have_count(incomplete)
-    page.locator("form[action='/app/draft/proceeding']").get_by_role("button", name=re.compile("^Open: ")).click()
-    page.locator("[name='p.second_parties.0']").fill("Later Defendant Ltd.")
-    page.get_by_role("button", name="Save proceeding", exact=True).click()
-    expect(page.get_by_text("The proceeding is saved.")).to_be_visible()
-    for kind in kinds:
+    assert unfinished, "each document has all its values"
+    expect(page.get_by_role("cell", name=re.compile("^[0-9]+ to finish$"))).to_have_count(unfinished)
+    desk.shot(page, "list")
+
+    # The case changes in one document. The others keep their files, and each one asks.
+    first, second, *others = kinds
+    open_from_list(page, first + " - ")
+    editor_ready(page)
+    field(page, "p.second_parties.0").fill("Later Defendant Ltd.")
+    save_case(page)
+    until(page, lambda: "Later Defendant Ltd." in editor_text(page), "the open document does not have the new party")
+    expect(page.locator("#draft-changed")).to_be_hidden()
+    for kind in [second, *others]:
         page.goto(ORIGIN + "/app/draft")
-        assert open_from_list(page, kind.split(" (")[0] + " - ") == made[kind], f"{kind}: a change to the proceeding changed the document"
-    assert "Later Defendant Ltd." in words(start(kinds[0])), "a new document does not have the new party"
+        assert open_from_list(page, kind + " - ") == made[kind], f"{kind}: a change to the case changed the document"
+        editor_ready(page)
+        expect(page.locator("#draft-changed")).to_contain_text("The case changed on")
+    page.get_by_text("Show changes", exact=True).click()
+    expect(page.locator(".draft-changes ins")).to_have_text("Later Defendant Ltd.")
+    desk.shot(page, "case-changed")
+    page.get_by_role("button", name="Use the new values", exact=True).click()
+    until(page, lambda: "Later Defendant Ltd." in editor_text(page), "the document does not have the new party")
+    expect(page.locator("#draft-changed")).to_be_hidden()
+    assert "STAFFWORDS" in editor_text(page), "the values of the case removed text"
+
+    page.goto(ORIGIN + "/app/draft")
+    open_from_list(page, second + " - ")
+    editor_ready(page)
+    page.get_by_role("button", name="Keep the earlier values", exact=True).click()
+    expect(page.locator("#draft-changed")).to_be_hidden(timeout=60_000)
+    settled(page)
+    page.goto(ORIGIN + "/app/draft")
+    assert open_from_list(page, second + " - ") == made[second], "Keep changed the document"
+    editor_ready(page)
+    expect(page.locator("#draft-changed")).to_be_hidden()
+    assert "Later Defendant Ltd." in words(in_case(page, second, PLAINTIFF)), "a new document does not have the new party"
 
 
 def disconnected(desk):
     """A paragraph that lost the marker of a field keeps the old value. Apply says so before staff continue."""
-    page = desk.context().new_page()
-    page.goto(ORIGIN + "/app/draft")
-    fill_proceeding(page)
-    page.get_by_role("button", name="Save and start a document", exact=True).click()
-    page.get_by_label("Document", exact=True).select_option(label=next(
-        kind for kind in page.get_by_label("Document", exact=True).locator("option").all_inner_texts() if kind.startswith("Notice of Motion")))
-    page.get_by_role("button", name="Continue", exact=True).click()
-    page.locator("[name='d.affidavit_deponent']").fill("Old Synthetic Name")
-    page.get_by_role("button", name="Review", exact=True).click()
-    page.get_by_role("button", name="Create document", exact=True).click()
-    editor_ready(page)
+    _, page = create(desk)
+    in_case(page, "Notice of Motion", "Synthetic Plaintiff One Inc.")
+    field(page, "d.affidavit_deponent").fill("Old Synthetic Name")
+    apply(page)
     until(page, lambda: "Old Synthetic Name" in editor_text(page), "the document does not have the value")
 
     # The page cannot give the editor command that removes a marker. This saves the file as that command leaves it.
@@ -733,8 +794,7 @@ def disconnected(desk):
     open_from_list(page, "Notice of Motion")
     editor_ready(page)
     until(page, lambda: "Old Synthetic Name" in editor_text(page), "the text is not there without the marker")
-    tool(page, "Details")
-    page.locator("[name='d.affidavit_deponent']").fill("New Synthetic Name")
+    field(page, "d.affidavit_deponent").fill("New Synthetic Name")
     expect(page.locator("#draft-unapplied")).to_contain_text("Check the names and dates in that text.")
     page.locator("#draft-apply").click()
     box = page.locator("#draft-check")
@@ -747,9 +807,9 @@ def disconnected(desk):
     desk.shot(page, "warning")
 
     # The next work does not hide the warning. A person closes it.
-    page.locator("[name='p.court_file_number']").fill("SYN-0002")
-    page.locator("#draft-apply").click()
-    until(page, lambda: "SYN-0002" in editor_text(page), "the second Apply did not work")
+    field(page, "p.court_file_number").fill("SYN-0002")
+    save_case(page)
+    until(page, lambda: "SYN-0002" in editor_text(page), "the case after the warning is not in the document")
     expect(box.locator("li")).to_have_count(1)
     page.get_by_role("button", name="I checked the paragraphs", exact=True).click()
     expect(box).to_be_hidden()
@@ -786,8 +846,7 @@ def faults(desk):
     refused(page, "")
     desk.shot(page, "licence")
     other.goto(ORIGIN + "/app/draft")
-    expect(other.get_by_role("button", name="New proceeding")).to_have_count(0)
-    expect(other.get_by_role("button", name="Continue", exact=True)).to_have_count(0)
+    expect(other.get_by_role("button", name=re.compile("^New document"))).to_have_count(0)
     desk.shot(other, "licence-list")
     open_from_list(other)
     editor_ready(other)
@@ -834,26 +893,39 @@ def keyboard(desk):
     def button(name):
         return page.get_by_role("button", name=name, exact=True)
 
-    def choose(name, letters, value):
-        go(page.locator(f"[name='p.{name}']"))
-        page.keyboard.type(letters)
-        until(page, lambda: page.locator(f"[name='p.{name}']").input_value() == value, f"the keyboard did not choose {value}", 10)
-        page.wait_for_load_state("networkidle")
+    def reach(target, key="Shift+Tab"):
+        """From the document to a control outside it. F6 goes to the document, and Shift+F6 to the buttons above it."""
+        if not page.evaluate("document.activeElement.closest('#draft-canvas') !== null"):
+            page.keyboard.press("F6")
+        page.keyboard.press("Shift+F6")
+        go(target, key)
 
-    press(button("New proceeding"))
-    page.wait_for_load_state("networkidle")
-    choose("court_name", "Sup", "scj")
-    choose("proceeding_type", "Act", "action")
-    for name, value in {"court_location": "Toronto", "first_parties.0": "Synthetic Plaintiff One Inc.", "second_parties.0": "Synthetic Defendant Ltd."}.items():
-        go(page.locator(f"[name='p.{name}']"))
-        page.keyboard.type(value)
-    press(button("Save and start a document"))
-    press(button("Continue"))
-    press(button("Review"))
-    press(button("Create document"))
+    def reach_field(name):
+        place = page.locator(f"[name='p.{name}']")
+        if not place.is_visible():
+            reach(page.locator(f".setup-step:has([name='p.{name}']) > summary"))
+            page.keyboard.press("Enter")
+        reach(place)
+        return place
+
+    press(button("New document"))
+    press(button("Statement of Claim"))
     page.locator("#draft-editor").wait_for()
     desk.document = page.locator("#draft-editor").get_attribute("data-id")
     editor_ready(page)
+    settled(page)
+    court = reach_field("court_name")
+    page.keyboard.type("Sup")
+    until(page, lambda: court.input_value() == "scj", "the keyboard did not choose the court", 10)
+    settled(page)
+    for name, value in {"court_location": "Toronto", "first_parties.0": "Synthetic Plaintiff One Inc.", "second_parties.0": "Synthetic Defendant Ltd."}.items():
+        reach_field(name)
+        page.keyboard.type(value)
+    reach(page.locator("#draft-case [data-draft-case='save']"))
+    page.keyboard.press("Enter")
+    expect(page.locator("#draft-case-unsaved")).to_be_hidden(timeout=60_000)
+    until(page, lambda: "Synthetic Plaintiff One Inc." in editor_text(page), "Save case did not change the document")
+    settled(page)
 
     # The editor uses Tab, so F6 and Shift+F6 leave the document.
     in_document = lambda: page.evaluate("document.activeElement.closest('#draft-canvas') !== null")
@@ -867,17 +939,17 @@ def keyboard(desk):
     # A save in progress disables the buttons for a moment.
     until(page, lambda: page.evaluate("!document.body.dataset.busy"), "the save does not end")
     page.keyboard.press("Shift+F6")
-    expect(page.locator("#draft-apply")).to_be_focused()
-    field = page.locator("[name='p.second_parties.0']")
-    go(field, "Shift+Tab")
+    expect(page.locator("#draft-save")).to_be_focused()
+    reach_field("second_parties.0")
     page.keyboard.press("Control+a")
     page.keyboard.type("Keyboard Defendant Ltd.")
-    press(page.locator("#draft-apply"))
-    expect(page.locator("#draft-unapplied")).to_be_hidden(timeout=60_000)
-    until(page, lambda: "Keyboard Defendant Ltd." in editor_text(page), "Apply did not change the document")
-    if in_document():
-        page.keyboard.press("Shift+F6")
-    press(page.locator(".draft-menu > summary"))
+    # The message above the document has the same button.
+    press(page.locator("#draft-case-unsaved [data-draft-case='save']"))
+    expect(page.locator("#draft-case-unsaved")).to_be_hidden(timeout=60_000)
+    until(page, lambda: "Keyboard Defendant Ltd." in editor_text(page), "Save case did not change the document")
+    settled(page)
+    reach(page.locator(".draft-menu > summary"), "Tab")
+    page.keyboard.press("Enter")
     with page.expect_download() as word:
         press(button("Download Word"))
     assert "Keyboard Defendant Ltd." in words(Path(word.value.path()).read_bytes())
@@ -936,12 +1008,7 @@ def cached(desk):
             desk.sign_in(context)
             page = context.new_page()
             if not visit:
-                page.goto(ORIGIN + "/app/draft")
-                fill_proceeding(page)
-                page.get_by_role("button", name="Save and start a document").click()
-                page.get_by_role("button", name="Continue", exact=True).click()
-                page.get_by_role("button", name="Review", exact=True).click()
-                page.get_by_role("button", name="Create document", exact=True).click()
+                new_document(page)
             else:
                 page.goto(ORIGIN + "/app/draft")
                 desk.received = 0
@@ -987,7 +1054,7 @@ def long(desk):
                 data = (head + more + mark + tail).encode()
             new.writestr(item, data)
     status = page.evaluate("""async ([id, docx]) => (await fetch('/app/draft/api/save', {method: 'POST', headers: {'Content-Type': 'application/json',
-        'X-Linchpin-Person': document.getElementById('draft-editor').dataset.person}, body: JSON.stringify({id, revision: 1, kind: 'manual', docx, sources: []})})).status""",
+        'X-Linchpin-Person': document.getElementById('draft-editor').dataset.person}, body: JSON.stringify({id, revision: Number(document.getElementById('draft-editor').dataset.revision), kind: 'manual', docx, sources: []})})).status""",
         [desk.document, base64.b64encode(out.getvalue()).decode()])
     assert status == 200, status
     editor_ready(page)
@@ -1020,7 +1087,7 @@ def long(desk):
 
 
 def locks_kept(desk, page, before):
-    """Each locked part and field is there with its exact text. The lawyer can add a copy of one, and Apply still works."""
+    """Each locked part and field is there with its exact text. The lawyer can add a copy of one, and the case still changes them."""
     canvas = page.locator("#wordcraft_canvas")
     canvas.focus()
     page.evaluate("window.wordcraft.execute('edit.goto', {paragraph: 1})")
@@ -1032,9 +1099,9 @@ def locks_kept(desk, page, before):
     for part in before:
         assert part in after, f"this locked part changed: {part}"
     editor_ready(page)
-    page.locator('[id="f-p.court_file_number"]').fill("SYN-0002")
-    page.locator("#draft-apply").click()
-    until(page, lambda: "SYN-0002" in editor_text(page) and "SYN-0001" not in editor_text(page), "Apply does not work after the edits", 60)
+    field(page, "p.court_file_number").fill("SYN-0002")
+    save_case(page)
+    until(page, lambda: "SYN-0002" in editor_text(page) and "SYN-0001" not in editor_text(page), "Save case does not work after the edits", 60)
 
 
 def attack(page):

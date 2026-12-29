@@ -203,7 +203,7 @@ fn parts() -> Vec<Part> {
         part(
             "Groups, settings and facts",
             "A heading and space make a group. There is no border around it.",
-            &["card", "settings-list", "status", "setup-steps", "setup-step", "setup-step-body", "reveal"],
+            &["card", "settings-list", "status", "setup-steps", "setup-step", "setup-step-body", "step-fact", "reveal"],
             groups(),
         ),
         part(
@@ -255,12 +255,13 @@ fn parts() -> Vec<Part> {
         ),
         part(
             "Draft",
-            "The form, the outline and the versions of a court document. They need the Draft service, so they have no example here.",
+            "The list by case, the case and the fields of a document, its outline and its versions. A group says how much of it is filled in.",
             &[
-                "draft-actions", "draft-buttons", "draft-form", "draft-group", "draft-keys", "draft-list", "draft-menu", "draft-outline",
-                "draft-paragraphs", "draft-research", "draft-row", "draft-section", "draft-versions",
+                "draft-actions", "draft-buttons", "draft-case", "draft-changes", "draft-keys", "draft-kinds", "draft-list", "draft-list-groups",
+                "draft-menu", "draft-missing", "draft-outline", "draft-paragraphs", "draft-research", "draft-row", "draft-versions", "list-find",
+                "list-new",
             ],
-            String::new(),
+            super::draft::example(),
         ),
         part("Plugin values", "Text from a plugin. It wraps and never runs.", &["plugin-value", "plugin-result"], "<p class=\"plugin-value\">Line one\nLine two</p>".to_owned()),
     ]
