@@ -211,7 +211,7 @@ fn parts() -> Vec<Part> {
             "The rail is on the left, or at the bottom of a phone. It is around this page.",
             &[
                 "staff-shell", "app-rail", "brand", "rail-account", "rail-active", "rail-extra", "rail-group", "rail-head", "rail-label", "rail-toggle", "firm-name",
-                "skip", "product-main", "product-rail-icon", "visually-hidden", "long-name", "short-name", "offline",
+                "rail-tool", "rail-tools", "skip", "product-main", "product-rail-icon", "visually-hidden", "long-name", "short-name", "offline",
             ],
             String::new(),
         ),
@@ -228,7 +228,7 @@ fn parts() -> Vec<Part> {
         part(
             "Tool strip",
             "The tools of the app and of the open item. It is on the right of this page.",
-            &["tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools"],
+            &["tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-desktop-tool", "strip-phone-tool"],
             String::new(),
         ),
         part(
