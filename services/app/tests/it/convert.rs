@@ -13,12 +13,16 @@ fn binary() -> PathBuf {
     env!("CARGO_BIN_EXE_linchpin-app").into()
 }
 
+fn convert_with(program: PathBuf, limits: Limits) -> Convert {
+    Convert::new(program, limits, module_files("export const convert = true;"))
+}
+
 fn with(convert: Convert) -> AppState {
     AppState { convert: Some(Arc::new(convert)), ..make_staff_state() }
 }
 
 fn real() -> AppState {
-    with(Convert::new(binary(), Limits::default()))
+    with(convert_with(binary(), Limits::default()))
 }
 
 /// A synthetic PDF. `None` is a page without typed text, as a scan is.
@@ -170,7 +174,7 @@ async fn each_refusal_has_its_reason() {
 #[tokio::test]
 async fn a_request_that_is_not_permitted_starts_no_child() {
     // This program cannot start, so a conversion would answer `failed`.
-    let state = || with(Convert::new("/does/not/exist".into(), Limits::default()));
+    let state = || with(convert_with("/does/not/exist".into(), Limits::default()));
     assert_eq!(error(state(), upload("x")).await, (500, "failed".to_owned()));
     let changed = |name, value: Option<&str>| {
         let mut request = upload("x");
@@ -251,7 +255,7 @@ fn process(pid: &Path) -> PathBuf {
 async fn a_child_that_hangs_is_killed() {
     let dir = tempfile::tempdir().unwrap();
     let (program, pid) = hangs(dir.path());
-    let state = with(Convert::new(program, Limits { wall: Duration::from_secs(2), ..Limits::default() }));
+    let state = with(convert_with(program, Limits { wall: Duration::from_secs(2), ..Limits::default() }));
     assert_eq!(error(state, upload("x")).await, (504, "timed_out".to_owned()));
     let process = process(&pid);
     wait_for("the child still runs", || !process.exists()).await;
@@ -260,7 +264,7 @@ async fn a_child_that_hangs_is_killed() {
 #[tokio::test]
 async fn a_child_that_a_limit_stops_says_that_the_file_is_too_complex() {
     let dir = tempfile::tempdir().unwrap();
-    let state = with(Convert::new(script(dir.path(), "kill -ABRT $$"), Limits::default()));
+    let state = with(convert_with(script(dir.path(), "kill -ABRT $$"), Limits::default()));
     assert_eq!(error(state, upload("x")).await, (422, "too_complex".to_owned()));
 }
 
@@ -269,7 +273,7 @@ async fn a_closed_connection_stops_the_work_and_frees_its_place() {
     use tokio::io::AsyncWriteExt as _;
     let dir = tempfile::tempdir().unwrap();
     let (program, pid) = hangs(dir.path());
-    let convert = Arc::new(Convert::new(program, Limits { files: 1, ..Limits::default() }));
+    let convert = Arc::new(convert_with(program, Limits { files: 1, ..Limits::default() }));
     let state = AppState { convert: Some(convert.clone()), ..make_staff_state() };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -294,7 +298,7 @@ async fn a_closed_connection_stops_the_work_and_frees_its_place() {
 
 #[tokio::test]
 async fn a_file_waits_only_a_short_time_for_a_child() {
-    let state = with(Convert::new(binary(), Limits { children: 0, queue: Duration::from_millis(50), ..Limits::default() }));
+    let state = with(convert_with(binary(), Limits { children: 0, queue: Duration::from_millis(50), ..Limits::default() }));
     assert_eq!(error(state, upload("x")).await, (503, "busy".to_owned()));
 }
 
@@ -317,4 +321,46 @@ async fn the_child_cannot_open_files_or_use_much_memory() {
     }
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
+}
+
+/// The page, its menu entry and the module files.
+#[tokio::test]
+async fn a_signed_in_person_gets_the_workspace() {
+    let get = |state: AppState, path: &str, cookie: bool| {
+        let mut request = Request::builder().uri(path).header(header::HOST, HOST);
+        if cookie {
+            request = request.header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
+        }
+        let request = request.body(Body::empty()).unwrap();
+        async move {
+            let reply = routes(state).oneshot(request).await.unwrap();
+            let (status, kind) = (reply.status(), reply.headers().get(header::CONTENT_TYPE).map(|kind| kind.to_str().unwrap().to_owned()));
+            let body = axum::body::to_bytes(reply.into_body(), usize::MAX).await.unwrap();
+            (status, kind.unwrap_or_default(), String::from_utf8_lossy(&body).into_owned())
+        }
+    };
+    let (status, _, page) = get(real(), "/app/convert", true).await;
+    assert_eq!(status, StatusCode::OK);
+    let at = |s: &str| page.find(s).unwrap_or_else(|| panic!("missing {s}"));
+    assert!(at("href=\"/app/search\"") < at("href=\"/app/convert\" aria-current=\"page\""));
+    assert!(page.contains("src=\"/app/convert/boot.js\"") && page.contains("The text is not redacted."));
+    assert!(page.contains("up to 32 MB and 200 pages"), "the page must say the limits of the host");
+    assert_eq!((MAX_FILE_BYTES, MAX_PAGES), (32 * 1024 * 1024, 200));
+    assert_eq!(get(real(), "/app/convert", false).await.0, StatusCode::UNAUTHORIZED);
+    let (_, _, home) = get(real(), "/app/", true).await;
+    assert!(home.contains("Convert a file to text"));
+
+    for (path, kind) in [
+        ("/app/convert/boot.js", "text/javascript"),
+        ("/app/convert/worker-client.js", "text/javascript"),
+        ("/app/convert/page-worker.js", "text/javascript"),
+        ("/app/convert/convert.js", "text/javascript"),
+        ("/app/convert/convert_bg.wasm", "application/wasm"),
+    ] {
+        let (status, found, _) = get(real(), path, false).await;
+        assert!(status == StatusCode::OK && found.starts_with(kind), "{path}: {status} {found}");
+        assert_eq!(get(make_staff_state(), path, false).await.0, StatusCode::NOT_FOUND, "{path} without Convert");
+    }
+    let (status, _, page) = get(make_staff_state(), "/app/convert", true).await;
+    assert!(status == StatusCode::OK && page.contains("Convert is not set up on this server.") && !page.contains("href=\"/app/convert\""));
 }

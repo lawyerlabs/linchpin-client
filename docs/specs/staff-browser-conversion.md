@@ -1,10 +1,10 @@
 # Tech spec: single-file conversion in the staff browser
 
-Status: **Proposed. The host part for typed PDF and Word files is built, and is off by default. There is no screen, no OCR and no qualified deployment.** See [First part](#first-part-typed-files-ocr-off). [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) describes the conversion engine; the [Linux acceptance record](../../investigations/doc-convert-acceptance-v1/EVIDENCE.md) covers synthetic CLI and OCR checks, not a deployed browser flow. The [staff browser access ADR](../adr/linchpin/0014-staff-browser-access.md) defines the private staff-origin boundary. This spec records the proposed first browser slice without changing those decisions.
+Status: **Proposed. Convert for typed PDF and Word files is built, with its screens, and is off by default. There is no OCR and no qualified deployment.** See [First part](#first-part-typed-files-ocr-off). [ADR 0020](../adr/linchpin/0020-local-document-conversion.md) describes the conversion engine; the [Linux acceptance record](../../investigations/doc-convert-acceptance-v1/EVIDENCE.md) covers synthetic CLI and OCR checks, not a deployed browser flow. The [staff browser access ADR](../adr/linchpin/0014-staff-browser-access.md) defines the private staff-origin boundary. This spec records the proposed first browser slice without changing those decisions.
 
 ## First part: typed files, OCR off
 
-This part is `services/app/src/convert.rs` and `services/app/src/router/convert.rs`. Where it differs from the text below, this section applies to it.
+This part is `services/app/src/convert.rs`, `services/app/src/router/convert.rs` and the browser module `services/app/convert-module`. Where it differs from the text below, this section applies to it.
 
 **Request.** `POST /app/convert/api/files` has one file as its body. The answer to the same request is the text, as JSON. The host gives a result no address, so a result cannot be asked for again, by any session. The browser makes the copy and the download from that answer. This replaces steps 4 and 5 below for the download. The file name does not leave the browser.
 
@@ -34,7 +34,18 @@ Measured on 2026-12-28 on one Linux x86-64 development computer, with a release 
 
 **Pages without typed text.** They have the state `not_read`, and a mark stands in their place in the text. A file that has only such pages gets `no_typed_text`, never an empty result. A PNG or JPEG file gets `picture`.
 
-**Not in this part:** the screens, OCR, a setting for administrators, and the release files. OCR needs more time than one request can wait behind a proxy, so it needs a different answer format.
+**Screens.** The start, the wait, the failure, the PDF result and the Word result. `scripts/catalog.sh` shows them from the real code.
+
+- The browser draws the original page from the chosen file, with the code that Sign uses (`crates/pdf-pages`). The limit is 32 MB here and 10 MiB in Sign.
+- The list of pages has a row with a state for each page. It has no small page pictures.
+- The wait has no percentage: the upload and the reading are one request.
+- On a phone, the text is first. "Show original" shows the page.
+- The text of an unfinished Convert stays in the tab while the person uses another app. The [amendment of ADR 0027](../adr/linchpin/0027-retained-staff-work.md#amendment-proposed-convert) proposes this.
+- "New file" asks first, if the person did not copy or download all of the text.
+
+`scripts/test-convert-browser.py` tests this part from sign-in to download, with the real Auth and app programs and synthetic files.
+
+**Not in this part:** OCR, a setting for administrators, and the block that turns Convert on in a release. OCR needs more time than one request can wait behind a proxy, so it needs a different answer format.
 
 ## Outcome and scope
 
@@ -55,7 +66,7 @@ The user enters through the private HTTPS staff origin and authenticates. Requir
 ## Result screen
 
 - Show the list of pages, the original page and the text of that page. A person needs the original to check OCR text.
-- Draw the original in the browser from the file that the person selected. Do not send page images from the host. The Sign module already draws PDF pages in the browser (`services/app/sign-module/src/render.rs`). Its file limit is 10 MiB, below the limit proposed here. Test large scans before reuse.
+- Draw the original in the browser from the file that the person selected. Do not send page images from the host. The crate `crates/pdf-pages` does this for Sign and Convert.
 - A DOCX has no page image. Show its text only.
 - Give each page one state in words and an icon: text from the file, from a scan, check this page, or not read.
 - Read the pictures on typed PDF pages and in DOCX files. Keep picture text apart from typed text, and mark it: "From a picture. Check it against the original."

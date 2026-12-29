@@ -18,6 +18,7 @@ FROM build-tools AS rust-build
 RUN cargo build --locked --release -p linchpin-auth-server -p linchpin-app \
     && sh scripts/build-web-share-module.sh /out/staff-share-module \
     && sh scripts/build-web-sign-module.sh /out/staff-sign-module \
+    && sh scripts/build-web-convert-module.sh /out/staff-convert-module \
     && mkdir -p /out/bin \
     && cp /target/release/auth-server /target/release/linchpin-app /out/bin/
 
@@ -32,6 +33,7 @@ COPY --from=rust-build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-cert
 COPY --from=rust-build /out/bin/linchpin-app /opt/linchpin/bin/linchpin-app
 COPY --from=rust-build /out/staff-share-module/ /opt/linchpin/staff-share-module/
 COPY --from=rust-build /out/staff-sign-module/ /opt/linchpin/staff-sign-module/
+COPY --from=rust-build /out/staff-convert-module/ /opt/linchpin/staff-convert-module/
 COPY --from=draft-editor / /opt/linchpin/draft-editor/
 # The guided setup and its earlier backups use these two names.
 RUN ln -s staff-share-module /opt/linchpin/share && ln -s staff-sign-module /opt/linchpin/sign

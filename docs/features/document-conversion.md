@@ -3,15 +3,22 @@
 Status: Built, not released. Linux acceptance verified the CLI, including the
 scanned-PDF position fix after the pin update. MCP was not built.
 
-The staff app has the host part of Convert for typed PDF and Word files. It is
-off by default (`"convert": true` in the app configuration turns it on), and it
-does not read scans. Its limits are in the
+The staff app has Convert for typed PDF and Word files, with its screens. It is
+off by default. A `convert` block in the app configuration turns it on (see
+[`deploy/app`](../../deploy/app/README.md)). It does not read scans. Its limits are in the
 [browser specification](../specs/staff-browser-conversion.md#first-part-typed-files-ocr-off).
 
-There is no customer browser workflow for conversion yet, because there is no
-screen. The existing
 `convert-cli` is an engineering and verification tool, not a supported way
 for customers to access Linchpin.
+
+## What staff can do
+
+- Choose one PDF or Word file, wait, and cancel.
+- See each page of a PDF beside its text. A Word file shows its text only.
+- Go to the pages to check, with one button.
+- Copy one page or all text, or download it as Markdown. Each output says that it is
+  not redacted, and has a mark for each page that was not read.
+- Use another app in the same tab. The text stays until the person closes the tab, reloads it or signs out.
 
 ## What the engine can do
 
@@ -74,4 +81,4 @@ for customers to access Linchpin.
    (acceptance finding B).
 2. Pass the [gates of ADR 0020](../adr/linchpin/0020-local-document-conversion.md#gates-before-release)
    before staff get text recognition.
-3. Build the Convert screens on the host part.
+3. Decide when to turn Convert on in a release.

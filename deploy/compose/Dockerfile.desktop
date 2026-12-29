@@ -8,11 +8,12 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_TARGET_DIR=/src/target
 RUN rustup target add wasm32-unknown-unknown
 COPY --from=licence-tool /usr/local/cargo/bin/wasm-bindgen /usr/local/cargo/bin/
 COPY . .
-# The programs, then the browser modules for Share, Sign and the recipient page.
+# The programs, then the browser modules for Share, Sign, Convert and the recipient page.
 RUN cargo build --release --locked -p linchpin-auth-server -p linchpin-app -p linchpin-share-server \
       -p linchpin-plugins-service -p linchpin-draft-service -p linchpin-canlii-plugin \
     && sh scripts/build-web-share-module.sh /modules/share \
     && sh scripts/build-web-sign-module.sh /modules/sign \
+    && sh scripts/build-web-convert-module.sh /modules/convert \
     && sh scripts/build-share-viewer.sh /modules/share-viewer
 # One licence list for each program and browser module, from the locked versions. An unlisted licence stops the build.
 COPY --from=licence-tool /usr/local/cargo/bin/cargo-about /usr/local/cargo/bin/
@@ -31,6 +32,7 @@ RUN cargo fetch --locked && mkdir /notices \
     && list canlii-plugin crates/canlii-plugin \
     && list share-module services/app/share-module --target wasm32-unknown-unknown \
     && list sign-module services/app/sign-module --target wasm32-unknown-unknown \
+    && list convert-module services/app/convert-module --target wasm32-unknown-unknown \
     && list share-viewer ee/services/share/viewer --target wasm32-unknown-unknown \
     && cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /notices/RUST-STANDARD-LIBRARY.html
 

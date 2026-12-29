@@ -1,0 +1,20 @@
+[package]
+name = "linchpin-pdf-pages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Draws PDF pages in the browser, for the Sign and Convert modules"
+
+[dependencies]
+craft-pdf = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.106"
+wasm-bindgen = "0.2.129"
+wasm-bindgen-futures = "0.4.79"
+web-sys = { version = "0.3.106", features = ["CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData"] }
+
+[lints]
+workspace = true

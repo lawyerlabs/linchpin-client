@@ -10,7 +10,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 SIZES = {"desk": (1366, 768, False), "tablet": (768, 1024, True), "phone": (390, 844, True)}
-SCREENS = ("parts", "sign", "share")
+SCREENS = ("parts", "sign", "share", "convert", "convert-waiting", "convert-problem", "convert-pdf", "convert-word")
 
 # Paints each ground below a text and then the text colour on one pixel, so that mixed colours count as they look.
 FAULTS = """(touch) => {

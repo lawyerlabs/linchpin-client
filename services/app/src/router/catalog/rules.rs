@@ -32,7 +32,7 @@ fn files(ending: &str) -> Vec<(String, String)> {
         }
     }
     let mut found = Vec::new();
-    for folder in ["src", "assets", "sign-module/src", "share-module/src"] {
+    for folder in ["src", "assets", "sign-module/src", "share-module/src", "convert-module/src"] {
         walk(&root().join(folder), ending, &mut found);
     }
     found.sort();

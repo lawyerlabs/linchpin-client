@@ -1,11 +1,11 @@
-// Starts the Sign or Share workspace. The page says "Loading" until the module hides that text.
-// The app serves this one file at /app/sign/boot.js and /app/share/boot.js.
+// Starts the Sign, Share or Convert workspace. The page says "Loading" until the module hides that text.
+// The app serves this one file at the boot.js address of each app.
 const app = new URL(import.meta.url).pathname.split('/')[2];
 
 function failed() {
   const note = document.getElementById(app + '-needs-js');
   if (!note) return;
-  const name = app === 'sign' ? 'Sign' : 'Share';
+  const name = {sign: 'Sign', share: 'Share', convert: 'Convert'}[app];
   if (typeof WebAssembly === 'undefined') {
     note.textContent = name + ' needs WebAssembly. Turn it on in your browser, or use a different browser.';
     return;
@@ -18,11 +18,12 @@ function failed() {
 }
 
 try {
-  const [module, signWorker] = await Promise.all([
+  const [module, worker] = await Promise.all([
     import(`/app/${app}/${app}.js`),
-    app === 'sign' ? import('/app/sign/worker-client.js') : undefined,
+    app === 'share' ? undefined : import(`/app/${app}/worker-client.js`),
   ]);
-  if (signWorker) globalThis.signWorker = signWorker;
+  // Sign and Convert can be in one tab, so each has its own worker.
+  if (worker) globalThis[app + 'Worker'] = worker;
   await module.default({ module_or_path: `/app/${app}/${app}_bg.wasm` });
 } catch (error) {
   failed();

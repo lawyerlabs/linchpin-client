@@ -33,8 +33,8 @@ fn response(ok: bool, error: Option<RenderError>) -> Object {
 }
 
 #[wasm_bindgen]
-pub fn worker_open(bytes: Uint8Array) -> JsValue {
-    match PageCache::open(Arc::new(bytes.to_vec())) {
+pub fn worker_open(bytes: Uint8Array, max_bytes: u32) -> JsValue {
+    match PageCache::open(Arc::new(bytes.to_vec()), max_bytes as usize) {
         Ok(cache) => {
             let value = response(true, None);
             let _ = Reflect::set(&value, &JsValue::from_str("page_count"), &JsValue::from_f64(cache.page_count as f64));
@@ -60,8 +60,8 @@ pub fn worker_render(index: u32, width_px: u32) -> JsValue {
             ] {
                 let _ = Reflect::set(&value, &JsValue::from_str(name), &JsValue::from_f64(number));
             }
-            let rgba = Uint8Array::from(page.rgba.as_slice());
-            let _ = Reflect::set(&value, &JsValue::from_str("rgba"), &rgba);
+            let pixels = Uint8Array::from(page.rgba.as_slice());
+            let _ = Reflect::set(&value, &JsValue::from_str("pixels"), &pixels);
             value.into()
         }
         Err(error) => response(false, Some(error)).into(),
