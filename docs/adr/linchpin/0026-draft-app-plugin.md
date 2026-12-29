@@ -42,6 +42,12 @@ lets the Draft service get signed content from LegalX and keep a local copy. It 
 after the first release. Not built. The operator accepts this amendment by approving its
 PR.
 
+**Ninth amendment, proposed, not accepted:** 2026-12-29. Decision 8 would let a firm make
+its own templates from its Word documents. Decisions 1 and 5 would change to match. Not
+built. Nothing in the text marked **Proposed** is a decision until the operator accepts it.
+[The spec](../../specs/draft-firm-templates.md) holds the detail. The operator accepts this
+amendment by approving its PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -101,6 +107,10 @@ arguments. Staff can download Word or PDF, or start a Share draft.
 Contracts are planned for the second release. These items are not in the first
 release: a hand-off to Sign, AI-written content, a live LegalX connection, access
 or grouping by matter, court e-filing, live co-editing and mobile editing.
+
+**Proposed:** after the first release, Draft also prepares any document of a firm, from a
+template that the firm makes under decision 8. This includes a contract, such as a retainer.
+It includes no choice that switches a clause and no wording that AI writes.
 
 ### 2. Draft is an `app` plugin
 
@@ -186,6 +196,14 @@ not run in the process that holds every product's service credentials.
 client can also open the owner's other client files. Draft therefore cannot apply
 an ethical screen between matters. The link page must state this before an
 administrator confirms a link. Access by matter needs a later decision.
+
+**Proposed, for firm templates:**
+
+- An administrator chooses the staff who can make templates. The default is nobody.
+- All staff with Draft access can use a published template. A template belongs to the firm,
+  so it has no owner. A Draft link gives no access to templates.
+- An unpublished upload is private to the person who made it.
+- Add the operations `draft.template.create`, `read`, `save`, `list` and `delete`.
 
 ### 6. Cases
 
@@ -352,6 +370,34 @@ Word after a download.
 - When this is built, the repository keeps only the synthetic test content. Until then
   the fixed copies are in `ee/`.
 
+**Firm templates (proposed, not accepted)**
+
+This part does not change the rules above for Linchpin and LegalX content.
+
+- A firm template is a Word file of the firm with a content control for each field, and a
+  list of fields in groups. It has no court part, form source or legal review by Linchpin.
+  The firm is responsible for it.
+- The Word file is the master for one firm document. The alternative "one master Word file
+  for each document" stays rejected for court content only. The firm owns this layout, and
+  no shared court part repeats in it.
+- The stored file is a cleaned copy that `craft-docx` writes. It holds only allowed parts.
+  Draft does not keep the upload.
+- Draft never changes the wording. It replaces exact text that a person approved with a field.
+- A model that the firm hosts can propose fields. The server checks each proposal against the
+  text of the file. Everything also works without a model.
+- Nothing is published until a person reads the whole text and approves it. The page says that
+  software cannot find every client detail.
+- The Draft service stores templates encrypted and versioned, and the firm backup includes
+  them. A document keeps its template version.
+- A document from a firm template has no case. Apply changes only its field controls, in the
+  body, headers and footers, with the other rules of decision 7.
+- Each field has a key that does not change, so that a later release can fill it from a client
+  or matter. That release needs its own decision.
+
+**First gate:** before other work uses this part, synthetic firm documents must be cleaned,
+filled and opened in the editor and in Microsoft Word without a repair message and without a
+material change of layout.
+
 **First gate:** before other work uses this design, a test must build an affidavit
 with a court heading, jurat and backsheet, and several parties. Apply must change
 the parties and keep the staff text. The file must open in the editor and in
@@ -463,6 +509,8 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
 | False or changed content from LegalX | A signature with a separate key, a digest for each file, the contract rules, and no return to a lower release number. | Theft of the signing key. Keep it off the download server and rotate it with a Linchpin release. |
 | Content download shows data about the firm | The request holds only the firm key, the release number and the contract version. A proxy permits one host. | LegalX knows that the firm uses Draft, and when its stack checks. |
+| **Proposed:** an old client detail stays in a firm template | A cleaned copy, a search for each found value and a human read of the whole text before publishing | Software can miss a detail, above all in a picture or in free words. |
+| **Proposed:** instructions to the model inside an upload | The model has no tools, the server checks each proposal and a person approves | A poor or missed proposal that the person does not see. |
 | Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |
 
 ## Alternatives rejected
@@ -542,6 +590,9 @@ Draft can receive real client data only after all of these pass:
     answer or a staff choice decides. All staff text and its formatting stay the
     same. A damaged document is refused and not changed.
 13. The full flow passes in Microsoft Edge on Windows with synthetic data.
+
+Before staff use firm templates with real client data, the acceptance criteria of
+[the spec](../../specs/draft-firm-templates.md) must also pass (**proposed**).
 
 Before the Draft service gets content from LegalX, these must also pass:
 
