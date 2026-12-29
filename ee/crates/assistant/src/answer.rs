@@ -293,7 +293,7 @@ impl CitationSanitizer {
 /// `[n]` in the text, while out-of-range markers are stripped and counted.
 /// Brackets whose contents are not just digits and whitespace are not
 /// markers and pass through untouched.
-pub fn check_citations(text: String, sources: &[crate::request::Source]) -> Answer {
+pub(crate) fn check_citations(text: String, sources: &[crate::request::Source]) -> Answer {
     let mut cleaned = String::with_capacity(text.len());
     let mut citations: Vec<Citation> = Vec::new();
     let mut removed = 0usize;
