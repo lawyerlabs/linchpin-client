@@ -16,17 +16,14 @@ mod samples;
 mod saved;
 use linchpin_assistant::Skill;
 use linchpin_auth_client::Secret;
-use linchpin_chat::Conversation;
+use linchpin_chat::{Attempt, Outcome as RunOutcome, Phase, Session, Stop, TokenBudget, Turn};
 use linchpin_guard::Pipeline;
 use linchpin_html::conversation::{composer, utterance};
 use samples::{AGREEMENT, SAMPLES, Sample};
 use saved::{Action, Archive};
 use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -114,15 +111,14 @@ async fn authorize(s: &AppState, headers: &HeaderMap) -> Result<Key, Code> {
 struct Active {
     question: String,
     run: u64,
-    cancel: Arc<AtomicBool>,
 }
 struct Thread {
     sample: &'static Sample,
     expires: Instant,
     id: String,
     nonce: String,
-    history: Conversation,
-    requests: HashMap<String, (u64, String)>,
+    history: Session,
+    requests: HashSet<String>,
     active: Option<Active>,
     status: Status,
     feedback: Option<&'static str>,
@@ -132,13 +128,6 @@ struct Thread {
     matches: Option<Vec<usize>>,
     draft: String,
     omitted: u64,
-}
-impl Drop for Thread {
-    fn drop(&mut self) {
-        if let Some(a) = &self.active {
-            a.cancel.store(true, Ordering::Release);
-        }
-    }
 }
 #[derive(Clone, Copy)]
 enum Status {
@@ -163,8 +152,8 @@ impl Thread {
             expires: Instant::now() + TTL,
             id: nonce()?,
             nonce: nonce()?,
-            history: Conversation::new(8, BUDGET),
-            requests: HashMap::new(),
+            history: Session::new(8, BUDGET, MAX_REQUESTS),
+            requests: HashSet::new(),
             active: None,
             status: Status::Empty,
             feedback: None,
@@ -328,7 +317,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
             return Err(Code::FORBIDDEN);
         }
         let mut private = None;
-        let work = if let Some(input) = form { thread.apply(input, &mut private)? } else { None };
+        let work = if let Some(input) = form { thread.apply(input, &mut private, assistant.label())? } else { None };
         if private.is_some() {
             thread.nonce = nonce()?;
         }
@@ -423,15 +412,20 @@ fn schedule_expiry(store: &Store, key: &Key, id: &str) {
     });
 }
 
+// Synthetic template only. Count UTF-8 bytes plus delimiters, never bill these as model tokens.
+fn pilot_count(_: &str, messages: &[linchpin_guard::Message]) -> Option<usize> {
+    messages.iter().try_fold(1usize, |sum, m| sum.checked_add(m.text.len())?.checked_add(1))
+}
+
 struct Job {
     skill: Skill,
     sample: &'static Sample,
     permit: tokio::sync::SemaphorePermit<'static>,
     request: linchpin_chat::Request,
-    cancel: Arc<AtomicBool>,
+    cancel: Stop,
 }
 impl Thread {
-    fn apply(&mut self, mut input: SendForm, private: &mut Option<Action>) -> Result<Option<Job>, Code> {
+    fn apply(&mut self, mut input: SendForm, private: &mut Option<Action>, model: &str) -> Result<Option<Job>, Code> {
         if input.version != 1
             || (input.source != self.sample.id && !matches!(input.action.as_str(), "new" | "stop" | "reset"))
             || input.question.len() > MAX_INPUT
@@ -442,17 +436,13 @@ impl Thread {
         if input.thread != self.id {
             return Err(Code::GONE);
         }
-        if input.action == "send"
-            && let Some((revision, text)) = self.requests.get(&input.request)
-        {
-            return if input.revision == *revision && session_tag(&input.question) == *text { Ok(None) } else { Err(Code::CONFLICT) };
-        }
+        let replay = input.action == "send" && self.requests.contains(&input.request);
         if matches!(input.action.as_str(), "refresh" | "keep") && input.request == self.nonce && input.revision <= self.history.revision() {
             self.matches = None;
             self.draft = input.question;
             return Ok(None);
         }
-        if input.revision != self.history.revision() || input.request != self.nonce {
+        if !replay && (input.revision != self.history.revision() || input.request != self.nonce) {
             return Err(Code::CONFLICT);
         }
         self.matches = None;
@@ -490,7 +480,7 @@ impl Thread {
                 self.draft = input.question;
             }
             "new" => {
-                let sample = SAMPLES.iter().find(|sample| sample.id == input.source).ok_or(Code::BAD_REQUEST)?;
+                let sample = Sample::resolve(&input.source).ok_or(Code::BAD_REQUEST)?;
                 *self = Self::new()?;
                 self.sample = sample;
             }
@@ -498,24 +488,41 @@ impl Thread {
 
             "stop" => {
                 let active = self.active.take().ok_or(Code::CONFLICT)?;
-                active.cancel.store(true, Ordering::Release);
-                self.history.finish(active.run, None).map_err(|_| Code::CONFLICT)?;
+                self.history.finish(active.run, RunOutcome::Cancelled).map_err(|_| Code::CONFLICT)?;
                 self.status = Status::Cancelled;
                 self.draft = if input.question.is_empty() { active.question } else { input.question };
             }
             "send" => {
-                if self.active.is_some() {
+                if !replay && self.active.is_some() {
                     return Err(Code::CONFLICT);
                 }
-                if self.requests.len() >= MAX_REQUESTS {
+                if !replay && self.requests.len() >= MAX_REQUESTS {
                     return Err(Code::TOO_MANY_REQUESTS);
                 }
-                let permit = WORKERS.try_acquire().map_err(|_| Code::TOO_MANY_REQUESTS)?;
-                let next = nonce()?;
                 let skill = Skill::from_question(&input.question).map_err(|_| Code::BAD_REQUEST)?;
-                let prefix = self.sample.prefix(skill).ok_or(Code::UNPROCESSABLE_ENTITY)?;
+                let instructions = self.sample.instructions(skill).ok_or(Code::UNPROCESSABLE_ENTITY)?;
+                let evidence = self.sample.evidence();
                 let guard = Pipeline::builder().max_len(BUDGET).build();
-                let request = self.history.start(input.revision, &prefix, &input.question, &guard).map_err(|_| Code::BAD_REQUEST)?;
+                let turn = Turn {
+                    id: &input.request,
+                    expected: input.revision,
+                    scope: &self.id,
+                    options: &Skill::VERSION.to_string(),
+                    instructions: &instructions,
+                    question: &input.question,
+                    evidence: &evidence,
+                    budget: TokenBudget { model, context: BUDGET, reserve_output: 8192, count: &pilot_count },
+                };
+                let permit = (!replay).then(|| WORKERS.try_acquire()).transpose().map_err(|_| Code::TOO_MANY_REQUESTS)?;
+                let next = nonce()?;
+                let Attempt::Dispatch { request, stop: cancel, .. } = self.history.begin(&turn, &guard).map_err(|err| match err {
+                    linchpin_chat::Error::Busy | linchpin_chat::Error::Conflict | linchpin_chat::Error::Stale => Code::CONFLICT,
+                    _ => Code::BAD_REQUEST,
+                })?
+                else {
+                    return Ok(None);
+                };
+                let permit = permit.ok_or(Code::CONFLICT)?;
                 use linchpin_llm::Message as Role;
                 self.input_bytes += request
                     .messages
@@ -524,11 +531,10 @@ impl Thread {
                         Role::System(text) | Role::User(text) | Role::Assistant(text) | Role::Tool { text, .. } => text.len(),
                     })
                     .sum::<usize>();
-                let cancel = Arc::new(AtomicBool::new(false));
-                self.active = Some(Active { question: input.question.clone(), run: request.run, cancel: cancel.clone() });
+                self.active = Some(Active { question: input.question.clone(), run: request.run });
                 self.omitted = request.omitted;
                 self.status = Status::Pending;
-                self.requests.insert(input.request, (input.revision, session_tag(&input.question)));
+                self.requests.insert(input.request);
                 self.nonce = next;
                 self.draft.clear();
                 return Ok(Some(Job { permit, request, cancel, skill, sample: self.sample }));
@@ -680,25 +686,25 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
     let (skill, sample) = (job.skill, job.sample);
     let run = job.request.run;
     let cancel = job.cancel.clone();
-    if job.cancel.load(Ordering::Acquire) {
+    if job.cancel.requested() {
         return;
     }
     if authorize(&s, &headers).await.as_ref() != Ok(&key) {
         store.discard(&key, &id);
         return;
     }
-    if job.cancel.load(Ordering::Acquire) {
+    if job.cancel.requested() {
         return;
     }
     let worker = tokio::task::spawn_blocking(move || {
         let _permit = job.permit;
-        if cancel.load(Ordering::Acquire) {
+        if cancel.requested() {
             return None;
         }
         let mut bytes = 0usize;
         let result = client.complete(&job.request.messages, &mut |chunk| {
             bytes = bytes.saturating_add(chunk.len());
-            if bytes > 8192 || cancel.load(Ordering::Acquire) { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
+            if bytes > 8192 || cancel.requested() { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
         });
         if bytes > 8192 {
             return Some(Ok(String::new()));
@@ -706,10 +712,7 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
         Some(result)
     });
     let (status, reply) = match tokio::time::timeout(Duration::from_secs(60), worker).await {
-        Err(_) => {
-            job.cancel.store(true, Ordering::Release);
-            (Status::Timeout, None)
-        }
+        Err(_) => (Status::Timeout, None),
         Ok(Ok(Some(Ok(text)))) => match skill.review(text, &sample.sources()) {
             Ok(checked) => (Status::Complete, Some(checked.text)),
             Err(_) => (Status::Invalid, None),
@@ -734,7 +737,22 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
             thread.draft = active.question;
         }
         let accepted = reply.as_ref().map_or(0, String::len);
-        thread.status = if thread.history.finish(run, reply).is_ok() { status } else { Status::Invalid };
+        thread.status = if thread
+            .history
+            .finish(
+                run,
+                match reply {
+                    Some(text) => RunOutcome::Completed(linchpin_llm::Completion { text, usage: None }),
+                    None if matches!(status, Status::Invalid) => RunOutcome::Refused,
+                    None => RunOutcome::Failed,
+                },
+            )
+            .is_ok_and(|e| e.phase != Phase::Refused)
+        {
+            status
+        } else {
+            Status::Invalid
+        };
         if matches!(thread.status, Status::Complete) {
             thread.answer_bytes += accepted;
             thread.feedback = None;

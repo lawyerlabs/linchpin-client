@@ -35,7 +35,8 @@ async fn fixture_with_state(
             let response_gate = response_gate.clone();
             async move {
                 let messages = body["messages"].as_array().unwrap();
-                let question = messages.last().unwrap()["content"].as_str().unwrap();
+                let payload: Value = serde_json::from_str(messages.last().unwrap()["content"].as_str().unwrap()).unwrap();
+                let question = payload["question"].as_str().unwrap();
                 log.lock().unwrap().push(body.clone());
                 if let Some(gate) = response_gate {
                     gate.notified().await;
@@ -53,7 +54,7 @@ async fn fixture_with_state(
                     "/review" => "Check the inspection condition [1].",
                     "/summarize" => "Lease review and checklist, 24 minutes [1].",
                     "/redact" => "Review the expiry date before release [1].",
-                    "/explain" if messages[0]["content"].as_str().unwrap().contains("CAD") => "The report lists CAD 500.00 outstanding [1].",
+                    "/explain" if payload["evidence"].to_string().contains("CAD") => "The report lists CAD 500.00 outstanding [1].",
                     "/explain" => "The review period follows delivery of the report [1].",
                     _ => "30 days [1]",
                 };
@@ -133,8 +134,10 @@ async fn two_sends_across_views() {
     assert_eq!(log.len(), 2);
     let messages = log[1]["messages"].as_array().unwrap();
     assert_eq!(messages.iter().map(|v| v["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
-    assert!(messages[0]["content"].as_str().unwrap().contains("Agreement v1 · Page 2"));
-    assert_eq!(messages[3]["content"], "clause");
+    assert!(!messages[0]["content"].as_str().unwrap().contains("Clause 12"));
+    let payload: Value = serde_json::from_str(messages[3]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(payload["question"], "clause");
+    assert!(payload["evidence"][0]["text"].as_str().unwrap().contains("Clause 12"));
 }
 
 #[tokio::test]
@@ -256,8 +259,10 @@ async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excer
         assert_eq!(log.len(), i + 1);
         let messages = log[i]["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
-        assert!(messages[0]["content"].as_str().unwrap().contains(marker));
-        assert_eq!(messages[1]["content"], command);
+        assert!(!messages[0]["content"].as_str().unwrap().contains(marker));
+        let payload: Value = serde_json::from_str(messages[1]["content"].as_str().unwrap()).unwrap();
+        assert!(payload["evidence"].to_string().contains(marker));
+        assert_eq!(payload["question"], command);
     }
 }
 
