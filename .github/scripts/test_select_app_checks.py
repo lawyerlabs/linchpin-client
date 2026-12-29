@@ -177,7 +177,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["linchpin-web", "ee-crates"])
 
     def test_draft_contract_data_selects_the_crate_that_checks_it(self):
-        path = "linchpin/contracts/draft/release/release.json"
+        path = "linchpin/contracts/draft/contract-v1.json"
         self.assertEqual(self.selected([path]), self.all_groups(), "without the crate, check all")
         metadata = copy.deepcopy(self.metadata)
         metadata["packages"].append({

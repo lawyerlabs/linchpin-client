@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     // Relative to this crate: worktrees that share a target directory also share this binary.
-    let release_dir = Path::new("../../../linchpin/contracts/draft/release");
+    let release_dir = Path::new("release");
     println!("cargo:rerun-if-changed={}", release_dir.display());
     let list = fs::read(release_dir.join("release.json")).expect("release.json");
     let release: serde_json::Value = serde_json::from_slice(&list).expect("valid release.json");
@@ -23,13 +23,11 @@ fn main() {
     }
     assert!(!paths.is_empty(), "no template paths in release.json");
     let mut out = String::from(
-        "static RELEASE_JSON: &[u8] = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../../linchpin/contracts/draft/release/release.json\"));\n\
+        "static RELEASE_JSON: &[u8] = include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/release/release.json\"));\n\
          static EMBEDDED: &[(&str, &[u8])] = &[\n",
     );
     for path in paths {
-        out.push_str(&format!(
-            "    (\"{path}\", include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../../linchpin/contracts/draft/release/\", \"{path}\"))),\n"
-        ));
+        out.push_str(&format!("    (\"{path}\", include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/release/\", \"{path}\"))),\n"));
     }
     out.push_str("];\n");
     let dest = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("embedded.rs");
