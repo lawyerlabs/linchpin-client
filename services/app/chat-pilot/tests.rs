@@ -16,8 +16,15 @@ async fn fixture_with_plan(
     desk: &draft::Desk,
     response_gate: Option<Arc<tokio::sync::Notify>>,
 ) -> (Router, Arc<Mutex<Vec<Value>>>) {
+    fixture_with_state(make_staff_state_with_plan(plan), desk, response_gate).await
+}
+
+async fn fixture_with_state(
+    mut state: AppState,
+    desk: &draft::Desk,
+    response_gate: Option<Arc<tokio::sync::Notify>>,
+) -> (Router, Arc<Mutex<Vec<Value>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut state = make_staff_state_with_plan(plan);
     state.draft = Some(desk.draft.clone());
     state.assistant = AssistantState::loopback(&format!("http://{}", listener.local_addr().unwrap()), "sample");
     let calls = Arc::new(Mutex::new(vec![]));
@@ -389,6 +396,11 @@ mod access_tests {
         // No HTTP request intervenes, so a revoked read here must come from dispatch.
         tokio::time::timeout(Duration::from_secs(5), plan.revoked_read.notified()).await.expect("completion rechecked the Chat grant");
 
+        let source = fields(&page, "view-1", "");
+        let denied_source = ask(&app, HOME, &source, 403).await;
+        assert!(!denied_source.contains("Clause 12") && !denied_source.contains("revoked-question-marker"));
+        let denied_replay = ask(&app, PANEL, &request, 403).await;
+        assert!(!denied_replay.contains("revoked-question-marker") && !denied_replay.contains("30 days [1]"));
         let denied = ask(&app, PANEL, "", 403).await;
         assert!(!denied.contains("revoked-question-marker") && !denied.contains("30 days [1]"));
         plan.granted.store(true, Ordering::SeqCst);
@@ -397,6 +409,8 @@ mod access_tests {
         assert!(!renewed.contains("revoked-question-marker") && !renewed.contains("30 days [1]"));
         let replay = ask(&app, PANEL, &request, 410).await;
         assert!(!replay.contains("revoked-question-marker") && !replay.contains("30 days [1]"));
+        let stale_source = ask(&app, HOME, &source, 410).await;
+        assert!(!stale_source.contains("Clause 12"));
         assert_eq!(calls.lock().unwrap().len(), 1);
     }
 }
@@ -417,4 +431,107 @@ async fn opening_a_source_respects_scope_and_leaves_the_composer_alone() {
     ask(&app, PANEL, &fields(&panel, "reset", ""), 200).await;
     ask(&app, HOME, &view, 410).await;
     assert!(calls.lock().unwrap().is_empty());
+}
+
+#[derive(Default)]
+struct StaffIdentity {
+    second_actor: std::sync::atomic::AtomicBool,
+    observe_exchange: std::sync::atomic::AtomicBool,
+    observed_exchange: tokio::sync::Notify,
+}
+
+impl Exchange for StaffIdentity {
+    fn exchange(&self, _: Secret) -> AuthResult<()> {
+        Ok(())
+    }
+
+    fn exchange_identity(&self, _: Secret) -> AuthResult<(String, bool)> {
+        use std::sync::atomic::Ordering;
+        let id = if self.second_actor.load(Ordering::SeqCst) { "112233445566778899aabbccddeeff00" } else { ADMIN_ID };
+        if self.observe_exchange.swap(false, Ordering::SeqCst) {
+            self.observed_exchange.notify_one();
+        }
+        Ok((id.to_owned(), false))
+    }
+}
+
+#[tokio::test]
+async fn switching_actor_on_the_same_session_invalidates_old_thread_and_sources() {
+    use std::sync::atomic::Ordering;
+    let desk = draft::Desk::new(true);
+    let identity = Arc::new(StaffIdentity::default());
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = identity.clone();
+    let (app, calls) = fixture_with_state(state, &desk, None).await;
+    let panel = ask(&app, PANEL, "", 200).await;
+    let send = fields(&panel, "send", "first-actor-private-question");
+    ask(&app, PANEL, &send, 200).await;
+    let done = wait(&app, "Answer ready").await;
+    let current_source = fields(&done, "view-1", "");
+    assert!(ask(&app, HOME, &current_source, 200).await.contains("Clause 12"));
+
+    for override_field in ["destination", "model", "provider", "route"] {
+        let replay = format!("{send}&{override_field}=unapproved");
+        let denied = ask(&app, PANEL, &replay, 422).await;
+        assert!(!denied.contains("first-actor-private-question") && !denied.contains("30 days [1]"));
+    }
+    let stale = ask(&app, HOME, &fields(&panel, "view-1", ""), 409).await;
+    assert!(!stale.contains("Clause 12"));
+
+    identity.second_actor.store(true, Ordering::SeqCst);
+    let other_source = ask(&app, HOME, &current_source, 410).await;
+    assert!(!other_source.contains("Clause 12"));
+    identity.second_actor.store(false, Ordering::SeqCst);
+    let prior_source = ask(&app, HOME, &current_source, 410).await;
+    assert!(!prior_source.contains("Clause 12"));
+
+    identity.second_actor.store(true, Ordering::SeqCst);
+    let other = ask(&app, PANEL, "", 200).await;
+    assert!(!other.contains("first-actor-private-question") && !other.contains("30 days [1]"));
+    let replay = ask(&app, PANEL, &send, 410).await;
+    assert!(!replay.contains("first-actor-private-question") && !replay.contains("30 days [1]"));
+    let source = ask(&app, HOME, &current_source, 410).await;
+    assert!(!source.contains("Clause 12"));
+
+    identity.second_actor.store(false, Ordering::SeqCst);
+    let revived = ask(&app, PANEL, "", 200).await;
+    assert!(!revived.contains("first-actor-private-question") && !revived.contains("30 days [1]"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_late_reply_for_a_replaced_actor_preserves_the_current_actors_composer() {
+    use std::sync::atomic::Ordering;
+    use tokio::sync::Notify;
+
+    let desk = draft::Desk::new(true);
+    let identity = Arc::new(StaffIdentity::default());
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = identity.clone();
+    let reply = Arc::new(Notify::new());
+    let (app, calls) = fixture_with_state(state, &desk, Some(reply.clone())).await;
+
+    let first = ask(&app, PANEL, "", 200).await;
+    ask(&app, PANEL, &fields(&first, "send", "expired-actor-question-marker"), 200).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while calls.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("provider received the first actor's question");
+
+    identity.second_actor.store(true, Ordering::SeqCst);
+    let current = ask(&app, PANEL, "", 200).await;
+    ask(&app, PANEL, &fields(&current, "keep", "current-actor-draft-marker"), 200).await;
+    identity.observe_exchange.store(true, Ordering::SeqCst);
+    reply.notify_one();
+    // The worker performs its final identity exchange before discarding the late reply.
+    tokio::time::timeout(Duration::from_secs(5), identity.observed_exchange.notified()).await.expect("worker observed the switched actor");
+    let current_source = ask(&app, HOME, &fields(&current, "view-1", ""), 200).await;
+    assert!(current_source.contains("Clause 12"));
+    let retained = ask(&app, PANEL, "", 200).await;
+    assert!(retained.contains("current-actor-draft-marker"));
+    assert!(!retained.contains("expired-actor-question-marker") && !retained.contains("30 days [1]"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
 }

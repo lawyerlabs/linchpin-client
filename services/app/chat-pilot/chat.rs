@@ -84,6 +84,16 @@ struct Store {
     threads: Arc<Mutex<HashMap<Key, Thread>>>,
     archive: Option<Archive>,
 }
+impl Store {
+    fn discard(&self, key: &Key, id: &str) {
+        if let Ok(mut all) = self.threads.lock()
+            && all.get(key).is_some_and(|thread| thread.id == id)
+        {
+            all.remove(key);
+        }
+    }
+}
+
 fn configured(s: &AppState) -> bool {
     matches!(s.assistant.as_ref().map(|a| &a.mode), Some(AssistantMode::Loopback { .. }))
 }
@@ -91,6 +101,9 @@ fn configured(s: &AppState) -> bool {
 async fn authorize(s: &AppState, headers: &HeaderMap) -> Result<Key, Code> {
     let (token, actor, _) = identity(s, headers).await.map_err(|r| r.status())?;
     let Some(a) = s.assistant.as_ref().filter(|_| configured(s)) else { return Err(Code::FORBIDDEN) };
+    if token.trim().is_empty() || actor.trim().is_empty() || s.auth_installation_id.trim().is_empty() {
+        return Err(Code::FORBIDDEN);
+    }
     let tag = session_tag(&token);
     if !assistant_entitled(s, a, Secret::from_string(token)).await {
         return Err(Code::FORBIDDEN);
@@ -263,7 +276,12 @@ async fn admitted_key(s: &AppState, store: &Store, headers: &HeaderMap, panel: b
         return Err(Box::new(Code::MISDIRECTED_REQUEST.into_response()));
     }
     match authorize(s, headers).await {
-        Ok(key) => Ok(key),
+        Ok(key) => {
+            let mut all = store.threads.lock().map_err(|_| Box::new(Code::SERVICE_UNAVAILABLE.into_response()))?;
+            let now = Instant::now();
+            all.retain(|k, t| t.expires > now && (k.0 != key.0 || k.1 == key.1));
+            Ok(key)
+        }
         Err(code) => {
             forget(store, headers);
             Err(Box::new(refusal(panel, code, "<h1>Chat unavailable</h1><p>Check your session and Chat access.</p>")))
@@ -278,7 +296,6 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
     };
     let Some(assistant) = &s.assistant else { return Code::FORBIDDEN.into_response() };
     let action = |all: &mut HashMap<Key, Thread>| -> Result<_, Code> {
-        all.retain(|k, t| t.expires > Instant::now() && (k.0 != key.0 || k.1 == key.1));
         let fresh = !all.contains_key(&key);
         if fresh {
             if form.is_some() {
@@ -342,7 +359,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<Send
         let owner = key.1.clone();
         let result = tokio::task::spawn_blocking(move || db.run(&firm, &owner, op, &controls)).await;
         if authorize(&s, &headers).await.as_ref() != Ok(&key) {
-            forget(&store, &headers);
+            store.discard(&key, &id);
             return Code::FORBIDDEN.into_response();
         }
         let Ok(Ok(fragment)) = result else {
@@ -651,7 +668,7 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
         return;
     }
     if authorize(&s, &headers).await.as_ref() != Ok(&key) {
-        forget(&store, &headers);
+        store.discard(&key, &id);
         return;
     }
     if job.cancel.load(Ordering::Acquire) {
@@ -685,7 +702,7 @@ async fn dispatch(s: AppState, headers: HeaderMap, store: Store, key: Key, id: S
         _ => (Status::Failed, None),
     };
     if authorize(&s, &headers).await.as_ref() != Ok(&key) {
-        forget(&store, &headers);
+        store.discard(&key, &id);
         return;
     }
     if let Ok(mut all) = store.threads.lock()
