@@ -11,10 +11,10 @@ Staff can use Convert in the browser. It is in the menu directly above Recording
   complete and an incomplete PDF, a Word file, 200 pages in 28 MB, nine failures, cancel, a lost connection, sign-out,
   a phone and the keyboard.
 
-Decisions for the operator:
+The owner approved the look on 2026-12-28.
 
-- The new look (`each_look_is_approved` fails until then).
-- The proposed amendment of [ADR 0027](../adr/linchpin/0027-retained-staff-work.md#amendment-proposed-convert).
+Decision for the operator: the proposed amendment of
+[ADR 0027](../adr/linchpin/0027-retained-staff-work.md#amendment-proposed-convert). A merge accepts it.
 
 Not tested: a screen reader, a real phone, Safari and Firefox.
 
