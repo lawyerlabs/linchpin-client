@@ -63,8 +63,9 @@ separately with appropriate permissions. Do not assume that the images alone
 provide network isolation, initialization or recovery.
 
 - `app`: pass `--config FILE`; configure `share.module_dir` as
-  `/opt/linchpin/staff-share-module` and `sign.module_dir` as
-  `/opt/linchpin/staff-sign-module` when those features are enabled. The
+  `/opt/linchpin/staff-share-module`, `sign.module_dir` as
+  `/opt/linchpin/staff-sign-module` and `convert.module_dir` as
+  `/opt/linchpin/staff-convert-module` when those features are enabled. The
   generated JS and WASM are built using the repository scripts. Its Sign mail
   transport is separate from Auth's mail adapter and still requires a suitable
   configured transport. For Draft, configure `draft.editor_dir` as

@@ -40,6 +40,8 @@ DRAFT = Path("/instance/draft")
 CANLII, LEGALX = "canlii", "legalx"
 # The services write to these. Setup only makes them private.
 SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
+# The signed Draft package of this image, and the folder where the plugin service reads it.
+SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
@@ -516,10 +518,12 @@ def configure(settings):
     # Firm details need a private writable directory. Without the hosted Sign
     # settings, this block turns nothing else on, and the app does not read module_dir.
     sign = {"module_dir": "/opt/linchpin/sign", "state_dir": str(APP_STATE)}
+    # Convert keeps no data and needs no other service. A value of null turns it off, and setup keeps that.
+    convert = {"module_dir": "/opt/linchpin/convert"}
     if app_config.exists():
-        # A stack from an earlier release has no firm details. Keep every other setting.
+        # A stack from an earlier release has no firm details and no Convert. Keep every other setting.
         current = json.loads(app_config.read_text())
-        wanted = {"sign": sign, **current, "mail_file": str(MAIL / "mail.json")}
+        wanted = {"sign": sign, "convert": convert, **current, "mail_file": str(MAIL / "mail.json")}
         wanted["sign"] = {key: value for key, value in wanted["sign"].items() if key != "mail"}
         for key in ("listen", "auth_origin"):
             move_listener(wanted, key)
@@ -536,6 +540,7 @@ def configure(settings):
             "expected_hostname": host,
             "mail_file": str(MAIL / "mail.json"),
             "sign": sign,
+            "convert": convert,
         })
     # The passwords of an earlier stack. No service uses them now.
     for directory in (AUTH, APP):
@@ -708,6 +713,10 @@ def configure_plugins():
         write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
     for name in ("receipt", "draft-receipt"):
         (PLUGINS_STATE / name).mkdir(exist_ok=True)
+    # The plugin service checks the signature. An image without the package leaves the folder unchanged.
+    for name in ("manifest.json", "manifest.sig"):
+        if (SHIPPED_PACKAGE / name).is_file():
+            write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
     # Only these two services know this credential. Auth does not.
     access = PLUGINS / "draft-access.credential"
     if not access.is_file():

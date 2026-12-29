@@ -26,6 +26,16 @@ values, and a test keeps them equal. Auth, the Share recipient page and the AI c
 a colour value in a page, a style rule or a script. The paper of a document and the fields on it are the exception:
 they stay light in dark mode, because the document is light.
 
+The brand colours are those of the logo and the Linchpin website. The owner chose them for all surfaces on 2026-12-28.
+
+| Brand colour | Value | Use in the app |
+| --- | --- | --- |
+| Navy | `#1a3a5c` | The main action, the selected tab, and the text of a selected row |
+| Blue | `#0e5a96` | Links, icons, information and the focus ring |
+| Orange | `#e08a1e` | The logo only. It is too light for text on white (2.7:1) |
+
+On a dark ground, navy and blue do not show. There, both become the lighter blue `#8dbfe8`.
+
 | Role | Tokens | Use |
 | --- | --- | --- |
 | Ground | `--surface-canvas` | The rail, the tool strip, and the area behind a document |
@@ -88,7 +98,8 @@ that is not in the catalog, and for a look that is not approved.
 - Put short fields that belong together in one row, such as a name, a number and an email. When the space is narrow,
   they go one below the other. A long field, such as an address, has its own line.
 - A form has one save for all of its fields. A normal save has no confirmation page.
-- A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention.
+- A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention. A long panel uses the
+  same part for its groups. There, a group without required fields shows a count or Optional.
 
 ### Rows, lists and status
 
@@ -162,6 +173,9 @@ as the person left it, on every page, for the session.
 - When the header is narrow, the title has its own row and the buttons go below it.
 - A phone header uses short names: Setup, Fields, Save draft and Review. The two panel buttons are quiet.
 - On a phone, a panel closes after a person adds a field, so that they see the new field.
+- Tools on the right start closed. A panel that is part of the item, such as the text in Convert, starts open. On a
+  phone it comes before the item, and a button in it shows the item. Up to 1400 px wide, the left panel then starts
+  closed, so that the item has room.
 
 ### Where an item goes
 
@@ -185,7 +199,8 @@ Ask these questions in order. Stop at the first yes.
   app's areas and views are below it as text, one click away. Do not give them
   icons. Settings places show only in the open rail, because the Settings page
   lists them.
-- One icon beside the logo opens and closes the rail. It has the name Menu for a screen reader.
+- A handle with an arrow, halfway down the edge of the rail, opens and closes it. Only the rail has a handle, so nobody
+  takes it for the control of a panel. It has the name Menu for a screen reader.
 - The phone bar has five places: Home, Sign, Share, Record and More. More opens the full rail.
 - Home is first, and app-wide Search is directly below it. Settings and Profile
   are at the bottom. Home also starts with the search box, because the phone bar has no place for Search.
@@ -204,6 +219,8 @@ The designer of a plugin chooses one placement:
 | Inside another app | It helps with the open item of Sign, Share or Draft |
 | No button | It works by itself, for example on new files |
 
+- Sign and Share show **Plugins** only to a person who has a plugin for that app. The page asks after it opens, so a slow
+  plugin service cannot delay it.
 - A form plugin stays on the Plugins page. It does not get a place in the rail.
 - A placement gives no access. An administrator still gives access to each person.
 - A plugin with no button works only after an administrator approves its files, its times and its destination.
@@ -211,13 +228,52 @@ The designer of a plugin chooses one placement:
 - **Plugins** is the list that a person can use. **Manage plugins** is the Settings page of the administrator.
   **External Plugins** is only the name of the licence module.
 
+### Plugin pages
+
+There are two kinds of plugin page. Linchpin draws the page of a **form plugin** from its manifest. An **`app` plugin**
+draws its own pages, and uses the shell of the staff app. "Panel placement" applies to both.
+
+What an `app` plugin puts in each region:
+
+| Region | Contents | Not here |
+| --- | --- | --- |
+| Rail | The apps, in the same order as in the staff app, then the areas and views of the plugin below its name | Actions |
+| Left panel | Setup that stays the same when another item opens. Most plugins have none | Links to other areas |
+| Workspace | A list, or one item. The header has the name, the way back to the list and one main action | A second copy of a control from a panel |
+| Right panel | The fields, files and actions of the open item. Each view has a short name and its own icon | Tools on a list page, or a tool that does not work |
+
+What each state shows:
+
+| State | What the person sees |
+| --- | --- |
+| First item of a session | The right panel is closed, and its strip shows one icon for each view |
+| Next item | The panel is as the person left it |
+| Empty | What is missing, and what makes it appear |
+| Read only | The values without controls that cannot work, and the reason |
+| Refused change | The panel opens at the view with the problem. The message is beside the form, and the typed values stay |
+| Service not available | A message in the place of the content. The rail still works |
+
+What each `app` plugin page needs:
+
+- **The shared files:** `/app/shell.css` and `/app/shell.js`. Do not copy them. Use the theme tokens for each colour and size.
+- **The regions:** `.app-rail`, `#main` and `.product-grid`, with the class names of the staff app.
+- **The strip:** a page with a right panel also has `.tool-strip` with `.strip-item-tools`, after `#main`. Without it, a
+  desktop has no control that opens the panel. Copy the markup of `tool_strip` in `services/app/src/router.rs`.
+- **No scripts:** each form works without them.
+- **Print:** hide the rail, the panels and the strips.
+
+Before a release, look at a list, an item and a refused change on a desktop, a tablet and a phone, in light and dark.
+Open and close each panel with the keyboard. Test with each shell that a supported staff app can have, because a firm can
+update the plugin and the staff app at different times.
+
 ### Apps
 
 | App | Rail, below the app name | Left: the task | Workspace: the item | Right: the open item |
 | --- | --- | --- | --- | --- |
 | Sign | New request, Drafts, Filed records | Tabs: Request (title, message, recipients, order) and Document (pages) | PDF | Field type, assigned recipient, selected field |
 | Share | New share, Sent | One panel without tabs: files, message, link settings | File preview | None |
-| Draft (proposed) | Documents | Documents in the task, and the details they share: court file, parties, lawyer | Editor | Details for this document, such as the deponent |
+| Draft (proposed) | Documents | Tabs: Case (its documents, parties, court and lawyers, each in a group that opens in place) and Outline | Editor | To finish (missing values, other fields and suggested paragraphs), Versions, Research |
+| Convert | None | Pages, each with its state | The original page. A Word file has only its text | The text of the open page |
 | Recordings | None | None | The list of recordings; a transcript with playback replaces it | Record is an app-wide tool, with its consent |
 | Settings | Sections | None | Form | None |
 | Bookkeeping (example of a larger app) | Areas, with saved views below each | None | Bill or invoice | Fields and files |
@@ -236,8 +292,11 @@ The designer of a plugin chooses one placement:
   open task or document, such as Fields, are below it. Show a tool only when it
   works.
 - **No content means no panel.** Do not fill a side for symmetry.
-- **An open panel has one close control,** in its title row. The strip shows its own control only when the panel is
-  closed.
+- **An open panel has one close control,** the panel icon in its title row. A strip has no control of its own: each of
+  its icons opens its view, and closes the panel when that view is open.
+- **Closing an app-wide tool brings back the panel that it closed.** Another page or another panel does not.
+- **The right panel has no row of tabs beside its strip,** because the strip already has each view. The title is the name
+  of the open view. A phone has no strip, so there the panel shows the tabs.
 - **A panel beside an open item has the panel ground.** Beside a list, it has the canvas ground.
 - **A collapsed side panel leaves an icon strip.** Each icon opens its tab. The
   [staff workspace prototype](linchpin/plans/prototypes/current/staff-web-workspace.html)
@@ -251,5 +310,5 @@ The designer of a plugin chooses one placement:
 - **The left panel has at most two tabs:** one for setup, and one for pages,
   files or documents.
 
-[ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md) puts all of a document's
-fields in Draft's right panel. It governs Draft until an amendment is approved.
+[ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md), decisions 6 and 9, governs the
+panels of Draft and how a document gets its case.

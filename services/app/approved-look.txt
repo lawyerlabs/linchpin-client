@@ -1,18 +1,19 @@
-e737855fac94fb20 Buttons
-22a2a957405ba4bc Colours and sizes
-757f907b35c0e84a Document pages and fields
-3ff4604d1218ba54 Draft
+04cf794101641266 Buttons
+3624be5d22e4e0a3 Colours and sizes
+46a5953d16efe6c1 Document pages and fields
+cca8c0789e2c3673 Document text
+b36cde9a9dd886b8 Draft
 07981ba8e93698c7 Empty list and help text
 7500f53eb38febbb Form fields
-b9695d705c542039 Groups, settings and facts
-55096372165a569c Home, search and recordings
-a981dfd83d044ac6 Lists
-066b8d8baee210d4 Messages
-7d6d0b5dd9420b44 Page frame
-4236e06e314f1f06 Plain elements
+221ecbdf0804bbb8 Groups, settings and facts
+12473c343bf54231 Home, search and recordings
+98b5540c75fd5631 Lists
+db43827642ef73c1 Messages
+339eaaeca098c5f1 Page frame
+d96a946325b499d0 Plain elements
 b352d6da06996152 Plugin values
 a7831801213a1e1f Question dialog
 e1f3e984ad0299e9 Rows in a panel
 64c33db0955f217f Status labels
-2bd5a3989bed59ea Tool strip
-1fbd57cb4fd85933 Workspace panels
+9fc3a75fb4688296 Tool strip
+a28b871f785c552a Workspace panels

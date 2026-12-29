@@ -227,13 +227,16 @@ class Walk:
             return json.load(answer)["messages"]
 
     def code(self, address, digits=8):
-        """The code of the newest email to this address. Then delete the emails."""
-        end = time.monotonic() + 30
-        while not (messages := self.mailed(address)):
-            assert time.monotonic() < end, f"no email for {address}"
+        """The code of the newest email with a code to this address. An invitation has none. Then delete the emails."""
+        end, found = time.monotonic() + 30, None
+        while not found:
+            assert time.monotonic() < end, f"no email with a code for {address}"
             time.sleep(0.2)
-        with urllib.request.urlopen(f"{self.mail}/api/v1/message/{messages[0]['ID']}") as answer:
-            code = re.search(rf"\b\d{{{digits}}}\b", json.load(answer)["Text"])[0]
+            for message in self.mailed(address):
+                with urllib.request.urlopen(f"{self.mail}/api/v1/message/{message['ID']}") as answer:
+                    if found := re.search(rf"\b\d{{{digits}}}\b", json.load(answer)["Text"]):
+                        break
+        code = found[0]
         urllib.request.urlopen(urllib.request.Request(f"{self.mail}/api/v1/messages", method="DELETE")).close()
         self.secrets.append(code)
         return code
@@ -341,11 +344,18 @@ def a_new_device_needs_a_passkey_or_a_recovery_code(walk):
     walk.staff.use_passkey()
     walk.staff.at("/app/")
     second_page = walk.add_member("Test Second", SECOND, administrator=True)
+    # Email is on now, so the new person gets an invitation. It has no code and no sign-in link.
+    second_row = walk.admin.page.locator("tr", has_text=SECOND)
+    expect(second_row).to_contain_text("Invited")
+    (invitation,) = walk.mailed(SECOND)
+    assert not re.search(r"\b\d{6,8}\b|/bootstrap", invitation["Snippet"]), "the invitation has a code or a sign-in link"
     second = Person(walk)
     second.ask_for_code(SECOND)
     second.use_code(walk.code(SECOND))
     second.at("/app/")
     assert second.go("/app/admin/people").status == 200, "a second administrator cannot open People"
+    walk.admin.go("/app/admin/people")
+    expect(second_row).to_contain_text("Active")
     second.add_passkey()
     walk.admin.go("/app/admin/people/policy/confirm?enabled=1")
     walk.admin.submit("/app/admin/people/policy")
@@ -382,19 +392,25 @@ def a_disabled_member_is_out_until_enabled(walk):
 
 def an_administrator_changes_the_firm_and_a_role(walk):
     admin, firm = walk.admin, "/app/admin/firm"
-    lawyer = {"name": "Test Lawyer", "lso_number": "12345A", "phone": "416-555-0100", "email": "lawyer@example.invalid"}
+    page, details = admin.page, {"name": "Synthetic Firm LLP", "address": "1 Test Street\nToronto ON M5V 0A1"}
+    lawyer = {"new.name": "Test Lawyer", "new.lso_number": "12345A", "new.phone": "416-555-0100", "new.email": "lawyer@example.invalid"}
+    # One save for the firm and its lawyers.
     admin.go(firm)
-    admin.submit_and_confirm(firm + "/name", name="Synthetic Firm LLP")
-    admin.go(firm)
-    expect(admin.page.get_by_label("Firm name", exact=True)).to_have_value("Synthetic Firm LLP")
-    for action, fields, text, shown in (
-            ("/address", {"address": "1 Test Street\nToronto ON M5V 0A1"}, "1 Test Street", True),
-            ("/lawyer/add", lawyer, "Test Lawyer", True),
-            ("/lawyer/edit", {"name": "Changed Lawyer"}, "Changed Lawyer", True),
-            ("/lawyer/remove", {}, "Changed Lawyer", False)):
-        admin.go(firm)
-        admin.submit_and_confirm(firm + action, **fields)
-        admin.shows(firm, text, shown)
+    page.locator("summary", has_text="Add a lawyer").click()
+    admin.submit(firm + "/save", **details, **lawyer)
+    admin.shows(firm, "Test Lawyer")
+    for label, value in (("Firm name", details["name"]), ("Address", details["address"])):
+        expect(page.get_by_label(label, exact=True)).to_have_value(value)
+    page.locator("summary[aria-label='Edit Test Lawyer']").click()
+    page.locator("input[name^='lawyer.'][name$='.name']").fill("Changed Lawyer")
+    admin.submit(firm + "/save")
+    admin.shows(firm, "Changed Lawyer")
+    # Only the removal of a lawyer asks again.
+    page.get_by_role("link", name="Remove Changed Lawyer").click()
+    admin.submit(firm + "/lawyer/remove")
+    admin.shows(firm, "Changed Lawyer", shown=False)
+    admin.go("/app/admin/onboarding")
+    expect(page.locator("#step-firm > summary")).to_contain_text("Done")
     admin.go("/app/admin/recording")
     admin.submit("/app/admin/recording", notice="Synthetic recording notice")
     admin.shows("/app/admin/recording", "Synthetic recording notice")

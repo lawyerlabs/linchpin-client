@@ -525,7 +525,7 @@ fn an_earlier_version_stays_readable_but_only_one_is_offered() {
 /// The content that ships.
 #[test]
 fn the_shipped_release_is_complete_and_has_no_synthetic_content() {
-    let root = dir().join("release");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("release");
     let release = Release::read(&Contract::load().unwrap(), &fs::read(root.join("release.json")).unwrap(), |p| fs::read(root.join(p)).ok()).unwrap();
     let listed: BTreeSet<String> = release.documents.iter().map(|d| Release::path(&d.template.slug, d.template.version)).collect();
     assert!(listed.iter().all(|p| !p.contains("synthetic")));

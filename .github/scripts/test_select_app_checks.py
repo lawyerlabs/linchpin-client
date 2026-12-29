@@ -26,6 +26,7 @@ class SelectionTests(unittest.TestCase):
             "linchpin-firm-setup": "apps/firm-setup", "linchpin-convert-cli": "apps/convert-cli",
             "linchpin-web": "services/linchpin-web", "linchpin-web-share-module": "services/linchpin-web/share-module",
             "linchpin-app-sign-module": "services/app/sign-module",
+            "linchpin-app-convert-module": "services/app/convert-module",
         }
         names.update({"linchpin-assistant", "linchpin-graph", "linchpin-auth-server"})
         locations.update({
@@ -98,7 +99,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_linchpin_web_and_its_share_module_select_linchpin_web(self):
         self.assertEqual(self.selected(["services/linchpin-web/src/router.rs"]), ["linchpin-web"])
-        self.assertEqual(self.selected(["services/app/sign-module/src/render.rs"]), ["linchpin-web"])
+        self.assertEqual(self.selected(["services/app/sign-module/src/placement.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["services/linchpin-web/share-module/src/lib.rs"]), ["linchpin-web"])
         self.assertEqual(self.selected(["crates/auth-client/src/admission.rs"]), ["linchpin-web", "plugins", "draft"])
 
@@ -176,7 +177,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected(["ee/crates/graph/src/lib.rs"]), ["linchpin-web", "ee-crates"])
 
     def test_draft_contract_data_selects_the_crate_that_checks_it(self):
-        path = "linchpin/contracts/draft/release/release.json"
+        path = "linchpin/contracts/draft/contract-v1.json"
         self.assertEqual(self.selected([path]), self.all_groups(), "without the crate, check all")
         metadata = copy.deepcopy(self.metadata)
         metadata["packages"].append({

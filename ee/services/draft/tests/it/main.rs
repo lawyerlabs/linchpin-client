@@ -8,6 +8,7 @@ mod docx;
 mod full_disk;
 mod http;
 mod largest;
+mod link;
 mod memory;
 mod store_regressions;
 
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
 use linchpin_draft_contract::{FieldType, Values};
-use linchpin_draft_service::{ApplyRunner, ContentValues, Error, Id, SaveKind, Store, check_docx};
+use linchpin_draft_service::{ApplyRunner, ContentValues, Error, Id, SaveKind, Store, ValuesFrom, check_docx};
 use serde_json::Value;
 use zip::write::SimpleFileOptions;
 
@@ -84,7 +85,7 @@ impl ApplyDraft for Store {
         details: Values,
         kept: BTreeSet<String>,
     ) -> Result<u64, Error> {
-        let mut job = self.apply_prepare(person, id, expected, ContentValues { proceeding, details, kept, sources: vec![] })?;
+        let mut job = self.apply_prepare(person, id, expected, ContentValues { proceeding, details, kept, sources: vec![] }, ValuesFrom::Request)?;
         let rebuilt = runner().run(&mut job).map(|rebuilt| rebuilt.docx);
         self.apply_finish(job, rebuilt)
     }
@@ -97,7 +98,7 @@ fn make_proc(store: &mut Store, owner: &str) -> Id {
 }
 fn make_draft(store: &mut Store, proc: &Id, slug: &str) -> Id {
     let doc = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap().clone();
-    store.create_draft(&pid(OWNER), &pid(PERSON), proc, slug, details_for(&doc), kept_for(&doc)).unwrap()
+    store.create_draft(&pid(OWNER), &pid(PERSON), Some(proc), slug, details_for(&doc), kept_for(&doc)).unwrap()
 }
 fn first_slug(store: &Store) -> String {
     store.release().offered().next().unwrap().template.slug.clone()
@@ -166,7 +167,7 @@ fn create_draft_with_other_owners_proceeding_is_not_found() {
     let proc = make_proc(&mut store, OWNER2);
     let slug = first_slug(&store);
     let doc = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap().clone();
-    assert!(matches!(store.create_draft(&pid(OWNER), &pid(PERSON), &proc, &slug, details_for(&doc), kept_for(&doc)), Err(Error::NotFound)));
+    assert!(matches!(store.create_draft(&pid(OWNER), &pid(PERSON), Some(&proc), &slug, details_for(&doc), kept_for(&doc)), Err(Error::NotFound)));
 }
 
 #[test]
@@ -597,7 +598,7 @@ fn audit_records_every_outcome_once_and_segments_roll() {
 #[test]
 fn no_document_names_in_this_crate_source() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let release = std::fs::read(root.join("../../../linchpin/contracts/draft/release/release.json")).unwrap();
+    let release = std::fs::read(root.join("../../crates/draft-contract/release/release.json")).unwrap();
     let release: Value = serde_json::from_slice(&release).unwrap();
     let slugs: Vec<&str> = release["documents"].as_array().unwrap().iter().map(|d| d["slug"].as_str().unwrap()).collect();
     assert!(!slugs.is_empty());

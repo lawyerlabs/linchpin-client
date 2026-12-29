@@ -32,6 +32,16 @@ PR.
 Decision 7 now says what Apply does when a paragraph that staff own lost the marker
 of a field. The operator accepts this amendment by approving its PR.
 
+**Amended a seventh time:** 2026-12-29, on the operator's instruction. Staff now start
+with the document, not with a saved proceeding. Decision 6 now links a document to a
+case. Decision 9 now gives the panels new contents and moves Apply out of the header.
+Not built. The operator accepts this amendment by approving its PR.
+
+**Amended an eighth time:** 2026-12-29, on the operator's instruction. Decision 8 now
+lets the Draft service get signed content from LegalX and keep a local copy. It applies
+after the first release. Not built. The operator accepts this amendment by approving its
+PR.
+
 **Date:** 2026-12-22
 
 **Issue:** lawyerlabs/linchpin-ops#80, part of lawyerlabs/linchpin-ops#79
@@ -177,14 +187,35 @@ client can also open the owner's other client files. Draft therefore cannot appl
 an ethical screen between matters. The link page must state this before an
 administrator confirms a link. Access by matter needs a later decision.
 
-### 6. Saved proceedings
+### 6. Cases
 
-- A proceeding holds the court, court location, file number, parties and
-  lawyers. Staff can save one and use it to create any document in decision 1.
-- A new document copies the values. A later change to the proceeding does not
-  change existing documents.
-- A proceeding does not group documents and does not control access to them.
-- The same encryption, backup and audit rules apply to proceedings and drafts.
+The pages say **case**. The service, its operations and its audit events keep the name
+`proceeding`.
+
+- A case holds the court, court location, file number, parties and lawyers.
+- **Staff start with the document.** They choose its type, and the editor opens. There
+  is no page for details or review before the editor. A document can have no case, and
+  its missing values stay marked in the text.
+- A document has at most one case. The service stores that link. The case and the
+  document have the same owner.
+- Staff can choose, make or change the case while the document is open. Draft offers
+  only the cases of a type that the document allows. For a new case, the document sets
+  the type if it allows only one. Otherwise, staff choose it.
+- The document copies the values of its case. To choose or change the case is an Apply,
+  with all the rules of decision 7.
+- **A change to a case never changes another document by itself.** Reason: that document
+  can be served or filed already. When staff open such a document, the page says that
+  the case changed. Staff can see each old and new value, then apply them or keep the
+  old ones. If they keep them, the page does not ask again until the next change.
+- A case groups documents. It gives no access. The panel lists only the documents that
+  this person can open under decision 5.
+- To delete a case does not delete its documents. They keep their values and have no
+  case.
+- Documents from before this amendment have no case. Draft does not guess one. Staff can
+  choose it.
+- The same encryption, backup and audit rules apply to cases and drafts. An audit event
+  records each new or changed link.
+- A case is not a matter. Draft has no matters. They need a later decision.
 
 ### 7. Documents, versions and limits
 
@@ -258,8 +289,9 @@ A court document has two sources:
   same version as the editor. Do not write a second DOCX writer.
 - Each layout part and named field is a locked content control with a fixed tag.
   Prescribed wording is also locked.
-- Each Linchpin release includes a fixed copy of the content. Draft does
-  not contact LegalX to create a document, so staff need no LegalX sign-in.
+- In the first release, each Linchpin release includes a fixed copy of the content.
+  "Content from LegalX" below replaces that copy later. In both cases Draft does not
+  contact LegalX to create a document, and staff need no LegalX sign-in.
 - A release can include a document before a lawyer reviews it. Staff can use that
   document for real client work, and Draft shows no warning. The lawyer who uses a
   document is responsible for it. Linchpin gives no legal advice.
@@ -277,11 +309,48 @@ A court document has two sources:
 - Each document records its template ID, version and layout version. A later
   change to the content or layout does not change existing documents. Apply uses
   the recorded layout version, so a release must keep earlier layout versions.
-- A correction needs a new Linchpin release. Draft must let staff see the date of
-  the form version that a document uses.
+- While the content is in the release, a correction needs a new Linchpin release.
+  Draft must let staff see the date of the form version that a document uses.
 
 **Known limit:** the locks apply in the editor. Staff can remove them in Microsoft
 Word after a download.
+
+**Content from LegalX, after the first release**
+
+- The Draft service downloads the content from LegalX and keeps a local copy. New
+  documents use only the local copy. A LegalX outage does not stop work.
+- One key for each firm gives access. It is a secret of the stack. Staff do not sign in
+  to LegalX, and no page or browser gets the key.
+- The service sends the firm key, the release number that it has, and the contract
+  version that it can read. It sends no document, case, value, staff name or usage count.
+- LegalX publishes a numbered release: the release list, its files and one signature
+  over the list. The list holds the SHA-256 digest of each file.
+- The signing key is only for Draft content. Its public key is in the Linchpin release.
+  A LegalX server that can send files must not hold the private key.
+- The service checks the signature, each digest, the contract version and every rule of
+  the Draft contract. If one check fails, it keeps the complete earlier release and
+  tells the administrator. It never uses a part of a release.
+- The service refuses a release number lower than the one that it has.
+- The service checks for a release once each day, and when an administrator asks. An
+  administrator can turn the daily check off. An administrator can also install a
+  release from a file, for a stack without access to LegalX.
+- A new release is offered for new documents only. A document keeps its recorded
+  template ID, version and layout version. The service keeps each version that a
+  document uses, including deleted documents that staff can recover.
+- LegalX can withdraw a version. Draft then does not offer it for new documents, and
+  shows a message on each document that uses it. Those documents still open, save,
+  apply and export.
+- If the firm key ends, the local copy stays and new documents still work. The `draft`
+  receipt alone decides if staff can make documents.
+- The firm backup includes the local copy.
+- The Draft service has no direct internet access. A proxy in the stack permits only the
+  LegalX content host, as for the research backends in ADR 0015.
+- The download is a plain signed file over HTTPS, not an MCP call. No AI agent takes
+  part. LegalX can offer the same content through MCP for other uses.
+- The layout parts stay in Linchpin. Content that needs a new layout part, field type or
+  rule needs a new Linchpin release first.
+- When this is built, the repository keeps only the synthetic test content. Until then
+  the fixed copies are in `ee/`.
 
 **First gate:** before other work uses this design, a test must build an affidavit
 with a court heading, jurat and backsheet, and several parties. Apply must change
@@ -309,17 +378,31 @@ This narrows ADR 0014 decision 5 for one page.
   accepted this for now. All tasks outside the canvas must work with only a
   keyboard.
 - If the editor cannot start, the page says so and still offers the Word file.
-- Two side panels hold the document's fields. Both are server-rendered HTML, and
-  staff can close each one.
-  - **Left, shared details:** the values that a saved proceeding supplies: court,
-    court location, file number, parties and lawyers.
-  - **Right, document details:** the other fields of this document, its answers and
-    its suggested paragraphs.
-- The left panel changes only the open document. It says so, because decision 6
-  copies the proceeding's values into each document.
-- One **Apply** command, in the page header, applies both panels as one revision.
-  If a value is refused, the page names the field and the panel, and opens that
+- There are two side panels. Both are server-rendered HTML, and staff can close each one.
+  - **Left, setup:** two tabs. **Case** has the name of the case and these groups:
+    Documents, Parties, Court, Our lawyer and Others to serve. Without a case, it lets
+    staff find or make one. **Outline** has the headings.
+  - **Right, the open document:** **To finish** has the missing values, the other fields,
+    the answers and the suggested paragraphs, with their full text. **Versions** and
+    **Research** are beside it. The panel starts closed.
+- A group opens in place, as a step of the firm setup does. Its row shows a state or a
+  count while it is closed: Done, Not set up, Needs attention, Optional or, for example,
+  1 of 3. **Done** means only that the required fields have values.
+- A new case and a saved case use the same groups, with one **Save case** for all of them.
+  If a value is refused, the group with that value opens.
+- **Save case** changes the case and the open document. Decision 6 says what happens to
+  the other documents of the case.
+- **Save** is the main action in the page header. It saves the text.
+- **Apply** shows only when a value is changed and is not in the document. It is in one
+  message below the header, with **Discard**. It applies both panels as one revision.
+  If staff save the text before they apply, the page says that the details are not in the
+  document. If a value is refused, the page names the field and the panel, and opens that
   panel. If staff close a panel, its unsaved values stay.
+- The document list has a group for each case, and one for documents without a case. Staff
+  can also see one list without groups. A search opens each group that has a result.
+- The document list says how many required values are missing, or **Fields filled in**.
+  It never says that a document is complete. Reason: Draft cannot check what staff write.
+- The page fits the width of the window when it opens, if the editor can do this.
 - After Apply, the editor opens the new revision. **Known limit:** this clears the
   Undo history and the cursor position. Updates while staff type are not in the
   first release.
@@ -378,6 +461,8 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | False app plugin | A Linchpin signature is required, and upload of an app plugin is refused. | Theft of the signing key. Keep it separate and rotate it. |
 | Too much access through a link | A separate Draft link, a warning and an audit event. | The known risk in decision 5. |
 | Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
+| False or changed content from LegalX | A signature with a separate key, a digest for each file, the contract rules, and no return to a lower release number. | Theft of the signing key. Keep it off the download server and rotate it with a Linchpin release. |
+| Content download shows data about the firm | The request holds only the firm key, the release number and the contract version. A proxy permits one host. | LegalX knows that the firm uses Draft, and when its stack checks. |
 | Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |
 
 ## Alternatives rejected
@@ -389,8 +474,15 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - **Store drafts in `linchpin-app`.** Rejected for the reasons in decision 4.
 - **Store drafts at Linchpin or LegalX.** Rejected. Client documents must stay in
   the firm's stack.
-- **Read templates live from LegalX.** Deferred. It needs staff sign-in, and a
-  LegalX outage would stop new documents. Its benefit is faster corrections.
+- **Read templates live from LegalX.** Rejected on 2026-12-29. Each new document would
+  need LegalX, so an outage would stop work. A signed local copy also gives faster
+  corrections.
+- **Get templates with an MCP call.** Rejected. The service needs the same files each
+  time, with a signature over all of them. An MCP call adds a session and gives no
+  benefit here.
+- **Keep the fixed copy in each release permanently.** Rejected on 2026-12-29. A firm
+  gets a corrected form only when it installs a release, and the wording is in a public
+  repository.
 - **Keep one master Word file for each document.** Rejected. Each file repeats the
   heading and backsheet, so one correction needs many edits and many reviews.
 - **Store layout in LegalX.** Rejected. LegalX holds text, and its other users do
@@ -398,6 +490,10 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - **Update fields while staff type.** Deferred. The editor has no command to set
   ordinary text in every field with the same tag.
 - **Access by matter.** Deferred by the operator to a later release.
+- **Start with a saved proceeding.** This was the first design. Rejected on 2026-12-29:
+  staff went through five pages before the editor, and saw the same values three times.
+- **Update every document when its case changes.** Rejected. A served or filed document
+  must not change without a person who decides it.
 - **Use only Word on the desktop.** Rejected. It leaves copies of client files on
   staff computers and does not reuse case details.
 - **Use an HTML editor.** Rejected. Court documents need Word layout, numbering
@@ -412,6 +508,9 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 - The first visit downloads about 40 MB.
 - A lawyer must review the affected content or layout again when a form or rule
   changes. One layout correction applies to every document.
+- LegalX must publish, sign and withdraw content releases, and issue a key to each firm
+  that uses Draft. This is work in LegalX and needs a separate approval.
+- A new stack has no documents to offer until its first content release is installed.
 - LegalX must store court content as ordered blocks. The current corpus must be
   extracted again from Word.
 
@@ -427,8 +526,9 @@ Draft can receive real client data only after all of these pass:
 4. A marker-text test finds no client data in browser storage, caches, URLs,
    logs, errors or audit events.
 5. Opening and editing cause no request to another origin.
-6. One saved proceeding fills every document. A later change to it does
-   not change them.
+6. One case fills every document that staff link to it. A later change to it does not
+   change another document until staff apply it there. The case panel never shows a
+   document that the person cannot open.
 7. Downloaded Word files open in Microsoft Word without a repair message, and
    the content matches.
 8. A second-tab save, a full disk, a stopped service and a damaged file never
@@ -442,6 +542,14 @@ Draft can receive real client data only after all of these pass:
     answer or a staff choice decides. All staff text and its formatting stay the
     same. A damaged document is refused and not changed.
 13. The full flow passes in Microsoft Edge on Windows with synthetic data.
+
+Before the Draft service gets content from LegalX, these must also pass:
+
+14. A release with a wrong signature, a changed file, an unknown rule or a lower number is
+    refused, and the earlier release stays complete.
+15. With LegalX stopped, staff can create, apply and export a document.
+16. After a new release, an earlier document still applies with its recorded version.
+17. A captured request holds only the firm key, the release number and the contract version.
 
 lawyerlabs/linchpin-ops#79 holds the detailed criteria. If the two differ, this
 record governs until #79 is updated.

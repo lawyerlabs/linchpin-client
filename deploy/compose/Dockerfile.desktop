@@ -8,11 +8,12 @@ ENV CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_TARGET_DIR=/src/target
 RUN rustup target add wasm32-unknown-unknown
 COPY --from=licence-tool /usr/local/cargo/bin/wasm-bindgen /usr/local/cargo/bin/
 COPY . .
-# The programs, then the browser modules for Share, Sign and the recipient page.
+# The programs, then the browser modules for Share, Sign, Convert and the recipient page.
 RUN cargo build --release --locked -p linchpin-auth-server -p linchpin-app -p linchpin-share-server \
       -p linchpin-plugins-service -p linchpin-draft-service -p linchpin-canlii-plugin \
     && sh scripts/build-web-share-module.sh /modules/share \
     && sh scripts/build-web-sign-module.sh /modules/sign \
+    && sh scripts/build-web-convert-module.sh /modules/convert \
     && sh scripts/build-share-viewer.sh /modules/share-viewer
 # One licence list for each program and browser module, from the locked versions. An unlisted licence stops the build.
 COPY --from=licence-tool /usr/local/cargo/bin/cargo-about /usr/local/cargo/bin/
@@ -31,6 +32,7 @@ RUN cargo fetch --locked && mkdir /notices \
     && list canlii-plugin crates/canlii-plugin \
     && list share-module services/app/share-module --target wasm32-unknown-unknown \
     && list sign-module services/app/sign-module --target wasm32-unknown-unknown \
+    && list convert-module services/app/convert-module --target wasm32-unknown-unknown \
     && list share-viewer ee/services/share/viewer --target wasm32-unknown-unknown \
     && cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /notices/RUST-STANDARD-LIBRARY.html
 
@@ -40,6 +42,10 @@ COPY deploy/firm/backup/ .
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=readonly go build -trimpath -o /linchpin-backup ./stackbackup \
     && mkdir /notices && cp /usr/local/go/LICENSE /notices/GO-STANDARD-LIBRARY.txt \
     && for file in licenses/*.txt; do cp "$file" "/notices/GO-LIBRARY-$(basename "$file")"; done
+
+# The Draft editor comes from lawyerlabs/linchpin-draft. Give its bundle with
+# `--build-context draft-editor=FOLDER`. Without it, this stage is empty and the app has no editor.
+FROM scratch AS draft-editor
 
 FROM ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl python3     && rm -rf /var/lib/apt/lists/*
@@ -53,3 +59,5 @@ COPY --from=build /src/target/release/auth-server /src/target/release/linchpin-a
 COPY --from=backup /linchpin-backup /opt/linchpin/bin/
 COPY --from=backup /notices/ /opt/linchpin/notices/
 COPY --from=build /modules/ /opt/linchpin/
+COPY --from=draft-editor / /opt/linchpin/draft-editor/
+COPY ee/services/plugins/draft-package/ /opt/linchpin/draft-package/

@@ -12,7 +12,7 @@ use crate::{controls, json, para, paragraphs, position, read, text};
 /// The examples stay in the `tmp` folder of the Cargo target directory, for a person to examine.
 #[test]
 fn each_shipped_document_builds_with_every_value() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../linchpin/contracts/draft/release");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../draft-contract/release");
     let contract = Contract::load().unwrap();
     let release = Release::read(&contract, &std::fs::read(root.join("release.json")).unwrap(), |p| std::fs::read(root.join(p)).ok()).unwrap();
     assert!(release.offered().count() > 0);
@@ -70,7 +70,7 @@ fn each_shipped_document_builds_with_every_value() {
 /// A save that changes nothing must not stop Apply, or keep a paragraph that staff take out.
 #[test]
 fn a_save_without_a_change_does_not_affect_apply() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../linchpin/contracts/draft/release");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../draft-contract/release");
     let contract = Contract::load().unwrap();
     let release = Release::read(&contract, &std::fs::read(root.join("release.json")).unwrap(), |p| std::fs::read(root.join(p)).ok()).unwrap();
     let texts = |docx: &[u8]| paragraphs(&read(docx).body).iter().map(text).collect::<Vec<_>>();

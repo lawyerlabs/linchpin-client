@@ -70,6 +70,9 @@ pub struct Config {
     /// Draft in the browser (ADR 0026). Without it, the menu does not show Draft.
     #[serde(default)]
     pub draft: Option<DraftConfig>,
+    /// Convert PDF and Word files to text on this host (ADR 0020). Without it, the menu does not show Convert.
+    #[serde(default)]
+    pub convert: Option<ConvertConfig>,
 }
 
 impl Config {
@@ -85,6 +88,14 @@ impl Config {
             (None, mail) => Ok(mail.map(|delivery| FirmMail::sign(MailSource::Fixed(MailSetting::Delivery(delivery.clone()))))),
         }
     }
+}
+
+/// Convert: the browser module. The host part needs no setting.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConvertConfig {
+    /// The folder with `convert.js` and `convert_bg.wasm`.
+    pub module_dir: PathBuf,
 }
 
 /// Browser Draft: the Draft service's loopback listener, its credential and the editor files.

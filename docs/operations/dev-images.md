@@ -32,11 +32,11 @@ By default, all images use user 10001. The plugin service and the CanLII backend
 
 ## Draft editor
 
-The Draft editor is a separate program from the public `linchpinDocs` repository. The workflow does not build or include it yet, so the published `app` image has an empty `/opt/linchpin/draft-editor/` folder.
+The Draft editor is a separate program from the public `linchpin-draft` repository. The dev images workflow does not build or include it, so the published dev `app` image has an empty `/opt/linchpin/draft-editor/` folder.
 
 To build an app image with the editor:
 
-1. In `linchpinDocs`, build the bundle with `linchpin/web/bundle.sh`. The result is a folder with `assets.json`.
+1. In `linchpin-draft`, build the bundle with `linchpin/web/bundle.sh`. The result is a folder with `assets.json`.
 2. In this repository, add `--build-context draft-editor=FOLDER` to the `docker build` command for the `app` target.
 
 The app checks the size and SHA-256 of each file when it starts. If a file is missing or changed, the app starts without the editor and writes the reason in its log.

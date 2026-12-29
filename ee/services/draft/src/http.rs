@@ -29,7 +29,9 @@ use crate::audit::{AuditAction, AuditKind};
 use crate::docx::MAX_DOCX_BYTES;
 use crate::error::Error;
 use crate::ids::Id;
-use crate::records::{ContentValues, DraftSummary, ListOutcome, MAX_SOURCES_BYTES, MAX_VALUES_BYTES, ProceedingSummary, Source};
+use crate::records::{
+    ContentValues, DraftSummary, ListOutcome, MAX_SOURCES_BYTES, MAX_VALUES_BYTES, ProceedingLink, ProceedingSummary, Source, ValuesFrom,
+};
 use crate::store::{SaveKind, Store};
 
 /// Requests that hold a DOCX or form values at one time, in the body or in the reply.
@@ -162,6 +164,13 @@ impl Service {
         Ok((grant, owner.ok_or(Fail::NotFound)?))
     }
 
+    /// The same person can read the proceeding, and it has the owner of the document. So no client
+    /// data moves from one owner to another.
+    fn admit_linked(&self, token: &Secret, first: &DraftGrant, owner: &Id, link: &ProceedingLink) -> Outcome<()> {
+        let (read, linked_owner) = self.admit_record(token, AuditKind::Proceeding, Op::ProceedingRead, &link.id)?;
+        if linked_owner == *owner && read.same_actor(first) { Ok(()) } else { Err(Fail::NotFound) }
+    }
+
     /// The plugin approval, staff access and licence. Returns the person for the store.
     fn admit_plugin(&self, grant: &DraftGrant, licence: Licence) -> Outcome<Id> {
         let (person, active) = self.plugin_state(grant)?;
@@ -243,8 +252,14 @@ fn in_time(grant: &DraftGrant) -> Outcome<()> {
 /// The only caller of Apply. The child runs without the store lock; Auth Effect comes after it,
 /// immediately before the commit.
 fn run_apply(service: &Service, effect: impl FnOnce() -> Outcome<DraftGrant>, person: &Id, body: ApplyDocument) -> Outcome<(Applied, DraftGrant)> {
-    let values = ContentValues { proceeding: body.proceeding, details: body.details, kept: body.kept, sources: Vec::new() };
-    service.apply.apply(&service.store, person, &body.id, body.revision, values, effect, in_time)
+    let from = match (body.linked_proceeding, &body.proceeding) {
+        (Some(link), None) => ValuesFrom::Proceeding(link),
+        (None, Some(_)) => ValuesFrom::Request,
+        (None, None) => ValuesFrom::Draft,
+        (Some(_), Some(_)) => return Err(Fail::Invalid),
+    };
+    let values = ContentValues { proceeding: body.proceeding.unwrap_or_default(), details: body.details, kept: body.kept, sources: Vec::new() };
+    service.apply.apply(&service.store, person, &body.id, body.revision, values, from, effect, in_time)
 }
 
 type Reply = (StatusCode, Value);
@@ -287,6 +302,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/staff/v1/documents/read", route(Size::SmallWithLargeReply, document_read))
         .route("/staff/v1/documents/save", route(Size::Docx, document_save))
         .route("/staff/v1/documents/apply", route(Size::Values, document_apply))
+        .route("/staff/v1/documents/keep-values", route(Size::Small, document_keep_values))
         .route("/staff/v1/documents/export", route(Size::SmallWithLargeReply, document_export))
         .route("/staff/v1/documents/delete", route(Size::Small, document_delete))
         .route("/staff/v1/documents/recover", route(Size::Small, document_recover))
@@ -431,7 +447,8 @@ struct Record {
 #[serde(deny_unknown_fields)]
 struct CreateDocument {
     owner: Id,
-    proceeding: Id,
+    /// None: staff start with the document, and choose or make the proceeding later.
+    proceeding: Option<Id>,
     template: String,
     details: Values,
     kept: BTreeSet<String>,
@@ -492,9 +509,20 @@ struct CopyDocument {
 struct ApplyDocument {
     id: Id,
     revision: u64,
-    proceeding: Values,
+    /// The values, or the proceeding that they come from. With neither, the document keeps its own.
+    proceeding: Option<Values>,
+    linked_proceeding: Option<ProceedingLink>,
     details: Values,
     kept: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeepValues {
+    id: Id,
+    revision: u64,
+    /// The proceeding of the document, at the revision whose values staff saw.
+    linked_proceeding: ProceedingLink,
 }
 
 #[derive(Deserialize)]
@@ -573,14 +601,15 @@ fn draft_view(s: DraftSummary) -> Value {
     json!({
         "id": s.id, "owner": s.owner, "last_person": s.last_person, "created": s.created, "updated": s.updated,
         "revision": s.revision, "template": s.template_slug, "template_version": s.template_version,
-        "versions": s.versions, "saved": s.saved, "incomplete": s.incomplete, "deleted_at": s.deleted_at, "title": s.caption.title, "court_file_number": s.caption.court_file_number,
+        "versions": s.versions, "saved": s.saved, "incomplete": s.incomplete, "missing": s.missing,
+        "linked_proceeding": s.proceeding.map(|p| json!({"id": p.link.id, "revision": p.link.revision, "current": p.current})), "deleted_at": s.deleted_at, "title": s.caption.title, "court_file_number": s.caption.court_file_number,
     })
 }
 
 fn proceeding_view(s: ProceedingSummary) -> Value {
     json!({
         "id": s.id, "owner": s.owner, "last_person": s.last_person, "created": s.created, "updated": s.updated,
-        "revision": s.revision, "deleted_at": s.deleted_at, "title": s.caption.title, "court_file_number": s.caption.court_file_number,
+        "revision": s.revision, "deleted_at": s.deleted_at, "proceeding_type": s.proceeding_type, "title": s.caption.title, "court_file_number": s.caption.court_file_number,
     })
 }
 
@@ -589,13 +618,18 @@ fn proceeding_view(s: ProceedingSummary) -> Value {
 fn document_create(service: &Service, token: &Secret, body: CreateDocument) -> Outcome<Reply> {
     let op = Op::DocumentCreate;
     let first = service.check(token, op, Phase::Admission, NEW, None)?;
-    // Without this, a linked person could copy client data from one owner to another.
-    let (read, owner) = service.admit_record(token, AuditKind::Proceeding, Op::ProceedingRead, &body.proceeding)?;
-    if owner != body.owner || !read.same_actor_create(&first) {
-        return Err(Fail::NotFound);
+    if let Some(proceeding) = &body.proceeding {
+        // Without this, a linked person could copy client data from one owner to another.
+        let (read, owner) = service.admit_record(token, AuditKind::Proceeding, Op::ProceedingRead, proceeding)?;
+        if owner != body.owner || !read.same_actor_create(&first) {
+            return Err(Fail::NotFound);
+        }
     }
+    let owner = body.owner;
     let person = service.admit_plugin(&first, Licence::Needed)?;
-    service.create(token, &first, op, &owner, |store| store.create_draft(&owner, &person, &body.proceeding, &body.template, body.details, body.kept))
+    service.create(token, &first, op, &owner, |store| {
+        store.create_draft(&owner, &person, body.proceeding.as_ref(), &body.template, body.details, body.kept)
+    })
 }
 
 /// Admission, plugin check, read and Disclosure for one document.
@@ -684,10 +718,22 @@ fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Out
     let op = Op::DocumentSave;
     let id = body.id;
     let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &id)?;
+    if let Some(link) = &body.linked_proceeding {
+        service.admit_linked(token, &first, &owner, link)?;
+    }
     let person = service.admit_plugin(&first, Licence::Needed)?;
     let (applied, effect) = run_apply(service, || service.effect(token, &first, op, &id, &owner), &person, body)?;
     service.disclose_commit(token, &effect, op, &id, &owner)?;
     ok(json!({"id": id, "revision": applied.revision, "disconnected": applied.disconnected}))
+}
+
+fn document_keep_values(service: &Service, token: &Secret, body: KeepValues) -> Outcome<Reply> {
+    let op = Op::DocumentSave;
+    let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &body.id)?;
+    service.admit_linked(token, &first, &owner, &body.linked_proceeding)?;
+    let person = service.admit_plugin(&first, Licence::Needed)?;
+    service.change(token, &first, op, &body.id, &owner, |store| store.keep_values(&person, &body.id, body.revision, &body.linked_proceeding))?;
+    ok(json!({"id": body.id, "revision": body.revision}))
 }
 
 fn version_restore(service: &Service, token: &Secret, body: RestoreVersion) -> Outcome<Reply> {

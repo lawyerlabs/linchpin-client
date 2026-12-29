@@ -145,6 +145,21 @@ and it shows no message. Add the Share device first.
 5. Give the deployment ID to Linchpin. Linchpin adds the firm to the signing
    service. Until then, `/app/sign` opens but cannot send.
 
+## Use Convert
+
+Convert changes one typed PDF or Word file to text. It is in the menu for each person who can sign in. It does not
+read scans or pictures. The file and the text stay on this computer and in the browser, and Linchpin does not keep them.
+
+Keep about 1.2 GB of memory free for it.
+
+To turn it off:
+
+1. In `data/app-config/app.json`, change the value of `convert` to `null`.
+2. Start the app again: `docker compose restart app`.
+
+A later setup or update keeps this choice. To turn it on again, remove `convert` from the file, run
+`docker compose run --rm init`, then restart the app.
+
 ## Use External Plugins and Draft
 
 The plugin service and Draft run in the stack, but nobody can use them until an
@@ -162,8 +177,7 @@ administrator activates them.
 3. Run `docker compose restart app plugins`.
 4. In **Settings**, open **Manage plugins** and enter the activation code.
 
-Draft also needs its signed package. Put `manifest.json` and `manifest.sig` in
-`data/draft-package/`, then run `docker compose restart plugins`.
+Setup puts the signed Draft package from the image in `data/draft-package/`.
 
 ### Use the CanLII plugin
 
@@ -445,8 +459,10 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
 - Sign can send to one signer, or to several signers at the same time. Signing in
   sequence needs a paid Sign plan. Sign reads it from the licensing service.
 - Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).
-- Draft has no editor in the image from this repository. Staff can change the
-  details of a document and download the Word file.
+- An image that you build from source has no Draft editor. Staff can change the
+  details of a document and download the Word file. To add the editor, see
+  [Draft editor](../../docs/operations/dev-images.md#draft-editor). The staff
+  pilot image includes it.
 - There is no published release. The first setup builds an image from source. When a signed
   release is available, [install it with `linchpin-stack`](RELEASE.md#prepare-the-guided-setup).
 - One checkout runs one stack. For a second stack, use a second checkout with

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/convert-cli", "apps/firm-setup", "apps/share-cli", "crates/auth-client", "crates/linchpin-theme", "crates/linchpin-windows-store", "crates/sendmail", "crates/share-client", "crates/share-workflow", "crates/mcp-http-transport", "crates/canlii-plugin", "crates/mcp-admission", "crates/sealed-store", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/plugins", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "ee/crates/assistant", "ee/crates/draft-contract", "ee/crates/draft-document", "ee/services/draft", "apps/capture-mcp"]
+members = ["apps/convert-cli", "apps/firm-setup", "apps/share-cli", "crates/auth-client", "crates/linchpin-theme", "crates/pdf-pages", "crates/linchpin-windows-store", "crates/sendmail", "crates/share-client", "crates/share-workflow", "crates/mcp-http-transport", "crates/canlii-plugin", "crates/mcp-admission", "crates/sealed-store", "services/auth", "ee/crates/graph", "ee/crates/graph-attachments", "ee/services/share", "ee/services/plugins", "ee/services/share/viewer", "services/app", "services/app/share-module", "services/app/sign-module", "services/app/convert-module", "ee/crates/assistant", "ee/crates/draft-contract", "ee/crates/draft-document", "ee/services/draft", "apps/capture-mcp"]
 exclude = ["investigations/doc-convert-ocr-spike"]
 
 [workspace.package]
@@ -10,15 +10,15 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
-doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0" }
-linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0" }
-linchpin-llm = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0" }
-linchpin-llm-openai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0" }
-linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0" }
+doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0" }
+linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0" }
+linchpin-llm = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0" }
+linchpin-llm-openai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0" }
+linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0" }
 linchpin-mcp-http-transport = { path = "crates/mcp-http-transport" }
-linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0", package = "linchpin-mcp-client" }
-linchpin-plugin-contract = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0" }
-linchpin-stt = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "e82467c5415d98b63b6d7efa1feee28dbb06424c", version = "=0.1.0" }
+linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0", package = "linchpin-mcp-client" }
+linchpin-plugin-contract = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0" }
+linchpin-stt = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "b26d8333afef42cef23a3d642af2d5d6bbc4638f", version = "=0.1.0" }
 
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false }
 craft-host = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
@@ -26,7 +26,7 @@ craft-window = { git = "https://github.com/storytold/craft-libs", rev = "21804e1
 craft-ui-shell = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false, features = ["raster"] }
-# The Draft editor in lawyerlabs/linchpinDocs must use the same craft-libs commit (ADR 0026 decision 8).
+# The Draft editor in lawyerlabs/linchpin-draft must use the same craft-libs commit (ADR 0026 decision 8).
 craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-wordmodel = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }

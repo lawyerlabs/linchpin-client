@@ -12,7 +12,7 @@ fn cleanup_preserves_noncanonical_content_names() {
     // Only the content of a draft that is known to be gone is cleaned.
     let doc = store.release().documents.iter().find(|d| d.template.slug == slug).unwrap().clone();
     store.set_fault(Some("after_content"));
-    store.create_draft(&pid(OWNER), &pid(PERSON), &proceeding, &slug, details_for(&doc), kept_for(&doc)).unwrap_err();
+    store.create_draft(&pid(OWNER), &pid(PERSON), Some(&proceeding), &slug, details_for(&doc), kept_for(&doc)).unwrap_err();
     let id = store.audit_log().unwrap().events.last().unwrap().record_id;
     drop(store);
     let state = tmp.path().join("state");

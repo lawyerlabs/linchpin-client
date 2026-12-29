@@ -2,6 +2,8 @@
 (function () {
   /* The same conditions as in shell.css. A phone on its side is low, not narrow. */
   var COMPACT_QUERY = '(max-width: 1100px)';
+  // Below this width, an item with a panel on each side has too little room between them.
+  var CROWDED_QUERY = '(max-width: 1400px)';
   var NARROW_QUERY = '(max-width: 700px), (max-width: 950px) and (max-height: 500px)';
   // Every button of this file. The class is one of the shared looks in shell.css; DESIGN.md says when to use each.
   function makeButton(look, words) {
@@ -15,7 +17,7 @@
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
   var hasWork = function () {
-    return dirty.size > 0 || !!document.body.dataset.captureBusy || !!document.body.dataset.shareBusy || !!document.body.dataset.signBusy || !!document.body.dataset.busy;
+    return dirty.size > 0 || !!document.body.dataset.captureBusy || !!document.body.dataset.shareBusy || !!document.body.dataset.signBusy || !!document.body.dataset.convertBusy || !!document.body.dataset.busy;
   };
   function guardEdit(event) {
     var form = event.target.closest('form[data-guard]');
@@ -90,6 +92,7 @@
         var button = makeButton('product-tab');
         var panel = document.createElement('div');
         button.id = id + '-tab';
+        if (section.dataset.pluginApp) { button.dataset.pluginApp = section.dataset.pluginApp; button.hidden = true; }
         var label = summary.textContent;
         var text = document.createElement('span');
         text.className = 'rail-label';
@@ -108,11 +111,13 @@
         panels.push(panel);
         button.addEventListener('click', function () { select(i, false); });
         button.addEventListener('keydown', function (event) {
-          var target = {ArrowLeft: (i + buttons.length - 1) % buttons.length,
-                        ArrowRight: (i + 1) % buttons.length, Home: 0, End: buttons.length - 1}[event.key];
+          var shown = buttons.filter(function (other) { return !other.hidden; });
+          var at = shown.indexOf(button);
+          var target = {ArrowLeft: (at + shown.length - 1) % shown.length,
+                        ArrowRight: (at + 1) % shown.length, Home: 0, End: shown.length - 1}[event.key];
           if (target === undefined) { return; }
           event.preventDefault();
-          select(target, true);
+          select(buttons.indexOf(shown[target]), true);
         });
         return button;
       });
@@ -130,24 +135,27 @@
   // First-party glyph geometry from the approved workspace prototype.
   var railGlyphs = {
     panel: 'M3 4h18v16H3zM9 4v16',
+    closeRail: 'M14 6l-6 6 6 6',
+    openRail: 'M10 6l6 6-6 6',
     panelRight: 'M3 4h18v16H3zM15 4v16',
     more: 'M4 6h16M4 12h16M4 18h16',
     close: 'M5 5l14 14M19 5 5 19',
     Request: 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
     Document: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
     Files: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
+    Pages: 'M8 3h8l4 4v12H8zM16 3v4h4M4 7v15h12',
+    Text: 'M4 5h16M4 10h16M4 15h16M4 20h9',
     Image: 'M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 5M13.7 9a1.3 1.3 0 1 0 2.6 0 1.3 1.3 0 1 0-2.6 0',
     Sound: 'M4 10v4h4l5 4V6L8 10zM16.5 9a4.5 4.5 0 0 1 0 6',
     Table: 'M4 4h16v16H4zM4 9.5h16M4 15h16M10 4v16',
     Fields: 'm4 20 2-6L17 3l4 4L10 18zM14 6l4 4',
     Plugins: 'M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3',
     Review: 'M9 5h9v16H6V5h3m0-2h6v4H9zM9 14l2 2 4-4',
-    'Shared details': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1',
-    Details: 'M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6',
+    Case: 'M3 6h6l2 2.5h10V19H3z',
+    'To finish': 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18h3',
     Versions: 'M12 7v5l3 2M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',
     Outline: 'M4 6h16M8 12h12M12 18h8',
     Research: 'M10 4a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM14.5 14.5 20 20',
-    'Ask Assistant': 'M4 4h16v12H10l-6 5z',
     'Share setup': 'M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1'
   };
   function drawIcon(glyph) {
@@ -192,17 +200,12 @@
     if (!strip) { return null; }
     var compact = matchMedia(COMPACT_QUERY);
     var narrow = matchMedia(NARROW_QUERY);
-    var toggle = strip.querySelector('.strip-toggle');
     var itemGroup = strip.querySelector('.strip-item-tools');
     var panels = Array.from(document.querySelectorAll('.tool-panel'));
-    var last;
-    function shown() { return Array.from(strip.querySelectorAll('.strip-button')).find(function (b) { return b.getAttribute('aria-expanded') === 'true'; }); }
+    // The panels of the page that the open tool closed. They come back when the person closes that tool.
+    var displaced = [];
     function sync() {
-      var open = shown();
-      var first = strip.querySelector('.strip-button');
-      last = open || (last && last.isConnected ? last : first);
-      toggle.classList.toggle('strip-toggle-off', !!open);
-      strip.hidden = !first;
+      strip.hidden = !strip.querySelector('.strip-button:not([hidden])');
       syncInert();
     }
     function setTool(panel, open, focus) {
@@ -210,7 +213,7 @@
       if (open) {
         panels.forEach(function (other) { if (other !== panel && !other.hidden) { setTool(other, false, false); } });
         document.querySelectorAll('#main .product-panel' + (compact.matches ? '' : '.product-tools')).forEach(function (other) {
-          if (!other.hidden && panelSetters.has(other)) { panelSetters.get(other)(false, false, true); }
+          if (!other.hidden && panelSetters.has(other)) { panelSetters.get(other)(false, false, true); displaced.push(other); }
         });
       }
       panel.hidden = !open;
@@ -218,19 +221,27 @@
       sync();
       if (focus) { (open ? panel.querySelector('h2') : button).focus(); }
     }
-    function closeTools() { panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } }); }
+    // Another panel or page takes the place of the tool, so nothing comes back.
+    function closeTools() {
+      displaced = [];
+      panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } });
+    }
+    function dismiss(panel) {
+      var back = displaced;
+      displaced = [];
+      setTool(panel, false, true);
+      back.forEach(function (other) { panelSetters.get(other)(true, false); });
+    }
     panels.forEach(function (panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
       var close = makeButton('close-button');
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
-      close.addEventListener('click', function () { setTool(panel, false, true); });
-      button.addEventListener('click', function () { setTool(panel, panel.hidden, true); });
-      panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { setTool(panel, false, true); } });
+      close.addEventListener('click', function () { dismiss(panel); });
+      button.addEventListener('click', function () { if (panel.hidden) { setTool(panel, true, true); } else { dismiss(panel); } });
+      panel.addEventListener('keydown', function (event) { if (event.key === 'Escape') { dismiss(panel); } });
     });
-    // An open panel has its own close control in its title row, so this one only opens.
-    toggle.addEventListener('click', function () { last.click(); });
     // On a phone a tool covers the page, so choosing a destination must show it.
     function showPage() { if (narrow.matches) { closeTools(); } }
     document.querySelector('.app-rail').addEventListener('click', showPage);
@@ -251,6 +262,7 @@
       showPage: showPage,
       open: function (panel) { if (panel.hidden) { setTool(panel, true, false); } },
       showItemTools: function (root) {
+        displaced = [];
         var tools = root.querySelector('.product-tools');
         itemGroup.replaceChildren(...(tools && !tools.closest('section[hidden]:not(.product-panel)') && itemButtons.get(tools) || []));
         sync();
@@ -265,6 +277,8 @@
       var setters = new Map();
       var preview = grid.querySelector(':scope > .product-preview');
       var bar = preview.querySelector(':scope > .product-taskbar, :scope > .task-head > .product-taskbar');
+      // Most tools wait until a person opens them. These are part of the item, and a narrow window shows them first.
+      var toolsFirst = !!grid.querySelector(':scope > .product-tools[data-starts-open]');
       grid.querySelectorAll(':scope > .product-panel').forEach(function (panel) {
         var heading = panel.querySelector('h2');
         var name = panel.dataset.panelName || heading.textContent;
@@ -277,12 +291,17 @@
         var group = panel.querySelector('[data-product-tabs]') || panel;
         var tabs = Array.from(group.querySelectorAll('[role="tab"]'));
         if (!tabs.length) { return; }
-        // One view is not a choice: the heading names it, and there is no tab row.
-        var single = tabs.length === 1;
-        if (single) {
-          tabs[0].parentElement.hidden = true;
-          heading.tabIndex = -1;
-          if (!setup) { heading.textContent = tabs[0].textContent; }
+        var groupName = heading.textContent;
+        heading.tabIndex = -1;
+        function selectedIndex() { return Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; })); }
+        function shownTabs() { return tabs.filter(function (tab) { return !tab.hidden; }); }
+        // One view is not a choice, so the heading names it. The right strip stays beside its open panel
+        // and already has each view, so only a phone, which has no strip, shows a row of tabs for them.
+        function arrangeTabs() {
+          var row = shownTabs().length > 1 && (setup || !toolStrip || narrow.matches);
+          tabs[0].parentElement.hidden = !row;
+          if (!setup) { heading.textContent = row ? groupName : tabs[selectedIndex()].textContent; }
+          return row;
         }
         body.id = group.dataset.productTabs + '-body';
         body.append(...Array.from(panel.children).filter(function (child) { return child !== heading; }));
@@ -304,7 +323,7 @@
             tab.click();
             setOpen(!showing, true);
           });
-          new MutationObserver(syncIcons).observe(tab, {attributes: true, attributeFilter: ['aria-selected']});
+          new MutationObserver(syncIcons).observe(tab, {attributes: true, attributeFilter: ['aria-selected', 'hidden']});
           return icon;
         });
         var strip;
@@ -313,19 +332,16 @@
           strip.className = 'product-strip';
           strip.setAttribute('role', 'group');
           strip.setAttribute('aria-label', name);
-          var expand = makeButton('strip-toggle');
-          railIcon(expand, railGlyphs.panel);
-          railLabel(expand, 'Open ' + name);
-          expand.setAttribute('aria-controls', body.id);
-          expand.setAttribute('aria-expanded', 'false');
-          expand.addEventListener('click', function () { setOpen(true, true); });
-          strip.append(expand, ...icons);
+          strip.append(...icons);
           panel.before(strip);
         } else {
           itemButtons.set(panel, icons);
         }
         function syncIcons() {
+          arrangeTabs();
+          opener.hidden = !panel.hidden || !shownTabs().length;
           icons.forEach(function (icon, i) {
+            icon.hidden = tabs[i].hidden;
             icon.setAttribute('aria-expanded', String(!panel.hidden && tabs[i].getAttribute('aria-selected') === 'true'));
           });
           if (toolStrip) { toolStrip.sync(); }
@@ -347,7 +363,6 @@
           }
           if (open && !adapting && toolStrip && (!setup || compact.matches)) { toolStrip.closeTools(); }
           panel.hidden = !open;
-          opener.hidden = open;
           if (strip) { strip.hidden = open; }
           syncIcons();
           panel.dataset.collapsed = open ? 'no' : 'yes';
@@ -355,13 +370,14 @@
             bar.hidden = !Array.from(bar.children).some(function (child) { return !child.hidden; });
           }
           if (focus) {
-            var selected = Math.max(0, tabs.findIndex(function (tab) { return tab.getAttribute('aria-selected') === 'true'; }));
-            (open ? (single ? heading : tabs[selected]) : narrow.matches ? opener : icons[selected]).focus();
+            var selected = selectedIndex();
+            (open ? (arrangeTabs() ? tabs[selected] : heading) : narrow.matches ? opener : icons[selected]).focus();
           }
         }
         setters.set(panel, setOpen);
         panelSetters.set(panel, setOpen);
-        setOpen(setup && !narrow.matches, false, true);
+        setOpen(setup ? !narrow.matches && !(toolsFirst && matchMedia(CROWDED_QUERY).matches) : toolsFirst, false, true);
+        narrow.addEventListener('change', syncIcons);
         toggle.addEventListener('click', function () { setOpen(panel.hidden, true); });
         opener.addEventListener('click', function () { setOpen(true, true); });
       });
@@ -376,7 +392,7 @@
         if (!tools) { return; }
         // Keep reading and focus order in sync with the visual mobile layout.
         var active = document.activeElement;
-        if (narrow.matches) { grid.insertBefore(tools, preview); }
+        if (narrow.matches && !toolsFirst) { grid.insertBefore(tools, preview); }
         else { grid.insertBefore(tools, preview.nextSibling); }
         if (tools.contains(active) && document.activeElement !== active) { active.focus({preventScroll: true}); }
       }
@@ -406,7 +422,7 @@
       toggle.setAttribute('aria-expanded', String(open));
       // The phone bar shows some places already, so its button opens the rest and has a visible name.
       toggle.querySelector('.rail-label').textContent = narrow.matches ? 'More' : 'Menu';
-      toggle.querySelector('path').setAttribute('d', !narrow.matches ? railGlyphs.panel : open ? railGlyphs.close : railGlyphs.more);
+      toggle.querySelector('path').setAttribute('d', !narrow.matches ? (open ? railGlyphs.closeRail : railGlyphs.openRail) : open ? railGlyphs.close : railGlyphs.more);
       toggle.title = narrow.matches ? '' : open ? 'Close menu' : 'Open menu';
       syncInert();
     }
@@ -563,9 +579,15 @@
       page.querySelector('[data-search-status]').textContent = 'Transcripts could not start. Reload the page to try again.';
     });
   }
+  // The arrow keys move through the pages of Convert. The app module makes the buttons.
+  function convertContext(root) {
+    var pages = root.querySelector('#convert-page-list');
+    if (pages) { previewNavigator(pages); }
+  }
   productTabs(document);
   productPanels(document);
   signContext(document);
+  convertContext(document);
   if (toolStrip) { toolStrip.showItemTools(document); }
   recordTool();
   transcripts(document);
@@ -754,7 +776,7 @@
   if (frame) {
     var session = frame.dataset.sessionTag;
     delete frame.dataset.sessionTag;
-    var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/sign/drafts', '/app/sign/records', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
+    var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/sign/drafts', '/app/sign/records', '/app/convert', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
     var current = location.pathname;
     var switching = false;
@@ -771,6 +793,9 @@
         var input = root.querySelector('#share-files');
         var chosen = input ? Array.from(input.files) : [];
         return !chosen.length ? 'Untitled share' : chosen[0].name + (chosen.length > 1 ? ' and ' + (chosen.length - 1) + ' more' : '');
+      }},
+      '/app/convert': {busy: 'convertBusy', kind: 'conversion', loss: 'Linchpin does not keep the text.', name: function (root) {
+        return root.querySelector('#convert-file-name').textContent || 'Untitled file';
       }}
     };
     // The unfinished item of one app, or null.
@@ -821,7 +846,7 @@
       title.after(section);
     }
     // An upload or a save can finish after the person has moved on.
-    new MutationObserver(showUnfinished).observe(document.body, {attributes: true, attributeFilter: ['data-sign-busy', 'data-share-busy']});
+    new MutationObserver(showUnfinished).observe(document.body, {attributes: true, attributeFilter: ['data-sign-busy', 'data-share-busy', 'data-convert-busy']});
     // New work needs a page load, which clears everything kept in this tab. Name what that is.
     function askBeforeNew(path, lost) {
       var mine = lost.find(function (item) { return item.path === path; });
@@ -861,13 +886,14 @@
       dirty.clear();
       delete document.body.dataset.shareBusy;
       delete document.body.dataset.signBusy;
+      delete document.body.dataset.convertBusy;
       delete document.body.dataset.busy;
       if (endRecording) { endRecording(); }
       main.replaceChildren();
       location.replace(path);
     }
     function editingNonWorkspaceForm() {
-      return current !== '/app/share' && current !== '/app/sign' && Array.from(dirty).some(function (form) { return main.contains(form); });
+      return !KEEPS[current] && Array.from(dirty).some(function (form) { return main.contains(form); });
     }
     function bootFailed(app) {
       var heading = document.createElement('h1');
@@ -909,17 +935,17 @@
         var nextRail = view.querySelector('.app-rail');
         if (!next || !nextRail) { throw new Error('unavailable'); }
         var saved = retained.get(path);
-        var app = {'/app/sign': 'Sign', '/app/share': 'Share'}[path];
+        var app = {'/app/sign': 'Sign', '/app/share': 'Share', '/app/convert': 'Convert'}[path];
         var boot = !saved && app && next.querySelector('script[src="' + path + '/boot.js"]');
         next.querySelectorAll('script').forEach(function (script) { script.remove(); });
-        if (current === '/app/share' || current === '/app/sign') { retained.set(current, main); }
+        if (KEEPS[current]) { retained.set(current, main); }
         else { main.querySelectorAll('form[data-guard]').forEach(function (form) { dirty.delete(form); }); }
         var replacement = saved || document.importNode(next, true);
         localTimes(replacement);
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { productTabs(main); productPanels(main); signContext(main); shareFiles(main); }
+        if (!saved) { productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
         if (toolStrip) { toolStrip.showItemTools(main); }
         transcripts(main);
         swapped = true;

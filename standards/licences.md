@@ -19,6 +19,9 @@ source checked on the date given. Unlisted dependencies are not approved.
 | `webm-iterable` 0.7.1, with its `ebml-iterable` 0.7.1 crates | MIT | `LICENSE` in the published crates; [`austinleroy/webm-iterable`](https://github.com/austinleroy/webm-iterable/blob/main/LICENSE) (checked 2026-12-23) | Owner approved 2026-12-23. Capture WebM demux, through `linchpin-stt` feature `webm`. |
 | `hound` 3.5.1 | Apache-2.0 | [`license` at `v3.5.1`](https://github.com/ruuda/hound/blob/v3.5.1/license) (checked 2026-12-23) | Owner approved 2026-12-23. Capture WAV writing, through `linchpin-stt` feature `webm`. |
 | Rust libraries that `auth-server` and `linchpin-app` use in the staff pilot image, at the versions in `Cargo.lock` | MIT, Apache-2.0 (also WITH LLVM-exception), BSD-2-Clause, BSD-3-Clause, CDLA-Permissive-2.0, ISC, MPL-2.0, Unicode-3.0, Zlib | Licence files in the published crates, collected by `cargo-about` with `deploy/compose/licences/about.toml` (checked 2026-12-23) | Owner approved 2026-12-23 for this image. MPL-2.0 libraries stay unmodified; the image lists their source addresses. A new dependency still needs its own entry. |
+| `ort` and `ort-sys` 2.0.0-rc.15 | MIT OR Apache-2.0 | `LICENSE-MIT` and `LICENSE-APACHE` in the published crates; [`pykeio/ort`](https://github.com/pykeio/ort) (checked 2026-12-28) | ADR 0020 amendment. OCR, through `doc-convert` feature `ocr`. No download features; telemetry off. |
+| `libloading` 0.9.1 | ISC | `LICENSE` in the published crate; [`nagisa/rust_libloading`](https://github.com/nagisa/rust_libloading) (checked 2026-12-28) | Used by `ort` to load the ONNX Runtime library. |
+| Indra Tiny models, `datalab-to/indra-tiny` at `3ad0f39b22b21028792139f257a80986b51ea51b` | Apache-2.0 | [Model card and `LICENSE`](https://huggingface.co/datalab-to/indra-tiny) (checked 2026-12-28) | ADR 0020 amendment. Not in this repository. The larger `datalab-to/indra-ocr` models have a restricted licence and are not approved. |
 
 ## Pending / not approved
 
@@ -26,6 +29,7 @@ source checked on the date given. Unlisted dependencies are not approved.
 |---|---|
 | `candle` | Approved — see table above. |
 | `cpal` | Not needed: Capture uses browser mic capture (`getUserMedia`), not native audio input. |
+| ONNX Runtime library in a Linchpin release | MIT, but it contains third-party parts. Review its `ThirdPartyNotices.txt` before a release contains it (ADR 0020 gate). Until then the operator supplies the library. |
 | OpenAI Whisper original checkpoints | Apache-2.0; not used (ggml MIT weights instead). |
 
 ## Capture decision (issue #51)

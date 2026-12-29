@@ -3,6 +3,29 @@
   "limits": {"template_bytes": 1048576, "blocks": 200, "block_chars": 20000, "text_chars": 300, "lines_chars": 600, "lines": 6, "names": 50},
   "proceeding": [
     {
+      "label": "Parties",
+      "fields": [
+        {
+          "key": "first_parties",
+          "label": "Plaintiffs or applicants",
+          "help": "One name for each party, as it must appear in the title of the proceeding.",
+          "type": "names",
+          "required": true,
+          "max_items": 50,
+          "max_chars": 300
+        },
+        {
+          "key": "second_parties",
+          "label": "Defendants or respondents",
+          "help": "One name for each party, as it must appear in the title of the proceeding.",
+          "type": "names",
+          "required": true,
+          "max_items": 50,
+          "max_chars": 300
+        }
+      ]
+    },
+    {
       "label": "Court",
       "fields": [
         {
@@ -52,29 +75,6 @@
       ]
     },
     {
-      "label": "Parties",
-      "fields": [
-        {
-          "key": "first_parties",
-          "label": "Plaintiffs or applicants",
-          "help": "One name for each party, as it must appear in the title of the proceeding.",
-          "type": "names",
-          "required": true,
-          "max_items": 50,
-          "max_chars": 300
-        },
-        {
-          "key": "second_parties",
-          "label": "Defendants or respondents",
-          "help": "One name for each party, as it must appear in the title of the proceeding.",
-          "type": "names",
-          "required": true,
-          "max_items": 50,
-          "max_chars": 300
-        }
-      ]
-    },
-    {
       "label": "Our lawyer",
       "fields": [
         {"key": "firm_name", "label": "Firm", "type": "text", "required": true, "max_chars": 200},
@@ -95,7 +95,7 @@
       ]
     },
     {
-      "label": "Other lawyers and parties to serve",
+      "label": "Others to serve",
       "fields": [
         {
           "key": "other_lawyers",

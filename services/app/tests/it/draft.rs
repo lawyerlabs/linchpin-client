@@ -24,6 +24,8 @@ const BO: &str = "22222222222222222222222222222222";
 /// The session of Bo in the browser test. Each other test has one session.
 const BO_SESSION: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const TITLE: &str = "Synthetic Plaintiff One Inc.";
+/// The first of the documents. It is for each type of case.
+const KIND: &str = "on-court-affidavit";
 const FORM: &str = "application/x-www-form-urlencoded";
 const JSON: &str = "application/json";
 
@@ -104,10 +106,8 @@ impl ShareForward for Wire {
             return Err(error);
         }
         if !self.real_apply && request.path.ends_with("/documents/apply") {
-            return Ok(Reply {
-                status: 200,
-                body: json!({"revision": 2, "disconnected": self.world.lock().unwrap().disconnected}).to_string().into_bytes(),
-            });
+            let body = json!({"revision": 2, "disconnected": self.world.lock().unwrap().disconnected}).to_string().into_bytes();
+            return lost.map_or(Ok(Reply { status: 200, body }), Err);
         }
         let upstream = Request::post(&request.path)
             .header(header::CONTENT_TYPE, request.content_type)
@@ -217,42 +217,74 @@ impl Desk {
         let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", kind), ("x-linchpin-person", person)];
         self.ask("POST", &format!("/app/draft/api/{call}"), body, &headers).await
     }
-    /// The body of a filled proceeding form.
-    async fn proceeding_form(&self, owner: &str, action: &str) -> String {
-        let blank = self.post("/app/draft/proceeding", &[("owner", owner)]).await;
-        blank.says(200, "New proceeding");
-        format!(
-            "{}&{}",
-            form(&[("owner", owner), ("id", ""), ("revision", ""), ("once", &hidden(blank.text(), "once")), ("do", action)]),
-            fixture_form()
-        )
+    /// The page that offers the documents, and its token.
+    async fn choices(&self, owner: &str, case: Option<&str>) -> (Page, String) {
+        let fields = [("owner", owner), ("proceeding", case.unwrap_or_default())];
+        let page = self.post("/app/draft/new", &fields[..if case.is_some() { 2 } else { 1 }]).await;
+        page.says(200, "<h1>New document</h1>");
+        let once = hidden(page.text(), "once");
+        (page, once)
     }
-    /// Saves a proceeding, and gives its ID.
-    async fn proceeding(&self, owner: &str) -> String {
-        let body = self.proceeding_form(owner, "start").await;
-        let saved = self.post_form("/app/draft/proceeding/save", body).await;
-        saved.says(200, "The proceeding is saved.");
-        after(saved.text(), "name=\"proceeding\"><option value=\"")[..32].to_owned()
+    /// The body of a click on one document of that page.
+    async fn create_form(&self, owner: &str, case: Option<&str>, kind: &str) -> String {
+        let (_, once) = self.choices(owner, case).await;
+        let mut fields = vec![("owner", owner), ("once", &once), ("template", kind)];
+        fields.extend(case.map(|case| ("proceeding", case)));
+        form(&fields)
     }
-    /// The first page of a new document, and the body of its create form.
-    async fn create_form(&self, owner: &str, proceeding: &str) -> String {
-        let slug = self.draft.release.offered().next().unwrap().template.slug.clone();
-        let start = [("owner", owner), ("proceeding", proceeding), ("template", slug.as_str())];
-        let first = self.post("/app/draft/new", &[&start[..], &[("do", "continue")]].concat()).await;
-        first.says(200, "Suggested paragraphs");
-        assert!(!first.text().contains(".."), "a name that ends with a period does not get another one");
-        let (revision, once) = (hidden(first.text(), "revision"), hidden(first.text(), "once"));
-        let sent = [&start[..], &[("revision", &revision), ("once", &once)]].concat();
-        let review = self.post("/app/draft/new", &[&sent[..], &[("do", "review")]].concat()).await;
-        review.says(200, "Create document");
-        assert!(self.calls("documents/create").is_empty());
-        form(&[&sent[..], &[("do", "create")]].concat())
+    /// Creates a document without a case, and gives its editor page.
+    async fn blank(&self, owner: &str, kind: &str) -> Page {
+        let page = self.post_form("/app/draft/new", self.create_form(owner, None, kind).await).await;
+        page.says(200, "id=\"draft-editor\"");
+        page
     }
-    /// Creates a document, and gives its editor page.
+    /// The controls that the editor page of a document sends, without the fields of the case.
+    fn panels(&self, page: &Page, more: &[(&str, &str)]) -> String {
+        let text = page.text();
+        let mut fields: Vec<(&str, String)> = vec![("id", data(page, "id").to_owned()), ("revision", data(page, "revision").to_owned())];
+        for name in ["owner", "template", "template_version", "linked", "own"] {
+            fields.push((name, hidden(text, name).replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&amp;", "&")));
+        }
+        let more = more.iter().map(|(name, value)| (*name, (*value).to_owned()));
+        let fields: Vec<_> = fields.into_iter().chain(more).collect();
+        form(&fields.iter().map(|(name, value)| (*name, value.as_str())).collect::<Vec<_>>())
+    }
+    /// Saves a new case from the Case tab of this document.
+    async fn save_new_case(&self, page: &Page) -> Page {
+        let once = hidden(page.text(), "once");
+        let body = self.panels(page, &[("do", "refresh"), ("case_id", ""), ("case_revision", ""), ("once", &once)]) + "&" + &fixture_form();
+        self.api("save_case", data(page, "person"), FORM, body).await
+    }
+    async fn open(&self, id: &str) -> Page {
+        let page = self.post("/app/draft/open", &[("id", id)]).await;
+        page.says(200, "id=\"draft-editor\"");
+        page
+    }
+    /// Saves a case with the values of the contract fixture, and gives its ID.
+    async fn new_case(&self, owner: &str) -> String {
+        let values: Value = serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/proceeding.json")).unwrap();
+        self.service(owner, "proceedings/create", json!({"owner": owner, "values": values})).await["id"].as_str().unwrap().to_owned()
+    }
+    /// A call to the Draft service that does not come from a page.
+    async fn service(&self, person: &str, path: &str, body: Value) -> Value {
+        let request = Upstream {
+            method: Method::Post,
+            path: format!("/staff/v1/{path}"),
+            content_type: JSON,
+            bearer: person.repeat(2),
+            headers: vec![],
+            body: body.to_string().into(),
+        };
+        let forward = self.draft.forward.clone();
+        let reply = tokio::task::spawn_blocking(move || forward.forward(request)).await.unwrap().unwrap();
+        assert!(reply.status < 300, "{path}: {}", String::from_utf8_lossy(&reply.body));
+        self.world().calls.pop();
+        serde_json::from_slice(&reply.body).unwrap()
+    }
+    /// Creates a document in a new case, and gives its editor page.
     async fn document(&self, owner: &str) -> Page {
-        let proceeding = self.proceeding(owner).await;
-        let body = self.create_form(owner, &proceeding).await;
-        let page = self.post_form("/app/draft/new", body).await;
+        let case = self.new_case(owner).await;
+        let page = self.post_form("/app/draft/new", self.create_form(owner, Some(&case), KIND).await).await;
         page.says(200, "id=\"draft-editor\"");
         page.says(200, "class=\"strip-item-tools\"");
         page
@@ -311,9 +343,7 @@ fn fixture_form() -> String {
 fn forms(id: &str) -> Vec<(&'static str, String)> {
     vec![
         ("/app/draft", form(&[("owner", ADA)])),
-        ("/app/draft/proceeding", form(&[("owner", ADA)])),
-        ("/app/draft/proceeding/save", form(&[("owner", ADA), ("id", ""), ("revision", ""), ("once", ""), ("do", "save")])),
-        ("/app/draft/new", form(&[("owner", ADA), ("proceeding", id), ("template", "x"), ("do", "continue")])),
+        ("/app/draft/new", form(&[("owner", ADA), ("proceeding", id)])),
         ("/app/draft/open", form(&[("id", id)])),
         ("/app/draft/version", form(&[("id", id), ("version", "1")])),
         ("/app/draft/download", form(&[("id", id), ("revision", "1"), ("name", "x")])),
@@ -407,6 +437,8 @@ async fn the_menu_shows_draft_only_to_people_who_can_use_it() {
     let asked = desk.calls("/owners").len();
     desk.get("/app/profile").await.says(200, link);
     assert_eq!(desk.calls("/owners").len(), asked);
+    // The ID of a plugin has a dot, and its page still has the whole menu.
+    assert!(desk.get("/app/plugins/firm.demo").await.text().contains(link));
     // A Draft page asks again and corrects the menu.
     desk.world().plugin = NO_ACCESS;
     assert_eq!(desk.get("/app/draft").await.status, StatusCode::FORBIDDEN);
@@ -422,20 +454,45 @@ async fn the_menu_shows_draft_only_to_people_who_can_use_it() {
 }
 
 #[tokio::test]
-async fn a_repeated_form_creates_one_item_and_the_way_out_works() {
+async fn one_click_makes_a_document_with_or_without_a_case() {
     let desk = Desk::new(true);
-    let body = desk.proceeding_form(ADA, "save").await;
-    desk.post_form("/app/draft/proceeding/save", body.clone()).await.says(200, "The proceeding is saved.");
-    desk.post_form("/app/draft/proceeding/save", body).await.says(200, "This was already saved.");
-    assert_eq!(desk.calls("proceedings/create").len(), 1);
+    let (page, _) = desk.choices(ADA, None).await;
+    let text = page.text();
+    let (starts, others) = text.split_once("In a case").unwrap();
+    assert!(starts.contains("Start or answer a case") && starts.contains("Statement of Claim") && others.contains("Affidavit"), "{text}");
+    assert!(desk.calls("documents/create").is_empty(), "the choice alone makes nothing");
 
-    let proceeding = desk.proceeding(ADA).await;
-    let body = desk.create_form(ADA, &proceeding).await;
+    let page = desk.blank(ADA, "on-court-statement-of-claim").await;
+    page.says(200, "No case yet");
+    page.says(200, "You can write now and add the case later.");
+    let sent = &desk.calls("documents/create")[0];
+    assert!(sent["proceeding"].is_null() && !sent["kept"].as_array().unwrap().is_empty(), "{sent}");
+    desk.get("/app/draft").await.says(200, "to finish");
+
+    // A case limits the documents to those of its type.
+    let case = desk.new_case(ADA).await;
+    let (page, once) = desk.choices(ADA, Some(&case)).await;
+    assert!(page.text().contains(TITLE) && page.text().contains("Statement of Claim") && !page.text().contains("Notice of Application"));
+    let wrong = [("owner", ADA), ("proceeding", case.as_str()), ("once", once.as_str()), ("template", "on-court-notice-of-application")];
+    assert_eq!(desk.post("/app/draft/new", &wrong).await.status, StatusCode::BAD_REQUEST);
+    let page = desk.post_form("/app/draft/new", desk.create_form(ADA, Some(&case), KIND).await).await;
+    page.says(200, TITLE);
+    assert_eq!(hidden(page.text(), "linked"), "yes");
+}
+
+#[tokio::test]
+async fn a_repeated_form_creates_one_document_and_the_way_out_works() {
+    let desk = Desk::new(true);
+    let body = desk.create_form(ADA, None, KIND).await;
     let page = desk.post_form("/app/draft/new", body.clone()).await;
     let id = data(&page, "id").to_owned();
     let again = desk.post_form("/app/draft/new", body.clone()).await;
     assert_eq!((again.status, data(&again, "id")), (StatusCode::OK, id.as_str()), "a reload opens the same document");
     assert_eq!(desk.calls("documents/create").len(), 1);
+    // A person goes back to the choices and takes another document.
+    let other = desk.post_form("/app/draft/new", body.replace(&encode(KIND), &encode("on-court-factum"))).await;
+    other.says(200, "id=\"draft-editor\"");
+    assert_ne!(data(&other, "id"), id);
 
     let ask = desk.post("/app/draft/delete", &[("kind", "document"), ("id", &id)]).await;
     ask.says(200, "You can recover it for 30 days.");
@@ -453,33 +510,128 @@ async fn a_repeated_form_creates_one_item_and_the_way_out_works() {
 }
 
 #[tokio::test]
-async fn wrong_values_and_a_newer_proceeding_keep_what_staff_typed() {
+async fn the_list_has_a_group_for_each_case_and_for_documents_without_one() {
     let desk = Desk::new(true);
-    let body = desk.proceeding_form(ADA, "save").await;
-    let wrong = body.replace("p.lawyer_for=first", "p.lawyer_for=neither");
-    assert_ne!(wrong, body);
-    assert_eq!(desk.post_form("/app/draft/proceeding/save", wrong).await.status, StatusCode::BAD_REQUEST);
-    let long = format!("{}&p.first_parties.2={}", body, "x".repeat(5000));
-    let seen = desk.post_form("/app/draft/proceeding/save", long).await;
-    seen.says(422, "This text is too long.");
-    assert!(seen.text().contains(TITLE) && seen.text().contains("data-unsaved"));
+    desk.get("/app/draft").await.says(200, "There are no documents.");
+    let page = desk.document(ADA).await;
+    let case = hidden(page.text(), "case_id");
+    desk.blank(ADA, "on-court-factum").await;
+    let list = desk.get("/app/draft").await;
+    let (first, rest) = list.text().split_once("No case yet").unwrap();
+    assert!(first.contains(TITLE) && first.contains("Affidavit") && !first.contains("Factum") && rest.contains("Factum"), "{}", list.text());
+    assert!(first.contains("1 document") && !list.text().contains("Complete"), "the list says nothing about the text");
+    let plain = desk.post("/app/draft", &[("owner", ADA), ("group", "nothing")]).await;
+    assert!(!plain.text().contains("No case yet") && plain.text().contains("Affidavit") && plain.text().contains("Factum"));
+
+    // A deleted case leaves its documents, and a recovered case has them again.
+    let item = [("kind", "proceeding"), ("id", case.as_str()), ("owner", ADA)];
+    let ask = desk.post("/app/draft/delete", &item[..2]).await;
+    ask.says(200, "The documents of the case stay");
+    let confirm = hidden(ask.text(), "confirm");
+    let list = desk.post("/app/draft/delete/confirm", &[&item[..], &[("confirm", &confirm)]].concat()).await;
+    assert!(after(list.text(), "No case yet").contains("Affidavit"));
+    let list = desk.post("/app/draft/recover", &item).await;
+    assert!(!after(list.text(), "No case yet").contains("Affidavit"));
+}
+
+#[tokio::test]
+async fn the_case_tab_makes_changes_and_chooses_a_case() {
+    let desk = Desk::new(true);
+    let page = desk.blank(ADA, KIND).await;
+    let tag = data(&page, "person").to_owned();
+    let api = async |call: &str, body: String| desk.api(call, &tag, FORM, body).await;
+    // There is no case to choose, so the tab starts with a new one.
+    page.says(200, "<h3>New case</h3>");
+    let once = hidden(page.text(), "once");
+    let new = [("case_id", ""), ("case_revision", ""), ("once", once.as_str()), ("do", "refresh")];
+    let fields = |more: &[(&str, &str)], case: &str| desk.panels(&page, more) + "&" + case;
+
+    // A wrong value: nothing is saved, and the group with the value is open.
+    let long = format!("{}&p.first_parties.2={}", fixture_form(), "x".repeat(5000));
+    let wrong = api("save_case", fields(&new, &long)).await;
+    assert_eq!((wrong.status, wrong.json()["error"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("values")));
+    assert_eq!((wrong.json()["field"].clone(), wrong.json()["panel"].clone()), (json!("f-p.first_parties.2"), json!("draft-workspace")));
+    let html = wrong.json()["case_fields"].as_str().unwrap().to_owned();
+    assert!(html.contains(TITLE) && html.contains("id=\"step-p-0\" open") && html.contains("Needs attention"), "{html}");
     assert!(desk.calls("proceedings/create").is_empty());
 
-    let id = desk.proceeding(ADA).await;
-    let change = form(&[("owner", ADA), ("id", &id), ("revision", "1"), ("once", ""), ("do", "save")]) + "&" + &fixture_form();
-    desk.post_form("/app/draft/proceeding/save", change.clone()).await.says(200, "The proceeding is saved.");
-    let late = desk.post_form("/app/draft/proceeding/save", change).await;
-    late.says(409, "Someone changed this proceeding after you opened it. Nothing was saved.");
-    assert!(late.text().contains(TITLE));
-    // The kept values can become a new proceeding.
-    assert!(!hidden(late.text(), "once").is_empty() && hidden(late.text(), "id") == id);
+    // The case is saved, and then its values go into the document.
+    api("save_case", fields(&new, &fixture_form())).await.says(200, "\"revision\"");
+    let fixture: Value = serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/proceeding.json")).unwrap();
+    assert_eq!(desk.calls("proceedings/create"), [json!({"owner": ADA, "values": fixture})]);
+    let applied = &desk.calls("documents/apply")[0];
+    let case = applied["linked_proceeding"]["id"].as_str().unwrap().to_owned();
+    assert_eq!((&applied["linked_proceeding"]["revision"], applied.get("proceeding")), (&json!(1), None), "the case gives the values");
+    // The same form again makes no second case.
+    api("save_case", fields(&new, &fixture_form())).await.says(409, "This case was already saved.");
+    assert_eq!(desk.calls("proceedings/create").len(), 1);
+
+    // Now there is a case to choose.
+    let picker = api("case", fields(&[("do", "pick")], "")).await.json()["case"].as_str().unwrap().to_owned();
+    assert!(picker.contains(&format!("data-id=\"{case}\" data-revision=\"1\"")) && picker.contains(TITLE), "{picker}");
+    api("use_case", fields(&[("do", "refresh"), ("use_id", &case), ("use_revision", "1")], "")).await.says(200, "\"revision\"");
+    assert_eq!(desk.calls("documents/apply")[1]["linked_proceeding"], json!({"id": case, "revision": 1}));
+    assert!(api("case", fields(&[("do", "new")], "")).await.json()["case"].as_str().unwrap().contains("New case"));
+    assert_eq!(api("case", fields(&[("do", "other")], "")).await.status, StatusCode::BAD_REQUEST);
+
+    // A change to a saved case has its revision. A late one is refused, and it is not a conflict of the document.
+    let saved = [("case_id", case.as_str()), ("case_revision", "1"), ("once", ""), ("do", "refresh")];
+    api("save_case", fields(&saved, &fixture_form())).await.says(200, "\"revision\"");
+    let late = api("save_case", fields(&saved, &fixture_form())).await;
+    late.says(409, "Someone changed this case after you opened it. Nothing was saved.");
+    assert_eq!(late.json()["error"], "case_conflict");
+}
+
+#[tokio::test]
+async fn a_changed_case_asks_and_changes_no_document_by_itself() {
+    let desk = Desk::new(true);
+    let page = desk.document(ADA).await;
+    let (id, tag, case) = (data(&page, "id").to_owned(), data(&page, "person").to_owned(), hidden(page.text(), "case_id"));
+    assert!(!page.text().contains("The case changed on"));
+    let mut values = desk.service(ADA, "proceedings/read", json!({"id": case})).await["values"].clone();
+    // The same values again are not a change to decide on.
+    desk.service(ADA, "proceedings/save", json!({"id": case, "revision": 1, "values": values})).await;
+    assert!(!desk.open(&id).await.text().contains("The case changed on"));
+    values["court_location"] = json!("Ottawa <b>");
+    desk.service(ADA, "proceedings/save", json!({"id": case, "revision": 2, "values": values})).await;
+
+    let open = desk.open(&id).await;
+    open.says(200, "The case changed on");
+    assert!(open.text().contains("<ins>Ottawa &lt;b&gt;</ins>"), "{}", open.text());
+    assert!(
+        !hidden(open.text(), "own").contains("Ottawa") && open.text().contains("value=\"Ottawa &lt;b&gt;\""),
+        "the tab has the case, the document has its own values"
+    );
+    assert!(desk.calls("documents/apply").is_empty());
+
+    let keep = json!({"id": id, "revision": 1, "linked_proceeding": {"id": case, "revision": 3}}).to_string();
+    desk.api("keep", &tag, JSON, keep).await.says(200, "\"revision\"");
+    let open = desk.open(&id).await;
+    assert!(!open.text().contains("The case changed on") && !hidden(open.text(), "own").contains("Ottawa"));
+}
+
+#[tokio::test]
+async fn a_saved_case_whose_values_did_not_arrive_says_so() {
+    let desk = Desk::new(true);
+    let page = desk.blank(ADA, KIND).await;
+    desk.world().lost = Some(("documents/apply", || ForwardError::NotSent));
+    let seen = desk.save_new_case(&page).await;
+    seen.says(503, "The case is saved, but its values are not in this document.");
+    // The fields now belong to the saved case, so the next try makes no second case.
+    let fields = seen.json()["case_fields"].as_str().unwrap().to_owned();
+    assert_eq!((hidden(&fields, "case_id").len(), hidden(&fields, "case_revision")), (32, "1".to_owned()));
+    desk.world().lost = Some(("documents/apply", || ForwardError::Unknown));
+    let page = desk.blank(ADA, KIND).await;
+    let other = desk.api("case", data(&page, "person"), FORM, desk.panels(&page, &[("do", "new")])).await.json()["case"].as_str().unwrap().to_owned();
+    let body =
+        desk.panels(&page, &[("do", "refresh"), ("case_id", ""), ("case_revision", ""), ("once", &hidden(&other, "once"))]) + "&" + &fixture_form();
+    desk.api("save_case", data(&page, "person"), FORM, body).await.says(502, "Linchpin cannot confirm that its values are in this document.");
 }
 
 #[tokio::test]
 async fn an_unknown_result_is_never_called_a_failure_or_sent_twice() {
     let desk = Desk::new(true);
-    let proceeding = desk.proceeding(ADA).await;
-    let body = desk.create_form(ADA, &proceeding).await;
+    let body = desk.create_form(ADA, None, KIND).await;
     // Nothing was sent: the same form can go again.
     desk.world().lost = Some(("documents/create", || ForwardError::NotSent));
     desk.post_form("/app/draft/new", body.clone()).await.says(503, "Nothing was changed.");
@@ -498,24 +650,22 @@ async fn an_expired_licence_leaves_read_download_delete_and_recover() {
     let desk = Desk::new(true);
     let page = desk.document(ADA).await;
     let (id, tag) = (data(&page, "id").to_owned(), data(&page, "person").to_owned());
-    page.says(200, "id=\"draft-apply\"");
-    let proceeding = desk.proceeding(ADA).await;
+    page.says(200, "id=\"draft-save\"");
+    let case = hidden(page.text(), "case_id");
     desk.world().plugin = EXPIRED;
     let words = "The Draft licence of your firm is not active.";
     let list = desk.get("/app/draft").await;
     list.says(200, words);
-    assert!(list.text().contains(TITLE) && !list.text().contains("/app/draft/new") && !list.text().contains("New proceeding"));
+    assert!(list.text().contains(TITLE) && !list.text().contains("/app/draft/new"));
     let open = desk.post("/app/draft/open", &[("id", &id)]).await;
     open.says(200, words);
     assert_eq!(data(&open, "read-only"), "true");
-    for absent in ["id=\"draft-apply\"", "id=\"draft-save\"", "share_word", "data-draft-restore"] {
+    for absent in ["id=\"draft-apply\"", "id=\"draft-save\"", "share_word", "data-draft-restore", "data-draft-case", "data-draft-go"] {
         assert!(!open.text().contains(absent), "{absent}");
     }
     let file = desk.post("/app/draft/download", &[("id", &id), ("revision", "1"), ("name", "A")]).await;
     assert!(file.status.is_success() && file.body.starts_with(b"PK"));
-    let start = [("owner", ADA), ("proceeding", proceeding.as_str()), ("template", "x"), ("do", "continue")];
-    desk.post("/app/draft/new", &start).await.says(403, words);
-    desk.post("/app/draft/proceeding", &[("owner", ADA)]).await.says(403, words);
+    desk.post("/app/draft/new", &[("owner", ADA), ("proceeding", &case)]).await.says(403, words);
     desk.api("copy", &tag, JSON, json!({"id": id, "revision": 1, "docx": "UEs="}).to_string()).await.says(403, "licence_inactive");
     let export = async |format: &str| desk.api("export", &tag, JSON, json!({"id": id, "revision": 1, "format": format}).to_string()).await;
     export("pdf").await.says(200, "\"revision\"");
@@ -555,30 +705,27 @@ async fn the_editor_calls_save_apply_and_report_a_conflict() {
     );
     desk.post("/app/draft/download", &[("id", &id), ("revision", "1"), ("name", "A")]).await.says(409, "There is a newer version");
 
-    let fields = |more: &str| {
-        let template = desk.draft.release.offered().next().unwrap();
-        let version = template.template.version.to_string();
-        form(&[("id", &id), ("revision", "2"), ("template", &template.template.slug), ("template_version", &version), ("do", "refresh")])
-            + "&"
-            + &fixture_form()
-            + more
-    };
-    let wrong = desk.api("apply", &tag, FORM, fields(&format!("&p.first_parties.2={}", "x".repeat(5000)))).await;
+    let page = desk.open(&id).await;
+    let own = page.text().split("name=\"d.").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    let fields = |more: &str| desk.panels(&page, &[("do", "refresh")]) + more;
+    let wrong = desk.api("apply", &tag, FORM, fields(&format!("&d.{own}={}", "x".repeat(5000)))).await;
     assert_eq!((wrong.status, wrong.json()["error"].clone()), (StatusCode::UNPROCESSABLE_ENTITY, json!("values")));
-    assert_eq!(wrong.json()["field"], "f-p.first_parties.2");
+    assert_eq!((wrong.json()["field"].clone(), wrong.json()["panel"].clone()), (json!(format!("f-d.{own}")), json!("draft-tools")));
     assert_eq!(desk.api("apply", &tag, FORM, fields("&d.not_a_field=1")).await.status, StatusCode::BAD_REQUEST);
     assert!(desk.calls("documents/apply").is_empty());
-    assert!(desk.api("panels", &tag, FORM, fields("")).await.json()["shared"].as_str().unwrap().contains(TITLE));
+    // The fields of the document have the parties that the document has.
+    let seen = desk.api("panels", &tag, FORM, fields("")).await.json();
+    assert!(seen["details"].as_str().unwrap().contains(TITLE) && seen["case_fields"].is_null(), "{seen}");
     assert_eq!(desk.api("apply", &tag, FORM, fields("")).await.json(), json!({"revision": 2, "check": ""}));
     // Apply says which paragraph kept an old value, in the words of the screen.
-    let template = &desk.draft.release.offered().next().unwrap().template;
+    let template = &desk.draft.release.offered().find(|d| d.template.slug == KIND).unwrap().template;
     let (block, field) = (&template.blocks[0], template.own_fields().next().unwrap());
     desk.world().disconnected = json!([{"block": block.slug, "field": field.key}]);
     let check = desk.api("apply", &tag, FORM, fields("")).await.json()["check"].as_str().unwrap().to_owned();
     assert!(check.starts_with(&format!("<li><strong>{}</strong>, in: ", field.label)) && !check.contains(&block.slug), "{check}");
     let sent = &desk.calls("documents/apply")[0];
-    let fixture: Value = serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/proceeding.json")).unwrap();
-    assert_eq!((&sent["id"], &sent["revision"], &sent["proceeding"]), (&json!(id), &json!(2), &fixture));
+    assert_eq!((&sent["id"], &sent["revision"]), (&json!(id), &json!(2)));
+    assert!(sent["linked_proceeding"].is_null() && sent.get("proceeding").is_none(), "the document keeps its case values: {sent}");
 
     desk.world().lost = Some(("documents/save", || ForwardError::Unknown));
     let unsure = desk.api("save", &tag, JSON, "{}".to_owned()).await;
@@ -594,8 +741,8 @@ async fn no_address_header_or_log_line_has_an_id_or_client_text() {
     let desk = Desk::new(true);
     let first = desk.document(ADA).await;
     let id = data(&first, "id").to_owned();
-    let proceeding = desk.proceeding(ADA).await;
-    let mut pages = vec![first, desk.get("/app/draft").await, desk.post("/app/draft/proceeding", &[("id", &proceeding)]).await];
+    let proceeding = hidden(first.text(), "case_id");
+    let mut pages = vec![first, desk.get("/app/draft").await, desk.choices(ADA, Some(&proceeding)).await.0];
     for (uri, body) in forms(&id) {
         pages.push(desk.post_form(uri, body).await);
         if uri != "/app/draft" {
@@ -832,7 +979,7 @@ async fn editor_files_are_checked_code_and_the_word_file_does_not_need_them() {
     for path in ["/app/draft/editor/assets.json", "/app/draft/editor/editor-1.js.br", "/app/draft/editor/../state/key"] {
         assert_eq!(file(path, "br").await.status, StatusCode::NOT_FOUND, "{path}");
     }
-    for script in ["/app/draft/page.js", "/app/draft/form.js"] {
+    for script in ["/app/draft/page.js", "/app/draft/list.js"] {
         let seen = file(script, "br").await;
         assert_eq!((seen.status, seen.header("cache-control")), (StatusCode::OK, "no-cache"));
         assert_eq!(ask(make_staff_state(), "GET", script, String::new(), &SIGNED_IN).await.status, StatusCode::NOT_FOUND);

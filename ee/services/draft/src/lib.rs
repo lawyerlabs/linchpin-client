@@ -19,6 +19,7 @@ pub use docx::{MAX_DOCX_BYTES, MAX_ENTRIES, MAX_EXPANDED_BYTES, check_docx};
 pub use error::Error;
 pub use ids::Id;
 pub use records::{
-    Caption, ContentValues, DraftContent, DraftSummary, ListOutcome, MAX_SOURCES_BYTES, ProceedingContent, ProceedingSummary, Source, VersionContent,
+    Caption, ContentValues, DraftContent, DraftSummary, LinkedProceeding, ListOutcome, MAX_SOURCES_BYTES, ProceedingContent, ProceedingLink,
+    ProceedingSummary, Source, ValuesFrom, VersionContent,
 };
 pub use store::{MAX_VERSIONS, RETENTION_DAYS, SaveKind, Store};

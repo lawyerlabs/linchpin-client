@@ -101,9 +101,9 @@ def serve(module_dir, state, port=0):
             if path == "/app/sign/boot.js":
                 return self.reply(200, (ROOT / "services/app/assets/module-boot.js").read_bytes(), "text/javascript")
             if path == "/app/sign/worker-client.js":
-                return self.reply(200, (ROOT / "services/app/sign-module/app/sign/worker-client.js").read_bytes(), "text/javascript")
-            if path == "/app/sign/sign-worker.js":
-                return self.reply(200, (ROOT / "services/app/sign-module/sign-worker.js").read_bytes(), "text/javascript")
+                return self.reply(200, (ROOT / "services/app/assets/page-worker-client.js").read_bytes(), "text/javascript")
+            if path == "/app/sign/page-worker.js":
+                return self.reply(200, (ROOT / "services/app/assets/page-worker.js").read_bytes(), "text/javascript")
             if path in ("/app/sign/sign.js", "/app/sign/sign_bg.wasm"):
                 name = path.rsplit("/", 1)[1]
                 return self.reply(200, (module_dir / name).read_bytes(),

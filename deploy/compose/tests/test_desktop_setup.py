@@ -289,6 +289,18 @@ class EmailSettingTests(unittest.TestCase):
         self.configure()
         self.assertEqual(json.loads(app_config.read_text()), custom)
 
+    def test_convert_is_on_in_new_and_earlier_stacks_and_stays_off_when_turned_off(self):
+        app_config = desktop_setup.APP / "app.json"
+        self.configure(email="disabled")
+        created = json.loads(app_config.read_text())
+        self.assertEqual(created["convert"], {"module_dir": "/opt/linchpin/convert"})
+        app_config.write_text(json.dumps({key: value for key, value in created.items() if key != "convert"}))
+        self.configure()
+        self.assertEqual(json.loads(app_config.read_text()), created)
+        app_config.write_text(json.dumps({**created, "convert": None}))
+        self.configure()
+        self.assertIsNone(json.loads(app_config.read_text())["convert"])
+
 
 class EnrolTests(unittest.TestCase):
     def test_the_request_does_not_use_the_name_of_python_that_cloudflare_refuses(self):
@@ -385,6 +397,21 @@ class ShareAndSignTests(unittest.TestCase):
         files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
         self.plugins()
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_setup_installs_the_draft_package_of_the_image(self):
+        shipped, installed = (Path(self._tmp.name) / name for name in ("shipped", "installed"))
+        shipped.mkdir()
+        installed.mkdir()
+        self.patch("SHIPPED_PACKAGE", shipped)
+        self.patch("DRAFT_PACKAGE", installed)
+        (installed / "manifest.json").write_text("by hand")
+        self.plugins()
+        self.assertEqual((installed / "manifest.json").read_text(), "by hand")
+        for name in ("manifest.json", "manifest.sig"):
+            (shipped / name).write_text(f"new {name}")
+        self.plugins()
+        self.assertEqual({path.name: path.read_text() for path in installed.iterdir()},
+                         {"manifest.json": "new manifest.json", "manifest.sig": "new manifest.sig"})
 
     def test_the_vault_key_is_apart_from_the_plugin_data(self):
         self.assertTrue(self.plugins()["vault_key_file"].startswith("/instance/vault-key/"))

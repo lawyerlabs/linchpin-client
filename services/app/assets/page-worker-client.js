@@ -1,3 +1,4 @@
+// The page's side of page-worker.js. Each app has its own copy at its own address, and so its own worker.
 let nextId = 0;
 const pending = new Map();
 let worker;
@@ -11,7 +12,7 @@ function fail(error = new Error('Backend')) {
 
 function start() {
   if (worker) return worker;
-  worker = new Worker('/app/sign/sign-worker.js', { type: 'module' });
+  worker = new Worker(new URL('page-worker.js', import.meta.url), { type: 'module' });
   worker.onmessage = ({ data }) => {
     const request = pending.get(data.id);
     if (!request) return;
@@ -37,8 +38,8 @@ function request(message, transfer = []) {
   });
 }
 
-export function open(bytes) {
-  return request({ type: 'open', bytes: bytes.buffer }, [bytes.buffer]);
+export function open(bytes, max) {
+  return request({ type: 'open', bytes: bytes.buffer, max }, [bytes.buffer]);
 }
 
 export function render(index, width) {

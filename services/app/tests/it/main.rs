@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod assistant;
 mod capture;
+mod convert;
 mod draft;
 mod firm_details;
 mod plugin_pages;
@@ -72,6 +73,7 @@ fn make_staff_state() -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -96,6 +98,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -120,6 +123,7 @@ fn make_state(accept: bool) -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -144,6 +148,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -597,7 +602,7 @@ async fn sign_configured_serves_workspace_and_module() {
         ("/app/sign/boot.js", "text/javascript"),
         ("/app/sign/sign_bg.wasm", "application/wasm"),
         ("/app/sign/worker-client.js", "text/javascript"),
-        ("/app/sign/sign-worker.js", "text/javascript"),
+        ("/app/sign/page-worker.js", "text/javascript"),
     ] {
         let r = routes(state()).oneshot(Request::builder().uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK, "{path}");
@@ -606,7 +611,7 @@ async fn sign_configured_serves_workspace_and_module() {
     let r =
         routes(state()).oneshot(Request::builder().uri("/app/sign/boot.js").header(header::HOST, HOST).body(Body::empty()).unwrap()).await.unwrap();
     let boot = String::from_utf8(axum::body::to_bytes(r.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(boot.contains("/app/sign/worker-client.js") && boot.contains("globalThis.signWorker"));
+    assert!(boot.contains("worker-client.js") && boot.contains("globalThis[app + 'Worker']"));
     // Unconfigured: no module, wrong host refused.
     let r = routes(make_state(true))
         .oneshot(Request::builder().uri("/app/sign/sign.js").header(header::HOST, HOST).body(Body::empty()).unwrap())
@@ -952,6 +957,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -990,6 +996,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 #[tokio::test]
@@ -1242,6 +1249,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     };
     (state, up)
 }
@@ -1496,7 +1504,7 @@ async fn share_page_composes_ids_only_when_configured() {
     assert!(!body.contains(">Add files</button>"));
     assert!(at("share-copy-link") < at("share-qr") && at("share-qr") < at("share-password-row"));
     assert!(body.contains("<option value=\"3600\">1 hour</option><option value=\"86400\">1 day</option><option value=\"604800\" selected>7 days</option><option value=\"2592000\">30 days</option>"));
-    assert!(body.contains("<meta name=\"theme-color\" content=\"#f3f5f8\">"));
+    assert!(body.contains("<meta name=\"theme-color\" content=\"#f4f6f8\">"));
     assert!(body.contains("<meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">"));
     assert!(body.contains("You haven't copied the link. It can't be shown again. Leave anyway?"));
     assert!(at("share-leave") < at("share-leave-yes") && at("share-leave-yes") < at("share-leave-no"));
@@ -1835,6 +1843,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         capture: None,
         plugins: None,
         draft: None,
+        convert: None,
     }
 }
 
@@ -2051,6 +2060,7 @@ mod firm_name {
             capture: None,
             plugins: None,
             draft: None,
+            convert: None,
         }
     }
 
@@ -2541,6 +2551,7 @@ mod sign_relay {
             capture: None,
             plugins: None,
             draft: None,
+            convert: None,
         };
         (app, auth, firm)
     }
@@ -3157,6 +3168,7 @@ mod destination_shell {
             capture: None,
             plugins: None,
             draft: None,
+            convert: None,
         }
     }
 

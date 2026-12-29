@@ -230,6 +230,12 @@ fn party<'a>(value: &Value, kind: &str, names: impl Fn(&str) -> &'a [Value]) -> 
     }
 }
 
+/// What one party of this list is called, such as "Plaintiff". `None` if the type of proceeding is not known.
+pub fn party_word(kind: &str, list: &str) -> Option<&'static str> {
+    let at = SIDES.iter().position(|(_, key)| *key == list)?;
+    Some(role_name(kind, DERIVED[at], false)).filter(|word| !word.is_empty())
+}
+
 fn role_name(kind: &str, role: &str, many: bool) -> &'static str {
     match (kind, role == DERIVED[0], many) {
         ("action", true, false) => "Plaintiff",
