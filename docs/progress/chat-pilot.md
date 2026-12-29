@@ -18,9 +18,9 @@ The preparation script copies tracked working files and registers the module and
 
 The recording fake runs on loopback. The integration fixture supplies synthetic staff identity, plan grants and a Draft document. To exercise the browser, run the built integration test binary with `CHAT_BROWSER_PORT=4691` and arguments `chat::draft_editor --nocapture`. Route the synthetic HTTPS host and test cookie from `scripts/test-draft-browser.py` to that listener with a local test proxy. Preserve the browser Origin. Use the sample document ID printed by the fixture to open the editor through POST /app/draft/open. The editor bundle is a placeholder.
 
-1. Open /app/chat and review the included passage. Type an invented question and send. Choose Check answer. Check the cited text yourself.
+1. Open /app/chat, choose Open Assistant and review the included passage. Type an invented question and send. Choose Check answer. Check the cited text yourself.
 2. Keep an unsent question and open the sample document. Open Assistant from the right strip or More on a phone. Check the question and send the follow-up. Close Assistant and check focus returns to the opener.
-3. Return to Chat. Verify both exchanges. Clear chat and check the old form has expired. The fake returns an invalid citation for “invalid” and delays “slow” to exercise Stop.
+3. Return to Chat and open Assistant. Verify both exchanges. Clear chat and check the old form has expired. The fake returns an invalid citation for “invalid” and delays “slow” to exercise Stop.
 
 ## Boundaries
 

@@ -20,7 +20,7 @@ LINCHPIN_CHAT_RETENTION_DAYS=7 LINCHPIN_CHAT_TEST_COPIES=1 \
 scripts/cargo-local.sh test --offline -p linchpin-app --test it -- chat::private_copies
 ```
 
-In full Chat, **Save private copy** stores the currently retained completed
+In the Assistant panel, **Save private copy** stores the currently retained completed
 questions and answers and the sample label. Drafts, feedback, usage counts,
 credentials and source passages stay out of the copy. **View private copies**
 lists up to ten read-only snapshots per Auth installation and staff account.

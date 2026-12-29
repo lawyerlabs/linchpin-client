@@ -59,9 +59,7 @@ pub(super) fn placements(original: &Shell, current: &str) -> Option<Shell> {
     let mut shell = original.clone();
     shell.tag = Some(tag);
     shell.app_destinations.push(AppDestination { id: "chat", label: "Chat", href: HOME });
-    if current == "draft-item" {
-        shell.app_tools.push(TOOL);
-    }
+    shell.app_tools.push(TOOL);
     Some(shell)
 }
 
@@ -184,14 +182,28 @@ struct SendForm {
 pub(super) fn routes() -> Router<AppState> {
     let store = Store { threads: Arc::default(), archive: Archive::configured() };
     Router::new()
-        .route(HOME, get(open).post(change))
+        .route(HOME, get(open_home).post(change))
         .route(PANEL, get(open).post(change))
         .route("/app/assistant/api/v1/chat", axum::routing::post(change))
         .layer(DefaultBodyLimit::max(12288))
         .layer(Extension(store))
 }
-async fn open(State(s): State<AppState>, Extension(store): Extension<Store>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
-    handle(s, store, headers, uri.path() == PANEL, None).await
+async fn open_home(State(s): State<AppState>, Extension(store): Extension<Store>, headers: HeaderMap) -> Response {
+    let key = match admitted_key(&s, &store, &headers, false).await {
+        Ok(key) => key,
+        Err(response) => return *response,
+    };
+    let launch = Button::main("Open Assistant").attr("data-open-tool", "assistant").attr("aria-controls", "tool-assistant");
+    chat_page(&s, &headers, &key, &format!("<h1>Chat</h1><p>Use invented text only in this pilot.</p>{launch}")).await
+}
+
+async fn chat_page(s: &AppState, headers: &HeaderMap, key: &Key, body: &str) -> Response {
+    let shell = Shell::read(s).await.signed_in(&session_cookie(headers).unwrap_or_default());
+    AVAILABLE.scope(key.0.clone(), async { navigation(page(Code::OK, "Chat", "chat", &shell, body), headers, &key.0) }).await
+}
+
+async fn open(State(s): State<AppState>, Extension(store): Extension<Store>, headers: HeaderMap) -> Response {
+    handle(s, store, headers, None).await
 }
 async fn change(
     State(s): State<AppState>,
@@ -203,7 +215,7 @@ async fn change(
     if !exact_origin(&headers, &s.expected_hostname) || uri.query().is_some() {
         return Code::FORBIDDEN.into_response();
     }
-    handle(s, store, headers, uri.path() == PANEL, Some(input)).await
+    handle(s, store, headers, Some(input)).await
 }
 
 fn forget(store: &Store, headers: &HeaderMap) {
@@ -215,19 +227,25 @@ fn forget(store: &Store, headers: &HeaderMap) {
     }
 }
 
-async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form: Option<SendForm>) -> Response {
-    if !host_ok(&headers, &s.expected_hostname) {
-        return Code::MISDIRECTED_REQUEST.into_response();
+async fn admitted_key(s: &AppState, store: &Store, headers: &HeaderMap, panel: bool) -> Result<Key, Box<Response>> {
+    if !host_ok(headers, &s.expected_hostname) {
+        return Err(Box::new(Code::MISDIRECTED_REQUEST.into_response()));
     }
-    let key = match authorize(&s, &headers).await {
-        Ok(key) => key,
+    match authorize(s, headers).await {
+        Ok(key) => Ok(key),
         Err(code) => {
-            forget(&store, &headers);
-            return refusal(panel, code, "<h1>Chat unavailable</h1><p>Check your session and Chat access.</p>");
+            forget(store, headers);
+            Err(Box::new(refusal(panel, code, "<h1>Chat unavailable</h1><p>Check your session and Chat access.</p>")))
         }
+    }
+}
+
+async fn handle(s: AppState, store: Store, headers: HeaderMap, form: Option<SendForm>) -> Response {
+    let key = match admitted_key(&s, &store, &headers, true).await {
+        Ok(key) => key,
+        Err(response) => return *response,
     };
     let Some(assistant) = &s.assistant else { return Code::FORBIDDEN.into_response() };
-    let shell = Shell::read(&s).await;
     let action = |all: &mut HashMap<Key, Thread>| -> Result<_, Code> {
         all.retain(|k, t| t.expires > Instant::now() && (k.0 != key.0 || k.1 == key.1));
         let fresh = !all.contains_key(&key);
@@ -244,7 +262,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
         let before = thread.id.clone();
         if let Some(input) = &form
             && (matches!(input.action.as_str(), "save" | "copies") || input.action.starts_with("delete-"))
-            && (panel || store.archive.is_none())
+            && store.archive.is_none()
         {
             return Err(Code::FORBIDDEN);
         }
@@ -256,7 +274,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
         let reset = fresh || before != thread.id;
         Ok((
             thread.id.clone(),
-            if private.is_none() { thread.render(panel, assistant.label(), store.archive.as_ref(), "") } else { String::new() },
+            if private.is_none() { thread.render(assistant.label(), store.archive.as_ref(), "") } else { String::new() },
             work,
             reset,
             private.map(|op| {
@@ -272,16 +290,16 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
         Ok(result) => result,
         Err(code) => {
             return refusal(
-                panel,
+                true,
                 code,
                 match code {
                     Code::CONFLICT => {
-                        "<h1>Chat changed</h1><p>Review the latest answer before sending again.</p><a href=\"/app/chat\">Reopen chat</a>"
+                        "<h1>Chat changed</h1><p>Review the latest answer before sending again.</p><a href=\"/app/chat/panel\">Reopen chat</a>"
                     }
                     Code::UNPROCESSABLE_ENTITY => {
                         "<h1>Different evidence needed</h1><p>Use Documents for comparisons or Research for a memo. Nothing was sent.</p>"
                     }
-                    Code::GONE => "<h1>Chat expired</h1><a href=\"/app/chat\">Start again</a>",
+                    Code::GONE => "<h1>Chat expired</h1><a href=\"/app/chat/panel\">Start again</a>",
                     _ => "<h1>Request refused</h1><p>Check the question and source. Start a new chat if the temporary limit has been reached.</p>",
                 },
             );
@@ -297,13 +315,13 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
             return Code::FORBIDDEN.into_response();
         }
         let Ok(Ok(fragment)) = result else {
-            return refusal(false, Code::SERVICE_UNAVAILABLE, "<h1>Private copies unavailable</h1><a href='/app/chat'>Return to Chat</a>");
+            return refusal(true, Code::SERVICE_UNAVAILABLE, "<h1>Private copies unavailable</h1><a href='/app/chat/panel'>Return to Chat</a>");
         };
         let Ok(all) = store.threads.lock() else { return Code::SERVICE_UNAVAILABLE.into_response() };
         let Some(thread) = all.get(&key).filter(|t| t.id == id && t.nonce == nonce && t.expires > Instant::now()) else {
             return Code::CONFLICT.into_response();
         };
-        body = thread.render(panel, assistant.label(), store.archive.as_ref(), &fragment);
+        body = thread.render(assistant.label(), store.archive.as_ref(), &fragment);
     }
     if reset {
         schedule_expiry(&store, &key, &id);
@@ -311,20 +329,12 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
     if let Some(job) = work {
         tokio::spawn(dispatch(s, headers.clone(), store, key.clone(), id, job));
     }
-    if panel {
-        let response = html(
-            Code::OK,
-            format!(
-                "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Assistant</title><link rel=\"stylesheet\" href=\"/app/shell.css\"></head><body><main>{body}</main></body></html>"
-            ),
-        );
-        return framed(response);
-    }
-    AVAILABLE
-        .scope(key.0.clone(), async {
-            navigation(page(Code::OK, "Chat", "chat", &shell.signed_in(&session_cookie(&headers).unwrap_or_default()), &body), &headers, &key.0)
-        })
-        .await
+    framed(html(
+        Code::OK,
+        format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Assistant</title><link rel=\"stylesheet\" href=\"/app/shell.css\"></head><body><main>{body}</main></body></html>"
+        ),
+    ))
 }
 
 fn refusal(panel: bool, code: Code, message: &str) -> Response {
@@ -477,7 +487,7 @@ impl Thread {
         )
     }
 
-    fn render(&self, panel: bool, label: &str, archive: Option<&Archive>, saved: &str) -> String {
+    fn render(&self, label: &str, archive: Option<&Archive>, saved: &str) -> String {
         let mut turns = String::new();
         let mut compared = false;
         for turn in self.history.turns() {
@@ -518,7 +528,6 @@ impl Thread {
             Status::Timeout => Message::warn("The model did not answer in time."),
         };
         let label = html_escape(label);
-        let action = if panel { PANEL } else { HOME };
         let buttons = if self.active.is_some() {
             format!(
                 "{} {}",
@@ -528,8 +537,7 @@ impl Thread {
         } else {
             Button::main("Send").sends("action", "send").to_string()
         };
-        let keep = Button::soft(if panel { "Open full chat" } else { "Keep question" }).sends("action", "keep");
-        let keep = if panel { keep.attr("formaction", HOME).attr("formtarget", "_blank") } else { keep };
+        let keep = Button::soft("Keep question").sends("action", "keep");
         let reset = Button::quiet("Clear chat").sends("action", "reset").attr("formnovalidate", "");
         let field = composer("question", "Question", &self.draft, MAX_INPUT, 3);
         let title = self.sample.label;
@@ -550,13 +558,9 @@ impl Thread {
         let scope =
             format!("<p>Synthetic only · Local runtime · {label}</p><p>{title}. No skipped pages, live modules, model tools or open Draft text.</p>");
         let controls = self.controls();
-        let private = if panel {
-            String::new()
-        } else {
-            archive.map(|db| db.controls(self.active.is_none() && self.history.turns().next().is_some())).unwrap_or_default()
-        };
+        let private = archive.map(|db| db.controls(self.active.is_none() && self.history.turns().next().is_some())).unwrap_or_default();
         let choose = format!(
-            r#"<form method="post" action="{action}">{controls}<label>Sample for new chat<select name="source">{options}</select></label>
+            r#"<form method="post" action="{PANEL}">{controls}<label>Sample for new chat<select name="source">{options}</select></label>
             <p>Starting over clears the current chat and unsent question.</p>{}</form>"#,
             Button::soft("Start new chat").sends("action", "new")
         );
@@ -595,21 +599,11 @@ impl Thread {
             }
             results.push_str("</p>");
         }
-        let references = passages.replace(" id=\"passage-", " id=\"source-");
-        let body = format!(
-            r#"<div role="status">{status}</div>{turns}{passages}
-        {scope}{history}{skills}<form action="{action}" method="post" autocomplete="off">
-        {controls}<label><input type="checkbox" name="source" value="{source}" checked required> Include the selected sample</label>
-        {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}{private}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>"#
-        );
-        if panel {
-            return format!("{body}{choose}");
-        }
         format!(
-            r#"<div class="product-grid">
-        <section class="product-panel product-workspace" data-product-tabs="chat-setup"><h2>Conversations</h2><details open data-product-tab><summary>Temporary chat</summary><p><strong>{title}</strong></p>{choose}<p>Choose Keep question before opening Draft.</p></details></section>
-        <section class="product-preview"><header class="product-taskbar"><div><h1>Chat</h1><p>Synthetic pilot · Use invented text only</p></div></header><div class="product-preview-content">{saved}{body}</div></section>
-        <section class="product-panel product-tools" data-product-tabs="chat-tools"><h2>Sources</h2><details open data-product-tab><summary>Sources</summary>{references}<p>Only the selected sample and recent completed turns accompany your question.</p></details></section></div>"#
+            r#"<div role="status">{status}</div>{saved}{turns}{passages}
+        {scope}{history}{skills}<form action="{PANEL}" method="post" autocomplete="off">
+        {controls}<label><input type="checkbox" name="source" value="{source}" checked required> Include the selected sample</label>
+        {field}<div class="product-actions">{buttons} {keep} {reset}</div><p>{find} Search the question text locally, up to 128 bytes.</p>{results}{feedback}{private}</form><p>This temporary chat expires after 15 minutes. Clearing it removes the conversation and any unsent question.</p>{choose}"#
         )
     }
 }

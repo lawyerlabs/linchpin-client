@@ -1,9 +1,9 @@
 """Exercise the isolated staff test server. Run with Playwright and the Draft browser test dependencies."""
 import argparse
 import os
-from pathlib import Path
 import runpy
 import tempfile
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -19,12 +19,34 @@ args.evidence.mkdir(parents=True, exist_ok=True)
 
 
 def capture(page, name):
-    body = page.locator("body")
-    text = body.aria_snapshot()
-    (args.evidence / f"{name}.txt").write_text(text)
+    text = page.locator("body").aria_snapshot()
+    frame = page.locator('iframe[title="Temporary chat"]').element_handle().content_frame()
+    assert frame is not None
+    panel_text = frame.locator("body").aria_snapshot()
+    (args.evidence / f"{name}.txt").write_text(text + "\n\nAssistant panel\n" + panel_text)
     page.screenshot(path=args.evidence / f"{name}.png", full_page=True)
-    assert "textbox" in text or (name == "draft" and "Assistant" in text)
+    assert "textbox" in panel_text
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert frame.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def assistant(page):
+    panel = page.locator("#tool-assistant")
+    if not panel.is_visible():
+        fallback = page.get_by_role("button", name="Open Assistant", exact=True)
+        if fallback.is_visible():
+            fallback.click()
+        else:
+            rail = page.locator(".rail-tools").get_by_role("button", name="Assistant", exact=True)
+            if not rail.is_visible() and not page.locator(".tool-strip").get_by_role("button", name="Assistant", exact=True).is_visible():
+                page.get_by_role("button", name="More", exact=True).click()
+            if rail.is_visible():
+                rail.click()
+            else:
+                draft["tool"](page, "Assistant")
+    expect(panel).to_be_visible()
+    expect(page.locator("main").get_by_role("textbox", name="Question")).to_have_count(0)
+    return page.frame_locator('iframe[title="Temporary chat"]')
 
 
 def send(page, question, marker):
@@ -34,13 +56,14 @@ def send(page, question, marker):
     button = page.get_by_role("button", name="Send", exact=True)
     expect(button).to_be_focused()
     button.press("Enter")
-    for _ in range(10):
+    for _ in range(100):
         check = page.get_by_role("button", name="Check answer")
         if not check.count():
             break
         check.click()
         if page.get_by_text(marker, exact=True).count():
             break
+        field.page.wait_for_timeout(100)
     expect(page.get_by_text(marker, exact=True)).to_be_visible()
 
 
@@ -59,19 +82,20 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         page = context.new_page()
         page.set_default_timeout(15000)
         page.goto(origin + "/app/chat")
-        page.get_by_role("button", name="Clear chat").click()
+        panel = assistant(page)
+        panel.get_by_role("button", name="Clear chat").click()
         capture(page, f"empty-{width}")
-        page.get_by_role("textbox", name="Question").fill("notice")
-        page.get_by_role("button", name="Find in sample").click()
-        expect(page.get_by_role("link", name="Open match [1]")).to_be_visible()
-        send(page, "How much notice is required?", "30 days [1]")
-        send(page, "Which clause says that?", "Clause 12 requires written notice [1].")
-        page.locator('a[href="#passage-1"]').last.click()
-        expect(page.locator("#passage-1 blockquote")).to_be_visible()
+        panel.get_by_role("textbox", name="Question").fill("notice")
+        panel.get_by_role("button", name="Find in sample").click()
+        expect(panel.get_by_role("link", name="Open match [1]")).to_be_visible()
+        send(panel, "How much notice is required?", "30 days [1]")
+        send(panel, "Which clause says that?", "Clause 12 requires written notice [1].")
+        panel.locator('a[href="#passage-1"]').last.click()
+        expect(panel.locator("#passage-1 blockquote")).to_be_visible()
         capture(page, f"cited-{width}")
         if width == 1550:
-            page.get_by_role("textbox", name="Question").fill("Review next")
-            page.get_by_role("button", name="Keep question").click()
+            panel.get_by_role("textbox", name="Question").fill("Review next")
+            panel.get_by_role("button", name="Keep question").click()
             page.evaluate("""id => {
                 const form = document.createElement("form");
                 form.action = "/app/draft/open";
@@ -84,37 +108,37 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
                 form.submit();
             }""", os.environ["CHAT_DOCUMENT"])
             page.wait_for_url(origin + "/app/draft/open")
-            draft["tool"](page, "Assistant")
-            panel = page.frame_locator('iframe[title="Temporary chat"]')
+            panel = assistant(page)
             expect(panel.get_by_role("textbox", name="Question")).to_have_value("Review next")
             expect(panel.get_by_text("Clause 12 requires written notice [1].", exact=True)).to_be_visible()
-            frame = page.frame(url=origin + "/app/chat/panel")
+            frame = page.locator('iframe[title="Temporary chat"]').element_handle().content_frame()
             (args.evidence / "draft-panel.txt").write_text(frame.locator("body").aria_snapshot())
             capture(page, "draft")
             draft["tool"](page, "Assistant")
             expect(page.locator(".tool-strip").get_by_role("button", name="Assistant", exact=True)).to_be_focused()
             page.goto(origin + "/app/chat")
-            expect(page.get_by_role("textbox", name="Question")).to_have_value("Review next")
-            page.get_by_label("Sample for new chat").select_option("versions-v1-v2-p2")
-            page.get_by_role("button", name="Start new chat").click()
-            send(page, "/compare", "30 days [1] versus 45 days [2]")
-            expect(page.locator('a[href="#passage-2"]')).to_be_visible()
-            expect(page.get_by_role("table", name="Compare original wording")).to_be_visible()
-            page.get_by_text("Last answer · No feedback yet").click()
-            page.get_by_role("button", name="Helpful", exact=True).click()
-            expect(page.get_by_text("Last answer · Helpful")).to_be_visible()
+            panel = assistant(page)
+            expect(panel.get_by_role("textbox", name="Question")).to_have_value("Review next")
+            panel.get_by_label("Sample for new chat").select_option("versions-v1-v2-p2")
+            panel.get_by_role("button", name="Start new chat").click()
+            send(panel, "/compare", "30 days [1] versus 45 days [2]")
+            expect(panel.locator('a[href="#passage-2"]')).to_be_visible()
+            expect(panel.get_by_role("table", name="Compare original wording")).to_be_visible()
+            panel.get_by_text("Last answer · No feedback yet").click()
+            panel.get_by_role("button", name="Helpful", exact=True).click()
+            expect(panel.get_by_text("Last answer · Helpful")).to_be_visible()
             capture(page, "comparison")
         if args.private_copies:
-            page.get_by_role("button", name="Save private copy", exact=True).click()
-            expect(page.get_by_text("Private copy saved.", exact=False)).to_be_visible()
-            page.get_by_role("button", name="Clear chat", exact=True).click()
-            page.get_by_role("button", name="View private copies").click()
-            row = page.locator("details").filter(has_text="expires ").filter(has_text="Delete private copy").last
+            panel.get_by_role("button", name="Save private copy", exact=True).click()
+            expect(panel.get_by_text("Private copy saved.", exact=False)).to_be_visible()
+            panel.get_by_role("button", name="Clear chat", exact=True).click()
+            panel.get_by_role("button", name="View private copies").click()
+            row = panel.locator("details").filter(has_text="expires ").filter(has_text="Delete private copy").last
             row.locator("summary").click()
             capture(page, f"saved-{width}")
             row.get_by_role("button", name="Delete private copy").click()
-            page.get_by_role("button", name="View private copies").click()
-            expect(page.get_by_text("No private copies.")).to_be_visible()
+            panel.get_by_role("button", name="View private copies").click()
+            expect(panel.get_by_text("No private copies.")).to_be_visible()
         context.close()
         print(f"Verified {width}px")
     browser.close()

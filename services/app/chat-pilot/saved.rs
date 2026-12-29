@@ -115,7 +115,7 @@ impl Archive {
                         html.push_str(&utterance("Assistant", &a));
                     }
                     let delete = Button::quiet("Delete private copy").sends("action", &format!("delete-{id}")).to_string();
-                    html.push_str(&format!(r#"<form method="post" action="/app/chat">{controls}{delete}</form></details>"#));
+                    html.push_str(&format!(r#"<form method="post" action="/app/chat/panel">{controls}{delete}</form></details>"#));
                 }
                 if html.is_empty() {
                     html.push_str("<p>No private copies.</p>");

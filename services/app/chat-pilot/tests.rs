@@ -8,40 +8,53 @@ const PANEL: &str = "/app/chat/panel";
 const SEND: &str = "/app/assistant/api/v1/chat";
 
 async fn fixture(grant: bool, desk: &draft::Desk) -> (Router, Arc<Mutex<Vec<Value>>>) {
+    fixture_with_plan(assistant::plan_stub_with_chat(grant), desk, None).await
+}
+
+async fn fixture_with_plan(
+    plan: Arc<dyn PlanExchange>,
+    desk: &draft::Desk,
+    response_gate: Option<Arc<tokio::sync::Notify>>,
+) -> (Router, Arc<Mutex<Vec<Value>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut state = make_staff_state();
+    let mut state = make_staff_state_with_plan(plan);
     state.draft = Some(desk.draft.clone());
     state.assistant = AssistantState::loopback(&format!("http://{}", listener.local_addr().unwrap()), "sample");
-    state.plan = Some(assistant::plan_stub_with_chat(grant));
     let calls = Arc::new(Mutex::new(vec![]));
     let log = calls.clone();
     let fake = Router::new().route(
         "/v1/chat/completions",
-        axum::routing::post(move |Json(body): Json<Value>| async move {
-            let messages = body["messages"].as_array().unwrap();
-            let question = messages.last().unwrap()["content"].as_str().unwrap();
-            log.lock().unwrap().push(body.clone());
-            if question == "slow" {
-                tokio::time::sleep(Duration::from_millis(200)).await
+        axum::routing::post(move |Json(body): Json<Value>| {
+            let response_gate = response_gate.clone();
+            async move {
+                let messages = body["messages"].as_array().unwrap();
+                let question = messages.last().unwrap()["content"].as_str().unwrap();
+                log.lock().unwrap().push(body.clone());
+                if let Some(gate) = response_gate {
+                    gate.notified().await;
+                }
+                if question == "slow" {
+                    tokio::time::sleep(Duration::from_millis(200)).await
+                }
+                let answer = match question {
+                    "invalid" => "SECRET [2]",
+                    "/compare" => "30 days [1] versus 45 days [2]",
+                    "/research" => "Receipt established delivery in the second decision [2].",
+                    "/draft" => "Please confirm receipt of the revised schedule [1].",
+                    "clause" | "Which clause says that?" => "Clause 12 requires written notice [1].",
+                    "/chronology" => "12 March, year unknown [1].",
+                    "/review" => "Check the inspection condition [1].",
+                    "/summarize" => "Lease review and checklist, 24 minutes [1].",
+                    "/redact" => "Review the expiry date before release [1].",
+                    "/explain" if messages[0]["content"].as_str().unwrap().contains("CAD") => "The report lists CAD 500.00 outstanding [1].",
+                    "/explain" => "The review period follows delivery of the report [1].",
+                    _ => "30 days [1]",
+                };
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{answer}\"}}}}]}}\n\ndata: [DONE]\n\n"),
+                )
             }
-            let answer = match question {
-                "invalid" => "SECRET [2]",
-                "/compare" => "30 days [1] versus 45 days [2]",
-                "/research" => "Receipt established delivery in the second decision [2].",
-                "/draft" => "Please confirm receipt of the revised schedule [1].",
-                "clause" | "Which clause says that?" => "Clause 12 requires written notice [1].",
-                "/chronology" => "12 March, year unknown [1].",
-                "/review" => "Check the inspection condition [1].",
-                "/summarize" => "Lease review and checklist, 24 minutes [1].",
-                "/redact" => "Review the expiry date before release [1].",
-                "/explain" if messages[0]["content"].as_str().unwrap().contains("CAD") => "The report lists CAD 500.00 outstanding [1].",
-                "/explain" => "The review period follows delivery of the report [1].",
-                _ => "30 days [1]",
-            };
-            (
-                [(header::CONTENT_TYPE, "text/event-stream")],
-                format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{answer}\"}}}}]}}\n\ndata: [DONE]\n\n"),
-            )
         }),
     );
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
@@ -86,7 +99,10 @@ async fn wait(app: &Router, marker: &str) -> String {
 async fn two_sends_across_views() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(true, &desk).await;
-    let page = ask(&app, HOME, "", 200).await;
+    let page = ask(&app, PANEL, "", 200).await;
+    let shell = ask(&app, HOME, "", 200).await;
+    assert!(shell.contains("tool-assistant") && shell.contains("src=\"/app/chat/panel\""));
+    assert!(!shell.contains("name=\"question\""));
     assert!(!page.contains("127.0.0.1"));
     let send = fields(&page, "send", "notice");
     ask(&app, SEND, &format!("{send}&history=forged"), 422).await;
@@ -96,10 +112,10 @@ async fn two_sends_across_views() {
     ask(&app, SEND, &send, 200).await;
     ask(&app, SEND, &send.replace("notice", "changed"), 409).await;
     ask(&app, PANEL, &fields(&panel, "keep", "clause"), 200).await;
-    assert!(ask(&app, HOME, "", 200).await.contains(">clause</textarea>"));
+    assert!(ask(&app, PANEL, "", 200).await.contains(">clause</textarea>"));
     ask(&app, PANEL, &fields(&panel, "send", "clause"), 200).await;
     let done = wait(&app, "2 completed").await;
-    ask(&app, HOME, &fields(&done, "reset", ""), 200).await;
+    ask(&app, PANEL, &fields(&done, "reset", ""), 200).await;
     ask(&app, SEND, &send, 410).await;
     let log = calls.lock().unwrap();
     assert_eq!(log.len(), 2);
@@ -113,10 +129,10 @@ async fn two_sends_across_views() {
 async fn refusal_and_cancellation() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(false, &desk).await;
-    ask(&app, HOME, "", 403).await;
+    ask(&app, PANEL, "", 403).await;
     assert!(calls.lock().unwrap().is_empty());
     let (app, calls) = fixture(true, &desk).await;
-    let page = ask(&app, HOME, "", 200).await;
+    let page = ask(&app, PANEL, "", 200).await;
     let pending = ask(&app, SEND, &fields(&page, "send", "slow"), 200).await;
     tokio::time::timeout(Duration::from_secs(2), async {
         while calls.lock().unwrap().is_empty() {
@@ -154,7 +170,7 @@ async fn draft_editor() {
 async fn session_and_origin_are_required() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(true, &desk).await;
-    let page = ask(&app, HOME, "", 200).await;
+    let page = ask(&app, PANEL, "", 200).await;
     let body = fields(&page, "send", "private-marker");
     let other = "a".repeat(64);
     for (token, origin, expected) in [("", HOST, 401), (SESSION, "wrong.example", 403), (&other, HOST, 410)] {
@@ -178,7 +194,7 @@ async fn session_and_origin_are_required() {
 async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excerpts() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(true, &desk).await;
-    let mut page = ask(&app, HOME, "", 200).await;
+    let mut page = ask(&app, PANEL, "", 200).await;
     ask(&app, SEND, &fields(&page, "send", "/research"), 422).await;
     ask(&app, SEND, &fields(&page, "send", "/compare"), 422).await;
     ask(&app, SEND, &fields(&page, "send", "/unknown"), 400).await;
@@ -197,7 +213,7 @@ async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excer
     for (i, (id, command, marker)) in scopes.into_iter().enumerate() {
         let select = fields(&page, "new", "").replace("agreement-v1-p2", id);
         let old = fields(&page, "send", "old");
-        page = ask(&app, HOME, &select, 200).await;
+        page = ask(&app, PANEL, &select, 200).await;
         assert!(page.contains(marker));
         assert!(!page.contains("30 days [1]"));
         ask(&app, SEND, &old.replace("agreement-v1-p2", id), 410).await;
@@ -226,7 +242,7 @@ async fn selecting_a_sample_replaces_scope_and_authorizes_only_the_visible_excer
 async fn sessions_do_not_share_temporary_conversations() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(true, &desk).await;
-    let page = ask(&app, HOME, "", 200).await;
+    let page = ask(&app, PANEL, "", 200).await;
     let send = fields(&page, "send", "unique-marker");
     ask(&app, SEND, &send, 200).await;
     wait(&app, "Answer ready").await;
@@ -252,7 +268,7 @@ async fn sessions_do_not_share_temporary_conversations() {
 async fn feedback_is_temporary_and_bound_to_the_last_answer() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(true, &desk).await;
-    let page = ask(&app, HOME, "", 200).await;
+    let page = ask(&app, PANEL, "", 200).await;
     ask(&app, SEND, &fields(&page, "useful", ""), 400).await;
     ask(&app, SEND, &fields(&page, "send", "notice"), 200).await;
     let answer = wait(&app, "Answer ready").await;
@@ -273,7 +289,7 @@ async fn feedback_is_temporary_and_bound_to_the_last_answer() {
 async fn sample_search_and_usage_do_not_resend() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(true, &desk).await;
-    let page = ask(&app, HOME, "", 200).await;
+    let page = ask(&app, PANEL, "", 200).await;
     let query = fields(&page, "find", "NOTICE");
     let result = ask(&app, PANEL, &query, 200).await;
     assert!(result.contains("Open match [1]") && result.contains("0 of 32 sends reserved"));
@@ -292,24 +308,95 @@ async fn sample_search_and_usage_do_not_resend() {
 async fn private_copies_require_explicit_action_and_firm_expiry() {
     let desk = draft::Desk::new(true);
     let (app, calls) = fixture(true, &desk).await;
-    let start = ask(&app, HOME, "", 200).await;
-    ask(&app, HOME, &fields(&start, "send", "notice"), 200).await;
+    let start = ask(&app, PANEL, "", 200).await;
+    ask(&app, PANEL, &fields(&start, "send", "notice"), 200).await;
     let ready = wait(&app, "Answer ready").await;
     if std::env::var_os("LINCHPIN_CHAT_TEST_COPIES").is_none() {
         assert!(!ready.contains("Save private copy"));
-        ask(&app, HOME, &fields(&ready, "save", ""), 403).await;
+        ask(&app, PANEL, &fields(&ready, "save", ""), 403).await;
         return;
     }
-    let list = ask(&app, HOME, &fields(&ready, "copies", ""), 200).await;
+    let list = ask(&app, PANEL, &fields(&ready, "copies", ""), 200).await;
     assert!(list.contains("No private copies."));
-    let saved = ask(&app, HOME, &fields(&list, "save", "draft-only-marker-7"), 200).await;
+    let saved = ask(&app, PANEL, &fields(&list, "save", "draft-only-marker-7"), 200).await;
     assert!(saved.contains("Private copy saved."));
-    let cleared = ask(&app, HOME, &fields(&saved, "reset", ""), 200).await;
+    let cleared = ask(&app, PANEL, &fields(&saved, "reset", ""), 200).await;
     assert!(!cleared.contains("30 days [1]"));
-    let view = ask(&app, HOME, &fields(&cleared, "copies", ""), 200).await;
+    let view = ask(&app, PANEL, &fields(&cleared, "copies", ""), 200).await;
     assert!(view.contains("30 days [1]") && !view.contains("draft-only-marker-7"));
     let id = view.split_once("value=\"delete-").unwrap().1.split('"').next().unwrap();
-    let deleted = ask(&app, HOME, &fields(&view, &format!("delete-{id}"), ""), 200).await;
-    assert!(ask(&app, HOME, &fields(&deleted, "copies", ""), 200).await.contains("No private copies."));
+    let deleted = ask(&app, PANEL, &fields(&view, &format!("delete-{id}"), ""), 200).await;
+    assert!(ask(&app, PANEL, &fields(&deleted, "copies", ""), 200).await.contains("No private copies."));
     assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+mod access_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::Notify;
+
+    struct RevocablePlan {
+        granted: AtomicBool,
+        revoked_read: Notify,
+        with_chat: Arc<dyn PlanExchange>,
+        without_chat: Arc<dyn PlanExchange>,
+    }
+
+    impl PlanExchange for RevocablePlan {
+        fn read(&self, product: PlanProduct, session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+            if self.granted.load(Ordering::SeqCst) {
+                self.with_chat.read(product, session)
+            } else {
+                self.revoked_read.notify_one();
+                self.without_chat.read(product, session)
+            }
+        }
+
+        fn activate(&self, product: PlanProduct, session: Secret, receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+            self.without_chat.activate(product, session, receipt)
+        }
+
+        fn admit_activation(&self, product: PlanProduct, session: Secret) -> Result<(), PlanBridgeError> {
+            self.without_chat.admit_activation(product, session)
+        }
+    }
+
+    #[tokio::test]
+    async fn revocation_during_generation_blocks_disclosure_and_replay() {
+        let desk = draft::Desk::new(true);
+        let plan = Arc::new(RevocablePlan {
+            granted: AtomicBool::new(true),
+            revoked_read: Notify::new(),
+            with_chat: assistant::plan_stub_with_chat(true),
+            without_chat: assistant::plan_stub_with_chat(false),
+        });
+        let reply = Arc::new(Notify::new());
+        let (app, calls) = fixture_with_plan(plan.clone(), &desk, Some(reply.clone())).await;
+
+        let page = ask(&app, PANEL, "", 200).await;
+        let request = fields(&page, "send", "revoked-question-marker");
+        ask(&app, PANEL, &request, 200).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while calls.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("provider received the authorized question");
+
+        plan.granted.store(false, Ordering::SeqCst);
+        reply.notify_one();
+        // No HTTP request intervenes, so a revoked read here must come from dispatch.
+        tokio::time::timeout(Duration::from_secs(5), plan.revoked_read.notified()).await.expect("completion rechecked the Chat grant");
+
+        let denied = ask(&app, PANEL, "", 403).await;
+        assert!(!denied.contains("revoked-question-marker") && !denied.contains("30 days [1]"));
+        plan.granted.store(true, Ordering::SeqCst);
+
+        let renewed = ask(&app, PANEL, "", 200).await;
+        assert!(!renewed.contains("revoked-question-marker") && !renewed.contains("30 days [1]"));
+        let replay = ask(&app, PANEL, &request, 410).await;
+        assert!(!replay.contains("revoked-question-marker") && !replay.contains("30 days [1]"));
+        assert_eq!(calls.lock().unwrap().len(), 1);
+    }
 }
