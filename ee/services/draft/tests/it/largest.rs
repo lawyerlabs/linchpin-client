@@ -83,7 +83,7 @@ fn the_largest_form_of_each_document_is_built_and_applied() {
         assert!(values_bytes(&sent).unwrap().len() < MAX_VALUES_BYTES);
 
         let saved = store.create_proceeding(&pid(OWNER), &pid(PERSON), proceeding.clone()).unwrap();
-        let id = store.create_draft(&pid(OWNER), &pid(PERSON), &saved, &template.slug, details.clone(), kept.clone()).unwrap();
+        let id = store.create_draft(&pid(OWNER), &pid(PERSON), Some(&saved), &template.slug, details.clone(), kept.clone()).unwrap();
         let made = store.read_draft(&pid(PERSON), &id).unwrap();
         assert!(check_docx(&made.docx).is_ok());
         let names = shown(&made.docx, "field:second_parties");

@@ -171,7 +171,8 @@ fn a_full_disk_keeps_the_last_good_version_and_never_reports_a_save() {
         assert!(failed.iter().any(|steps| steps.contains(&AuditResult::Committing)), "{failed:?}");
         assert!(!until_it_fits(dir, &proc, &save(SaveKind::Autosave)).is_empty());
 
-        let create = |store: &mut Store, _| store.create_draft(&pid(OWNER), &person, &proc, &slug, details_for(&doc), kept_for(&doc)).map(|_| ());
+        let create =
+            |store: &mut Store, _| store.create_draft(&pid(OWNER), &person, Some(&proc), &slug, details_for(&doc), kept_for(&doc)).map(|_| ());
         assert!(!until_it_fits(dir, &proc, &create).is_empty());
         let create = |store: &mut Store, _| store.create_proceeding(&pid(OWNER), &person, proceeding_fixture()).map(|_| ());
         assert!(!until_it_fits(dir, &proc, &create).is_empty());

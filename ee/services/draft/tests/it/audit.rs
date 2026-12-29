@@ -11,6 +11,7 @@ use linchpin_sealed_store::Cipher;
 fn event(result: AuditResult) -> AuditEvent {
     AuditEvent {
         revision: None,
+        proceeding: None,
         person: Id::parse("cccccccccccccccccccccccccccccccc").unwrap(),
         at: Utc::now(),
         action: AuditAction::Save,

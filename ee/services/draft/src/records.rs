@@ -33,12 +33,42 @@ pub struct ContentRef {
     pub manual: bool,
 }
 
+/// The proceeding (the pages say "case") that a document belongs to, and the revision of it that
+/// staff applied or decided not to apply. A later revision is a change that nobody decided on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProceedingLink {
+    pub id: Id,
+    pub revision: u64,
+}
+
+/// Where Apply gets the values of the proceeding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValuesFrom {
+    /// The request has them. The link stays.
+    Request,
+    /// The draft has them. Only its own details change.
+    Draft,
+    /// This proceeding has them, and the draft belongs to it after the commit. The revision must be
+    /// the present one: staff decide on the values that they saw.
+    Proceeding(ProceedingLink),
+}
+
+impl ValuesFrom {
+    pub(crate) fn link(self) -> Option<ProceedingLink> {
+        if let Self::Proceeding(link) = self { Some(link) } else { None }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct VersionRef {
     pub revision: u64,
     /// When this revision was saved.
     #[serde(default)]
     pub saved: Option<DateTime<Utc>>,
+    /// The link that the values of this revision came with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proceeding: Option<ProceedingLink>,
     pub content: ContentRef,
 }
 
@@ -99,6 +129,12 @@ pub struct DraftMeta {
     /// A required value is missing.
     #[serde(default)]
     pub incomplete: bool,
+    /// How many required values are missing. None: from before this count, or it cannot be checked.
+    #[serde(default)]
+    pub missing: Option<usize>,
+    /// Documents from before this link have none.
+    #[serde(default)]
+    pub proceeding: Option<ProceedingLink>,
     pub deleted_at: Option<DateTime<Utc>>,
     /// The content files newer than `revision` at the delete, if all are proven failed saves.
     /// Any other newer file shows that this record can be old.
@@ -206,7 +242,17 @@ pub struct DraftSummary {
     pub saved: Vec<Option<DateTime<Utc>>>,
     pub caption: Caption,
     pub incomplete: bool,
+    pub missing: Option<usize>,
+    /// None also when the proceeding is deleted.
+    pub proceeding: Option<LinkedProceeding>,
     pub deleted_at: Option<DateTime<Utc>>,
+}
+
+/// The link of a document, and the present revision of its proceeding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkedProceeding {
+    pub link: ProceedingLink,
+    pub current: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -214,6 +260,8 @@ pub struct ProceedingSummary {
     pub id: Id,
     pub owner: Id,
     pub caption: Caption,
+    /// The answer of `proceeding_type`. It decides which documents can use the proceeding.
+    pub proceeding_type: Option<String>,
     pub last_person: Id,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
