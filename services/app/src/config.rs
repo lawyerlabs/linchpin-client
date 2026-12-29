@@ -134,8 +134,7 @@ pub struct PluginCatalogueConfig {
 }
 
 /// Staff assistant configuration. `mock` serves the B2 contract mock
-/// over synthetic sources only; `loopback` dispatches to the Go AI
-/// workflow completion endpoint on a literal loopback address.
+/// over synthetic sources only. Loopback uses a local model runtime.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssistantConfig {
@@ -143,6 +142,14 @@ pub struct AssistantConfig {
     pub mock: bool,
     #[serde(default)]
     pub loopback: Option<AssistantLoopbackConfig>,
+    pub management: Option<AiManagement>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiManagement {
+    pub credential_file: PathBuf,
+    pub installation_id: String,
 }
 
 #[derive(serde::Deserialize)]

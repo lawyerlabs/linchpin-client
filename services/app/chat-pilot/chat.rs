@@ -224,7 +224,7 @@ async fn handle(s: AppState, store: Store, headers: HeaderMap, panel: bool, form
         let before = thread.id.clone();
         let work = if let Some(input) = form { thread.apply(input)? } else { None };
         let reset = fresh || before != thread.id;
-        Ok((thread.id.clone(), thread.render(panel, &assistant.label), work, reset))
+        Ok((thread.id.clone(), thread.render(panel, assistant.label()), work, reset))
     };
     let result = match store.lock() {
         Ok(mut all) => action(&mut all),

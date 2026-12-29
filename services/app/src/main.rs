@@ -104,7 +104,11 @@ fn build_convert(config: &Config) -> Result<Option<linchpin_app::convert::Conver
     Ok(Some(linchpin_app::convert::Convert::current(module)))
 }
 
-fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
+fn build_assistant(
+    config: &Config,
+    server: &Server,
+    trust: &Trust,
+) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
     let Some(a) = config.assistant.as_ref() else { return Ok(None) };
     if a.mock {
         return Ok(Some(linchpin_app::assistant::AssistantState::mock()));
@@ -112,7 +116,20 @@ fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app
     let Some(lb) = a.loopback.as_ref() else {
         return Ok(Some(linchpin_app::assistant::AssistantState::disabled()));
     };
-    linchpin_app::assistant::AssistantState::loopback(&lb.base_url, &lb.model)
+    use linchpin_app::assistant::{ModelAccess, TestAccess};
+    use linchpin_auth_client::admission::{AI_AUDIENCE, AiAdmission};
+    let access = if let Some(m) = &a.management {
+        let credential = read_cred(&m.credential_file).map_err(|_| "cannot read AI management credential")?;
+        let bridge =
+            SessionBridge::new(server.clone(), trust, Secret::from_string(credential.expose().to_owned()), AI_AUDIENCE, &config.auth_installation_id)
+                .map_err(|_| "cannot build AI session bridge")?;
+        let admission = AiAdmission::new(server.clone(), trust, credential, config.auth_installation_id.clone(), m.installation_id.clone())
+            .map_err(|_| "invalid AI management configuration")?;
+        Some(Box::new(ModelAccess { bridge, admission }) as Box<dyn TestAccess>)
+    } else {
+        None
+    };
+    linchpin_app::assistant::AssistantState::configured(&lb.base_url, &lb.model, access)
         .map(Some)
         .ok_or_else(|| "assistant loopback base_url must be a literal loopback address and model must be non-empty".to_owned())
 }
@@ -289,7 +306,7 @@ fn serve() -> ExitCode {
         Ok(opened) => opened,
         Err(msg) => return fail(&msg),
     };
-    let assistant = match build_assistant(&config) {
+    let assistant = match build_assistant(&config, &server, &auth_trust) {
         Ok(a) => a,
         Err(e) => return fail(&e),
     };

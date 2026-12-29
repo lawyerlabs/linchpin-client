@@ -68,3 +68,106 @@ async fn auth_outage_hides_configuration() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(!html.contains("No AI model"));
 }
+
+use linchpin_app::assistant::TestAccess;
+use linchpin_auth_client::admission::Phase;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Access(Option<Phase>);
+impl TestAccess for Access {
+    fn delegate(&self, _: Secret) -> Option<Secret> {
+        Some(Secret::from_string("b".repeat(64)))
+    }
+    fn actor(&self, _: &Secret, phase: Phase) -> Option<String> {
+        if self.0 == Some(phase) { None } else { Some(ADMIN_ID.to_owned()) }
+    }
+}
+
+async fn post(state: AppState, origin: &str, body: &'static str) -> (StatusCode, String) {
+    let request = Request::post("/app/admin/ai/test")
+        .header(header::HOST, HOST)
+        .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+        .header(header::ORIGIN, origin)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .unwrap();
+    let response = routes(state).oneshot(request).await.unwrap();
+    (response.status(), String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn model_test_enforces_access_and_never_returns_text() {
+    use tokio::sync::Notify;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let model = {
+        let (calls, started, release) = (calls.clone(), started.clone(), release.clone());
+        axum::Router::new().route(
+            "/v1/chat/completions",
+            axum::routing::post(move |axum::Json(body): axum::Json<serde_json::Value>| async move {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(body["messages"], serde_json::json!([{"role":"user","content":"Reply with the word ready."}]));
+                assert_eq!(body["model"], "sample");
+                if n == 0 {
+                    started.notify_one();
+                    release.notified().await;
+                }
+                if n == 2 {
+                    return "data: invalid\n".to_owned();
+                }
+                if n == 3 {
+                    return "x".repeat(1024 * 1024 + 1);
+                }
+                "data: {\"choices\":[{\"delta\":{\"content\":\"private-marker\"}}]}\n\ndata: [DONE]\n\n".to_owned()
+            }),
+        )
+    };
+    let server = tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+    let origin = format!("https://{HOST}");
+    let state = |deny| {
+        let mut s = make_state_with_plan(true, assistant::plan_stub_with_chat(true));
+        s.assistant = AssistantState::configured(&url, "sample", Some(Box::new(Access(deny))));
+        s
+    };
+    let s = state(None);
+    assert!(read(s.clone(), false).await.1.contains("Test model sample"));
+    let mut staff = make_staff_state();
+    staff.assistant = s.assistant.clone();
+    staff.plan = s.plan.clone();
+    let mut missing = s.clone();
+    missing.plan = None;
+    let mut excluded = s.clone();
+    excluded.plan = Some(assistant::plan_stub_with_chat(false));
+    for rejected in [staff, missing, excluded, state(Some(Phase::Admission)), state(Some(Phase::Effect))] {
+        assert_eq!(post(rejected, &origin, "").await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(post(s.clone(), "https://wrong.invalid", "").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(post(s.clone(), &origin, "prompt=bad").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let first = s.clone();
+    let task = tokio::spawn(async move { post(first, &format!("https://{HOST}"), "").await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await.unwrap();
+    assert_eq!(post(s, &origin, "").await.0, StatusCode::CONFLICT);
+    release.notify_one();
+    let (status, html) = task.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("The model answered.") && !html.contains("private-marker"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (status, html) = post(state(Some(Phase::Disclosure)), &origin, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!html.contains("The model answered.") && !html.contains("private-marker"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    for expected in ["The answer was not valid.", "The answer was too large."] {
+        let (status, html) = post(state(None), &origin, "").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(html.contains(expected));
+    }
+    server.abort();
+    let _ = server.await;
+    let (status, html) = post(state(None), &origin, "").await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert!(html.contains("The model is not reachable."));
+}

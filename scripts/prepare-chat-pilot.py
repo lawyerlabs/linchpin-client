@@ -71,7 +71,6 @@ change(
 shutil.copy2(root / app / "chat-pilot/chat.rs", root / app / "src/router/chat.rs")
 shutil.copy2(root / app / "chat-pilot/tests.rs", root / app / "tests/it/chat.rs")
 change(app + "tests/it/main.rs", "mod assistant;", "mod assistant;\nmod chat;")
-change(
 change(app + "tests/it/draft.rs", "struct Desk {", "pub(super) struct Desk {")
 change(
     app + "tests/it/draft.rs",

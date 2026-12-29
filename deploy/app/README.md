@@ -373,3 +373,22 @@ The firm name, address, lawyers and invitation text are in two files: `firm-sett
 
 The firm backup must include both files and must not include Sign drafts. It must include the filed
 Sign records, `sign.state_dir/records/`, with the key that encrypts them, `sign.state_dir/draft.key`.
+
+## Local model test
+
+Under `assistant`, set `loopback.base_url` to the local runtime's literal loopback
+HTTP origin and `loopback.model` to its model identifier. Use a short, public
+model label. Never put a credential or private path in the model field.
+
+For administrator tests, mint a dedicated Auth service credential for
+`linchpin:ai:management` bound to a product installation ID (`lps_` followed by
+32 lowercase hexadecimal digits). Set `assistant.management.installation_id`
+to that ID and `assistant.management.credential_file` to the protected file
+containing the credential. Restart the app. Omit the management object and
+restart to disable tests. The development setup creates the binding only.
+It supplies neither a runtime nor a Chat licence.
+
+Settings → Tools → AI requires a readable Share plan with the Chat grant
+for testing. The test sends only “Reply with the word ready.” to the configured
+runtime. It reports whether a response arrived without displaying its text.
+Auth may require a five-minute wait after repeated tests.

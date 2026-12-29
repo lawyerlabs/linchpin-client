@@ -313,6 +313,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
         .route("/app/admin/ai", get(ai::settings))
+        .route("/app/admin/ai/test", post(ai::test).layer(DefaultBodyLimit::max(256)))
         .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.
         .route("/app/admin/licence/code", post(licence_code).layer(DefaultBodyLimit::max(8192)))
