@@ -598,7 +598,7 @@ fn audit_records_every_outcome_once_and_segments_roll() {
 #[test]
 fn no_document_names_in_this_crate_source() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let release = std::fs::read(root.join("../../../linchpin/contracts/draft/release/release.json")).unwrap();
+    let release = std::fs::read(root.join("../../crates/draft-contract/release/release.json")).unwrap();
     let release: Value = serde_json::from_slice(&release).unwrap();
     let slugs: Vec<&str> = release["documents"].as_array().unwrap().iter().map(|d| d["slug"].as_str().unwrap()).collect();
     assert!(!slugs.is_empty());

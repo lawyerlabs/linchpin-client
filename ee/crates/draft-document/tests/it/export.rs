@@ -44,7 +44,7 @@ fn texts(doc: &Word) -> Vec<String> {
 
 #[test]
 fn each_shipped_document_leaves_without_its_prompts() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../linchpin/contracts/draft/release");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../draft-contract/release");
     let contract = Contract::load().unwrap();
     let release = Release::read(&contract, &std::fs::read(root.join("release.json")).unwrap(), |p| std::fs::read(root.join(p)).ok()).unwrap();
     let mut seen = 0;
