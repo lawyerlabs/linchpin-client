@@ -56,6 +56,7 @@ def send(page, question, marker):
     button = page.get_by_role("button", name="Send", exact=True)
     expect(button).to_be_focused()
     button.press("Enter")
+    expect(page.get_by_role("button", name="Check answer")).to_be_visible()
     for _ in range(100):
         check = page.get_by_role("button", name="Check answer")
         if not check.count():
@@ -65,6 +66,18 @@ def send(page, question, marker):
             break
         field.page.wait_for_timeout(100)
     expect(page.get_by_text(marker, exact=True)).to_be_visible()
+
+
+def open_source(page, panel):
+    field = panel.get_by_role("textbox", name="Question")
+    field.fill("Return to this question")
+    with page.expect_popup() as opened:
+        panel.get_by_role("button", name="Open source 1 in new tab").click()
+    source = opened.value
+    expect(source.get_by_role("heading", name="Agreement v1 · Page 2")).to_be_visible()
+    expect(source.locator("main").get_by_role("textbox", name="Question")).to_have_count(0)
+    source.close()
+    expect(field).to_have_value("Return to this question")
 
 
 with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
@@ -89,7 +102,9 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         panel.get_by_role("button", name="Find in sample").click()
         expect(panel.get_by_role("link", name="Open match [1]")).to_be_visible()
         send(panel, "How much notice is required?", "30 days [1]")
+        open_source(page, panel)
         send(panel, "Which clause says that?", "Clause 12 requires written notice [1].")
+        open_source(page, panel)
         panel.locator('a[href="#passage-1"]').last.click()
         expect(panel.locator("#passage-1 blockquote")).to_be_visible()
         capture(page, f"cited-{width}")
@@ -114,6 +129,7 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
             frame = page.locator('iframe[title="Temporary chat"]').element_handle().content_frame()
             (args.evidence / "draft-panel.txt").write_text(frame.locator("body").aria_snapshot())
             capture(page, "draft")
+            open_source(page, panel)
             draft["tool"](page, "Assistant")
             expect(page.locator(".tool-strip").get_by_role("button", name="Assistant", exact=True)).to_be_focused()
             page.goto(origin + "/app/chat")

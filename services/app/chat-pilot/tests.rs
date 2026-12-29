@@ -400,3 +400,21 @@ mod access_tests {
         assert_eq!(calls.lock().unwrap().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn opening_a_source_respects_scope_and_leaves_the_composer_alone() {
+    let desk = draft::Desk::new(true);
+    let (app, calls) = fixture(true, &desk).await;
+    let panel = ask(&app, PANEL, "", 200).await;
+    let view = fields(&panel, "view-1", "");
+    ask(&app, PANEL, &fields(&panel, "keep", "unsent"), 200).await;
+    let page = ask(&app, HOME, &view, 200).await;
+    assert!(page.contains("<h1>Agreement v1 · Page 2</h1>") && page.contains("Clause 12"));
+    assert!(!page.contains("unsent") && !page.contains("name=\"question\""));
+    assert!(ask(&app, PANEL, "", 200).await.contains(">unsent</textarea>"));
+    ask(&app, HOME, &view.replace("view-1", "view-2"), 400).await;
+    ask(&app, HOME, &view.replace("agreement-v1-p2", "sign-v1-p1"), 400).await;
+    ask(&app, PANEL, &fields(&panel, "reset", ""), 200).await;
+    ask(&app, HOME, &view, 410).await;
+    assert!(calls.lock().unwrap().is_empty());
+}

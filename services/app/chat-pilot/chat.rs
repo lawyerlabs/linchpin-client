@@ -215,6 +215,37 @@ async fn change(
     if !exact_origin(&headers, &s.expected_hostname) || uri.query().is_some() {
         return Code::FORBIDDEN.into_response();
     }
+    if uri.path() == HOME
+        && let Some(number) = input.action.strip_prefix("view-")
+    {
+        let key = match admitted_key(&s, &store, &headers, false).await {
+            Ok(key) => key,
+            Err(response) => return *response,
+        };
+        let Some(index) = number.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else {
+            return Code::BAD_REQUEST.into_response();
+        };
+        let (title, text) = {
+            let Ok(all) = store.threads.lock() else { return Code::SERVICE_UNAVAILABLE.into_response() };
+            let Some(thread) = all.get(&key).filter(|t| t.expires > Instant::now() && t.id == input.thread) else {
+                return Code::GONE.into_response();
+            };
+            if input.version != 1 || input.source != thread.sample.id || !input.question.is_empty() {
+                return Code::BAD_REQUEST.into_response();
+            }
+            if input.request != thread.nonce || input.revision != thread.history.revision() {
+                return Code::CONFLICT.into_response();
+            }
+            let Some(passage) = thread.sample.passages.get(index) else { return Code::BAD_REQUEST.into_response() };
+            *passage
+        };
+        let body = format!(
+            "<h1>{}</h1><p>Synthetic source</p><blockquote>{}</blockquote><p>Close this tab to return to your question.</p>",
+            html_escape(title),
+            html_escape(text)
+        );
+        return chat_page(&s, &headers, &key, &body).await;
+    }
     handle(s, store, headers, Some(input)).await
 }
 
@@ -543,6 +574,7 @@ impl Thread {
         let title = self.sample.label;
         let source = self.sample.id;
         let version = Skill::VERSION;
+        let controls = self.controls();
         let mut passages = String::new();
         let mut options = String::new();
         for sample in SAMPLES {
@@ -551,13 +583,14 @@ impl Thread {
         }
         for (index, (name, text)) in self.sample.passages.iter().enumerate() {
             let number = index + 1;
+            let view = Button::quiet(&format!("Open source {number} in new tab")).sends("action", &format!("view-{number}"));
             passages.push_str(&format!(
-                r#"<details open id="passage-{number}" tabindex="-1"><summary>[{number}] {name}</summary><blockquote>{text}</blockquote></details>"#
+                r#"<details open id="passage-{number}" tabindex="-1"><summary>[{number}] {name}</summary><blockquote>{text}</blockquote>
+                <form method="post" action="{HOME}" target="_blank" rel="noopener">{controls}<input type="hidden" name="source" value="{source}">{view}</form></details>"#
             ));
         }
         let scope =
             format!("<p>Synthetic only · Local runtime · {label}</p><p>{title}. No skipped pages, live modules, model tools or open Draft text.</p>");
-        let controls = self.controls();
         let private = archive.map(|db| db.controls(self.active.is_none() && self.history.turns().next().is_some())).unwrap_or_default();
         let choose = format!(
             r#"<form method="post" action="{PANEL}">{controls}<label>Sample for new chat<select name="source">{options}</select></label>
