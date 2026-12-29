@@ -632,16 +632,59 @@ impl PluginAdmission {
             target: &target,
             subject_token: subject,
         };
-        let started = Instant::now();
-        let response: Decision = self.transport.plan_check(credential, &request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
-        if started.elapsed() >= BUDGET || !response.answers(&request, &self.issuer) || response.owner_user_id.is_some() {
+        check_actor(&self.transport, credential, &self.issuer, &request)
+    }
+}
+
+pub const AI_AUDIENCE: &str = "linchpin:ai:management";
+
+pub struct AiAdmission {
+    transport: Transport,
+    credential: Secret,
+    issuer: String,
+    installation: String,
+}
+
+impl AiAdmission {
+    pub fn new(server: Server, trust: &Trust, credential: Secret, issuer: String, installation: String) -> Result<Self, AdmissionError> {
+        if !issuer.strip_prefix("lpa_").is_some_and(user_id)
+            || !installation.strip_prefix("lps_").is_some_and(user_id)
+            || !crate::secret::is_hex64(credential.expose())
+        {
             return Err(AdmissionError::Unavailable);
         }
-        match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
-            ("allow", None, Some(firm), Some(user), Some(device)) if firm == "firm" && user_id(&user) && !device.is_empty() => Ok(user),
-            ("deny", Some(_), None, None, None) => Err(AdmissionError::Denied),
-            _ => Err(AdmissionError::Unavailable),
+        let transport = Transport::new(server, trust).map_err(|_| AdmissionError::Unavailable)?;
+        Ok(Self { transport, credential, issuer, installation })
+    }
+
+    pub fn check_test(&self, subject: &Secret, phase: Phase) -> Result<String, AdmissionError> {
+        if !crate::secret::is_hex64(subject.expose()) {
+            return Err(AdmissionError::Denied);
         }
+        let target = Target { kind: "ai_installation".into(), id: self.installation.as_str().into(), auth_user_id: None };
+        let request = AuthCheck {
+            request_id: &request_id()?,
+            audience: AI_AUDIENCE,
+            product_installation_id: &self.installation,
+            operation: "ai.model.test",
+            phase,
+            target: &target,
+            subject_token: subject.expose(),
+        };
+        check_actor(&self.transport, &self.credential, &self.issuer, &request)
+    }
+}
+
+fn check_actor(transport: &Transport, credential: &Secret, issuer: &str, request: &AuthCheck<'_>) -> Result<String, AdmissionError> {
+    let started = Instant::now();
+    let response: Decision = transport.plan_check(credential, request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
+    if started.elapsed() >= BUDGET || !response.answers(request, issuer) || response.owner_user_id.is_some() {
+        return Err(AdmissionError::Unavailable);
+    }
+    match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
+        ("allow", None, Some(firm), Some(user), Some(device)) if firm == "firm" && user_id(&user) && !device.is_empty() => Ok(user),
+        ("deny", Some(_), None, None, None) => Err(AdmissionError::Denied),
+        _ => Err(AdmissionError::Unavailable),
     }
 }
 
@@ -816,6 +859,53 @@ mod tests {
                 );
                 assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "local denial must send no request");
             }
+        }
+    }
+
+    #[test]
+    fn ai_test_requires_a_bound_decision() {
+        let issuer = "lpa_00000000000000000000000000000001";
+        let installation = "lps_00000000000000000000000000000002";
+        for case in ["allow", "deny", "audience", "product_installation_id", "malformed", "timeout"] {
+            let (transport, listener) = crate::transport::tests::loopback();
+            let client = AiAdmission { transport, credential: Secret::new("a".repeat(64)), issuer: issuer.into(), installation: installation.into() };
+            if case == "timeout" {
+                // Keep the listener open without answering.
+                assert_eq!(client.check_test(&Secret::new("b".repeat(64)), Phase::Effect), Err(AdmissionError::Unavailable));
+                continue;
+            }
+            let server = crate::transport::tests::respond(listener, 200, move |req| {
+                assert_eq!(req["target"]["type"], "ai_installation");
+                assert_eq!(req["target"]["id"], installation);
+                assert_eq!(req["operation"], "ai.model.test");
+                if case == "malformed" {
+                    return "{}".into();
+                }
+                let mut wire = json!({"version":1,"request_id":req["request_id"],"decision":"allow","deny_reason":null,
+                "auth_installation_id":issuer,"firm_id":"firm","user_id":"c".repeat(32),"device_id":"device","audience":AI_AUDIENCE,
+                "product_installation_id":installation,"operation":"ai.model.test","phase":"effect","target":req["target"],"policy_version":5,"decided_at":1});
+                if case == "deny" {
+                    wire["decision"] = json!("deny");
+                    wire["deny_reason"] = json!("not_permitted");
+                    for field in ["firm_id", "user_id", "device_id"] {
+                        wire[field] = json!(null);
+                    }
+                } else if matches!(case, "audience" | "product_installation_id") {
+                    wire[case] = json!("wrong");
+                }
+                wire.to_string()
+            });
+            let result = client.check_test(&Secret::new("b".repeat(64)), Phase::Effect);
+            server.join().unwrap();
+            assert_eq!(
+                result,
+                match case {
+                    "allow" => Ok("c".repeat(32)),
+                    "deny" => Err(AdmissionError::Denied),
+                    _ => Err(AdmissionError::Unavailable),
+                },
+                "{case}"
+            );
         }
     }
 
