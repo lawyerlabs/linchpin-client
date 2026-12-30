@@ -447,9 +447,11 @@ docker compose up -d
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
   an administrator saves each plugin key again.
-- **Warning:** The data of an app (Finance and the Register, in `data/apps/`) is not included. Use the backup of
-  the app itself. After a restore, run setup, install the release, and then
-  [install the app](RELEASE.md#apps) again.
+- **Warning:** The backup excludes `data/apps/`, including Finance books and Register records.
+  Before moving servers, save and check each app's snapshots separately and keep them off the server.
+  After a restore, run setup, install the release, and [reinstall the apps](RELEASE.md#apps).
+  Reinstallation restores the programs only. Recover the app records and verify account access
+  and links between records before letting staff resume work.
 - The file is an `age` file that holds a tar archive. The `age` tool can also open it.
 
 `docker compose run --rm restore` restores the newest file in `backups/` into an installation

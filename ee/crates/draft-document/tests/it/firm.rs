@@ -249,6 +249,24 @@ fn tags_that_do_not_match_the_manifest_are_refused() {
 }
 
 #[test]
+fn encoded_dollar_before_money_field_is_refused() {
+    for reference in ["&#36;", "&#x24;"] {
+        let edit = |name: &str, text: String| {
+            if name == "word/document.xml" {
+                text.replacen(
+                    r#"<w:sdt><w:sdtPr><w:tag w:val="field:deposit"/>"#,
+                    &format!(r#"<w:r><w:t>{reference} </w:t></w:r><w:sdt><w:sdtPr><w:tag w:val="field:deposit"/>"#),
+                    1,
+                )
+            } else {
+                text
+            }
+        };
+        assert_eq!(changed(edit, |_| {}).unwrap_err().code, "double_currency");
+    }
+}
+
+#[test]
 fn a_document_that_would_not_fill_cleanly_is_refused() {
     let doc = "word/document.xml";
     let cases = [

@@ -496,8 +496,8 @@ fn scan(xml: &str, part: &str) -> Result<Scan, Refused> {
             Event::Start(e) => scanner.start(&reader, &e, before..after).map_err(bad)?,
             Event::End(_) => scanner.end(before..after).map_err(bad)?,
             Event::Text(e) => scanner.text(e.as_ref()),
-            // The checks of text look only for `$` and field codes, so any other character stands in.
-            Event::GeneralRef(_) => scanner.text("x"),
+            // Preserve the dollar check; other references retain their existing placeholder.
+            Event::GeneralRef(e) => scanner.text(if e.resolve_char_ref().ok().flatten() == Some('$') { "$" } else { "x" }),
             Event::DocType(_) => return Err(bad("dtd")),
             Event::Eof => return if scanner.open.is_empty() { Ok(scanner.out) } else { Err(bad("bad_xml")) },
             _ => {}
