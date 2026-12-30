@@ -39,15 +39,15 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         page.get_by_role("link", name="AI connections", exact=True).click()
         expect(page.get_by_role("heading", name="AI connections", exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), "collapsed connection table overflows"
-        local = page.locator("section").filter(has=page.get_by_role("heading", name="Custom endpoint · Firm Local"))
-        shared = page.locator("section").filter(has=page.get_by_role("heading", name="Custom endpoint · Firm Shared"))
+        local = page.get_by_role("heading", name="Custom endpoint · Firm Local", exact=True).locator("..")
+        shared = page.get_by_role("heading", name="Custom endpoint · Firm Shared", exact=True).locator("..")
         expect(shared.locator('input[type="password"]')).to_have_count(0)
         local.get_by_text("Configure", exact=True).click()
         assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), "expanded connection form overflows"
         local.get_by_label("Personal key").fill("synthetic-personal-key")
         local.get_by_role("button", name="Refresh approved models", exact=True).click()
         expect(page.get_by_text("Approved models: model-a", exact=True)).to_be_visible()
-        local = page.locator("section").filter(has=page.get_by_role("heading", name="Custom endpoint · Firm Local"))
+        local = page.get_by_role("heading", name="Custom endpoint · Firm Local", exact=True).locator("..")
         local.get_by_text("Configure", exact=True).click()
         local.get_by_label("Personal key").fill("synthetic-personal-key")
         local.get_by_role("button", name="Add connection", exact=True).click()
