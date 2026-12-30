@@ -276,11 +276,21 @@
       button.addEventListener('click', function () {
         if (panel.hidden) { opener = button; setTool(panel, true, true); } else { dismiss(panel); }
       });
-      panel.addEventListener('keydown', function (event) {
-        if (event.key !== 'Escape') { return; }
+      function escape(event) {
+        if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || panel.hidden) { return; }
         event.stopPropagation();
         dismiss(panel);
-      });
+      }
+      panel.addEventListener('keydown', escape);
+      // Keyboard events in the script-free Assistant document do not bubble to the host.
+      var chat = panel.querySelector('iframe[name="assistant-panel"]');
+      if (chat) {
+        function bindEscape() {
+          if (chat.contentDocument) { chat.contentDocument.addEventListener('keydown', escape); }
+        }
+        chat.addEventListener('load', bindEscape);
+        bindEscape();
+      }
       panel.addEventListener('click', function (event) { if (event.target.closest('a[href]')) { showPage(); } });
     }
     panels.forEach(mountPanel);
@@ -616,7 +626,14 @@
     var assistant = document.querySelector('#tool-assistant iframe[name="assistant-panel"]');
     var back = panel.querySelector('[data-research-back]');
     var assisted = '/app/research/assisted';
-    var attached;
+    var attached, discovering;
+    // Share only overlapping reads in this session. Later loads must recheck access.
+    async function assistantActions() {
+      var response = await fetch(assisted, {cache: 'no-store', redirect: 'error', headers: {[tag]: session}, signal: signal});
+      if (response.status === 204) { return null; }
+      if (!response.ok || response.headers.get(tag) !== session) { return ''; }
+      return response.text();
+    }
     async function connectAssistant() {
       var doc = assistant.contentDocument;
       var proposal = doc && doc.querySelector('[data-research-proposal]');
@@ -632,12 +649,12 @@
       choices.replaceChildren();
       var source = document.createElement('div');
       try {
-        var response = await fetch(assisted, {cache: 'no-store', redirect: 'error', headers: {[tag]: session}, signal: signal});
-        if (response.status === 204) { fallback.hidden = false; return; }
-        if (!response.ok || response.headers.get(tag) !== session) { return; }
-        source.innerHTML = await response.text();
+        if (!discovering) { discovering = assistantActions().finally(function () { discovering = null; }); }
+        var html = await discovering;
+        if (signal.aborted || doc !== assistant.contentDocument) { return; }
+        if (html === null) { fallback.hidden = false; return; }
+        source.innerHTML = html;
       } catch (_) { return; }
-      if (signal.aborted || doc !== assistant.contentDocument) { return; }
       var actions = Array.from(source.querySelectorAll('[data-research-run]:not(:disabled)'));
       if (!actions.length) { return; }
       actions.forEach(function (button) {
