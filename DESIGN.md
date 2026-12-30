@@ -98,8 +98,8 @@ that is not in the catalog, and for a look that is not approved.
 - Put short fields that belong together in one row, such as a name, a number and an email. When the space is narrow,
   they go one below the other. A long field, such as an address, has its own line.
 - A form has one save for all of its fields. A normal save has no confirmation page.
-- A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention. A long panel uses the
-  same part for its groups. There, a group without required fields shows a count or Optional.
+- A setup step shows its status and links to the editor. Keep validation and saving in that editor.
+  A group within a long form may expand in place. A group without required fields shows a count or Optional.
 
 ### Rows, lists and status
 
@@ -148,6 +148,16 @@ and cells. A row has one cell per column. Never apply list rearrangement or whol
 - Icons are our own paths: 24 by 24 units, a 1.6 stroke, round ends and no fill. Do not add an icon package or a font.
 
 ### Settings and messages
+
+**One setting, one home**
+
+Give each persistent setting one editing home for the person, firm, application or company it belongs to.
+Other screens may show its current value and link directly to that editor. Onboarding shows progress and guides
+people to the same editor. Keep personal preferences separate from firm policy and company permissions.
+
+Use the shared application settings pattern for application-specific controls. Keep authorisation and validation
+with the service that owns the setting. A temporary choice in a task must never silently change a saved preference.
+During review, trace every way to change the same value, including installation, onboarding and in-task controls.
 
 - A message has an icon, a tinted ground and no edge. Its four colours are good, info, warn and bad. It is in the
   workspace, below the header. It never covers the page, and a screen reader announces it.
