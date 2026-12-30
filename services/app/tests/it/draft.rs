@@ -40,6 +40,7 @@ struct World {
     calls: Vec<(String, Value)>,
     /// What Apply reports, if the test has no Apply program.
     disconnected: Value,
+    firm_edited: bool,
 }
 
 #[derive(Clone)]
@@ -99,9 +100,25 @@ impl ShareForward for Wire {
         let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
         let lost = {
             let mut world = self.world.lock().unwrap();
-            world.calls.push((request.path.clone(), body));
+            world.calls.push((request.path.clone(), body.clone()));
             world.lost.filter(|(end, _)| request.path.ends_with(end)).map(|(_, error)| error())
         };
+        if self.world.lock().unwrap().firm_edited {
+            let (status, reply) = if request.path.ends_with("/templates/read") {
+                let manifest: Value =
+                    serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
+                (200, json!({"name": "Synthetic", "published_at": "now", "groups": manifest["groups"], "sections": [], "docx": ""}))
+            } else if request.path.ends_with("/documents/apply") && body["replace_edited"] == false {
+                (422, json!({"error": {"code": "refused", "reason": "edited_fields", "at": "client_name"}}))
+            } else if request.path.ends_with("/documents/apply") {
+                (200, json!({"revision": 2, "disconnected": []}))
+            } else {
+                (0, Value::Null)
+            };
+            if status != 0 {
+                return Ok(Reply { status, body: reply.to_string().into_bytes() });
+            }
+        }
         if let Some(error @ ForwardError::NotSent) = lost {
             return Err(error);
         }
@@ -158,6 +175,25 @@ const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_a
 const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false, templates: false });
 const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true, templates: false });
 
+#[tokio::test]
+async fn firm_apply_requires_explicit_confirmation_to_replace_edited_fields() {
+    let desk = Desk::new(true);
+    let page = desk.blank(ADA, KIND).await;
+    let person = data(&page, "person");
+    desk.world().firm_edited = true;
+    let id = "11111111111111111111111111111111";
+    let body = form(&[("id", id), ("revision", "1"), ("template", &format!("firm-{id}"))]);
+    let refused = desk.api("apply", person, FORM, body.clone()).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.json()["error"], "edited_fields");
+    assert!(refused.json()["message"].as_str().unwrap().contains("Client name"));
+    assert_eq!(desk.calls("documents/apply").len(), 1);
+    let accepted = desk.api("apply", person, FORM, format!("{body}&replace_edited=yes")).await;
+    assert_eq!(accepted.status, StatusCode::OK);
+    assert_eq!(desk.calls("documents/apply")[1]["replace_edited"], true);
+    assert_eq!(desk.api("apply", person, FORM, format!("{body}&replace_edited=no")).await.status, StatusCode::BAD_REQUEST);
+}
+
 /// A small editor bundle.
 fn bundle(dir: &std::path::Path) -> EditorFiles {
     std::fs::create_dir_all(dir).unwrap();
@@ -187,8 +223,15 @@ impl Desk {
     /// `program` is the Draft service program that does Apply. Without it, an export gives the saved file.
     fn start(dir: tempfile::TempDir, editor: Option<EditorFiles>, program: Option<std::path::PathBuf>) -> Self {
         logs();
-        let world =
-            Arc::new(Mutex::new(World { person: Ok(ADA), linked: false, plugin: ACTIVE, lost: None, calls: vec![], disconnected: json!([]) }));
+        let world = Arc::new(Mutex::new(World {
+            person: Ok(ADA),
+            linked: false,
+            plugin: ACTIVE,
+            lost: None,
+            calls: vec![],
+            disconnected: json!([]),
+            firm_edited: false,
+        }));
         let fake = Fake(world.clone());
         let store = Store::open(&dir.path().join("state")).unwrap();
         let real_apply = program.is_some();

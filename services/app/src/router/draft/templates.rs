@@ -27,8 +27,11 @@ const LIST: &str = "/app/draft/templates";
 /// The Word file, the manifest and the signature of one package.
 pub(super) const MAX_IMPORT: usize = 11 * 1024 * 1024;
 /// The files of a package, as the fields of the import form and of the import request.
-const FILES: [(&str, &str, &str); 3] =
-    [("docx", "Word file (template.docx)", ".docx"), ("manifest", "Field list (template.json)", ".json"), ("signature", "Signature (signature.json)", ".json")];
+const FILES: [(&str, &str, &str); 3] = [
+    ("docx", "Word file (template.docx)", ".docx"),
+    ("manifest", "Field list (template.json)", ".json"),
+    ("signature", "Signature (signature.json)", ".json"),
+];
 
 #[derive(Deserialize)]
 pub(super) struct Listed {
@@ -131,7 +134,9 @@ async fn list_page(staff: &Staff, status: StatusCode, said: &str) -> Page {
         let files: String = FILES
             .iter()
             .map(|(name, label, accept)| {
-                format!("<p><label for=\"t-{name}\">{label}</label><input type=\"file\" id=\"t-{name}\" name=\"{name}\" accept=\"{accept}\" required></p>")
+                format!(
+                    "<p><label for=\"t-{name}\">{label}</label><input type=\"file\" id=\"t-{name}\" name=\"{name}\" accept=\"{accept}\" required></p>"
+                )
             })
             .collect();
         main += &format!(
@@ -231,7 +236,7 @@ async fn review_page(staff: &Staff, id: &str, said: &str) -> Page {
                 _ => "Text",
             };
             let paragraphs: String =
-                section.paragraphs.iter().map(|p| format!("<p style=\"white-space:pre-wrap\">{}</p>", p.iter().map(piece).collect::<String>())).collect();
+                section.paragraphs.iter().map(|p| format!("<p class=\"document-text\">{}</p>", p.iter().map(piece).collect::<String>())).collect();
             format!("<h2>{title}</h2><div class=\"card\">{paragraphs}</div>")
         })
         .collect();
@@ -239,11 +244,8 @@ async fn review_page(staff: &Staff, id: &str, said: &str) -> Page {
         .groups
         .iter()
         .map(|group| {
-            let rows: String = group
-                .fields
-                .iter()
-                .map(|f| format!("<li>{}{}</li>", html_escape(&f.label), if f.required { " (required)" } else { "" }))
-                .collect();
+            let rows: String =
+                group.fields.iter().map(|f| format!("<li>{}{}</li>", html_escape(&f.label), if f.required { " (required)" } else { "" })).collect();
             format!("<h3>{}</h3><ul>{rows}</ul>", html_escape(&group.label))
         })
         .collect();
@@ -256,11 +258,8 @@ async fn review_page(staff: &Staff, id: &str, said: &str) -> Page {
         ),
         None => alert(super::EXPIRED),
     };
-    let download = format!(
-        "<form method=\"post\" action=\"{LIST}/download\">{}<p>{}</p></form>",
-        hidden("id", id),
-        Button::soft("Download Word").submit()
-    );
+    let download =
+        format!("<form method=\"post\" action=\"{LIST}/download\">{}<p>{}</p></form>", hidden("id", id), Button::soft("Download Word").submit());
     let main = format!(
         "<h1>{}</h1>{said}<p>Read the text. Fields are marked. This view does not show numbering, pictures or layout. Download the Word file to check them.</p>\
          {download}{sections}<h2>Fields</h2>{groups}{publish}<p><a href=\"{LIST}\">Back to Firm templates</a></p>",
@@ -427,15 +426,29 @@ pub(super) async fn apply(caller: &editor::Call, template: &str, pairs: Vec<(Str
             }),
         );
     }
-    let request = json!({"id": id, "revision": revision, "linked_proceeding": null, "details": sent.values.details, "kept": []});
+    let replace_edited = match sent.controls.get("replace_edited").map(String::as_str) {
+        None => false,
+        Some("yes") => true,
+        _ => return api_error(StatusCode::BAD_REQUEST, "invalid_input"),
+    };
+    let request = json!({"id": id, "revision": revision, "linked_proceeding": null, "details": sent.values.details, "kept": [], "replace_edited": replace_edited});
     let done: Applied = match call(&caller.draft, &caller.token, "documents/apply", &request).await {
         Ok(done) => done,
+        Err(Fail::Refused { reason, at, .. }) if reason == "edited_fields" => {
+            let names = at.split(',').map(|key| words(&sent.groups, key)).collect::<Vec<_>>().join(", ");
+            return answer(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &json!({"error": "edited_fields", "message": format!("These fields contain text edited in the document: {names}. Replace that text with the field values?")}),
+            );
+        }
         Err(fail) => return editor::failed(&caller.draft, None, &fail),
     };
     let check: String = done
         .disconnected
         .iter()
-        .map(|gone| format!("<li><strong>{}</strong>: the document has no place for it any more.</li>", html_escape(&words(&sent.groups, &gone.field))))
+        .map(|gone| {
+            format!("<li><strong>{}</strong>: the document has no place for it any more.</li>", html_escape(&words(&sent.groups, &gone.field)))
+        })
         .collect();
     answer(StatusCode::OK, &json!({"revision": done.revision, "check": check}))
 }

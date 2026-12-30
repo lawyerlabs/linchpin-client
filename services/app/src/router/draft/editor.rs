@@ -596,7 +596,7 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
     )
 }
 
-pub(super) const CONTROLS: [&str; 15] = [
+pub(super) const CONTROLS: [&str; 16] = [
     "id",
     "owner",
     "revision",
@@ -612,6 +612,7 @@ pub(super) const CONTROLS: [&str; 15] = [
     "lawyer",
     "use_id",
     "use_revision",
+    "replace_edited",
 ];
 
 /// The submitted panels.
