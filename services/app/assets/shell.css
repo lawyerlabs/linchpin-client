@@ -260,6 +260,10 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 [data-tool-body] > :is(h2, h3) + * { margin-top: 4px; }
 [data-tool-body] > .section-head { margin-top: 24px; }
 [data-tool-status] time { font-variant-numeric: tabular-nums; }
+.assistant-message { margin-block: .75rem; overflow-wrap: anywhere; }
+.assistant-message p { margin: 0; }
+.assistant-self { margin-inline-start: 1rem; padding: .5rem .75rem; background: var(--soft); border-radius: var(--radius-control); }
+.assistant-citation { display: flex; align-items: center; min-height: var(--size-button); overflow-wrap: anywhere; }
 .tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
 .app-rail .rail-tools { display: none; }
 .tool-panel [data-elapsed] { align-self: center; font-variant-numeric: tabular-nums; }
