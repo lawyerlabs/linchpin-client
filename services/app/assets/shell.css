@@ -439,9 +439,11 @@ body > .message:not(:empty) { align-items: center; margin: 0; border-radius: 0; 
   border-radius: var(--radius-field);
   color: var(--text-normal);
   background-color: var(--surface-field);
-  &:not(select) { border-block-end-color: var(--line-control-edge); }
-  &[readonly] { border-color: transparent; background-color: transparent; }
-  &:where(select) { background-color: transparent; }
+  &[readonly] { background-color: transparent; }
+  &:where(td *, th *, .list-sort *, .property-row *) {
+    background-color: transparent;
+    padding-inline: 0;
+  }
   &:where(select:enabled) { cursor: pointer; }
   &::placeholder { color: var(--text-muted); opacity: 1; }
   @media (hover: hover) {

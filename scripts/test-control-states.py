@@ -14,15 +14,19 @@ check = """(() => {
     const css = getComputedStyle;
     const field = css(name).backgroundColor;
     const ink = css(name).color;
-    const edge = css(name).borderBottomColor;
+    const sort = byId("c-sort");
+    const cell = byId("c-lawyer-1");
+    const fields = [name, empty, note, order];
     const transparent = "rgba(0, 0, 0, 0)";
     const result = {
-        filled: field !== transparent && [empty, note].every(el => css(el).backgroundColor === field),
-        baseline: edge !== transparent && css(name).borderTopColor === transparent,
-        inline: css(order).backgroundColor === transparent && css(order).backgroundImage !== "none",
+        filled: field !== transparent && fields.every(el => css(el).backgroundColor === field),
+        flat: fields.every(el => css(el).borderColor === transparent && css(el).boxShadow === "none"),
+        inline: [sort, cell].every(el => css(el).backgroundColor === transparent && css(el).borderColor === transparent),
+        aligned: css(cell).paddingInline === "0px" && css(sort).paddingInlineStart === "0px",
+        chevrons: [order, sort].every(el => css(el).backgroundImage !== "none" && parseFloat(css(el).paddingInlineEnd) >= 28),
         fits: document.documentElement.scrollWidth <= innerWidth,
     };
-    for (const el of [name, note, order, bad]) {
+    for (const el of [name, note, order, sort, cell, bad]) {
         const before = css(el).borderTopColor;
         const width = el.offsetWidth;
         el.focus();
