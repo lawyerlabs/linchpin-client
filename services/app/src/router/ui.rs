@@ -146,6 +146,51 @@ pub(crate) fn empty(html: &str) -> String {
     format!("<p class=\"empty\">{html}</p>")
 }
 
+/// Dense comparisons retain their column order at every width. Other apps can
+/// emit the same HTML without depending on this crate.
+#[cfg(any(test, feature = "catalog"))]
+pub(crate) mod data {
+    use super::html_escape;
+    use std::fmt::Write;
+
+    pub(crate) enum Column<'a> {
+        Text(&'a str),
+        Number(&'a str),
+    }
+
+    /// The heading ID and column titles are plain text. As in a list, cells
+    /// contain finished HTML. The first cell identifies the row.
+    pub(crate) fn table<const N: usize>(heading: &str, columns: [Column<'_>; N], rows: impl IntoIterator<Item = [String; N]>) -> String {
+        let label = html_escape(heading);
+        let mut html = format!(
+            r#"<div class="data-frame"><div class="data-scroll" role="region" aria-labelledby="{label}" tabindex="0"><table class="data-table" aria-labelledby="{label}"><thead><tr>"#
+        );
+        let number = r#" class="data-number""#;
+        for column in &columns {
+            let (title, class) = match column {
+                Column::Text(title) => (title, ""),
+                Column::Number(title) => (title, number),
+            };
+            write!(html, r#"<th scope="col"{class}>{}</th>"#, html_escape(title)).unwrap();
+        }
+        html.push_str("</tr></thead><tbody>");
+        for row in rows {
+            html.push_str("<tr>");
+            for (at, (column, cell)) in columns.iter().zip(row).enumerate() {
+                if at == 0 {
+                    write!(html, r#"<th scope="row">{cell}</th>"#).unwrap();
+                } else {
+                    let class = if matches!(column, Column::Number(_)) { number } else { "" };
+                    write!(html, "<td{class}>{cell}</td>").unwrap();
+                }
+            }
+            html.push_str("</tr>");
+        }
+        html.push_str("</tbody></table></div></div>");
+        html
+    }
+}
+
 /// What a list column holds. The kind decides where the cell goes when the list is narrow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Column {
@@ -256,6 +301,14 @@ fn render(label: &str, columns: &[Column], rows: impl Iterator<Item = (Vec<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_table_preserves_the_order_and_precision_of_finished_cells() {
+        use data::Column::{Number, Text};
+        let html = data::table("work", [Text("File & owner"), Number("Hours"), Text("Note")], [["A".into(), "-1,234.5000".into(), "<input>".into()]]);
+        assert!(html.contains(r#"<th scope="col">File &amp; owner</th><th scope="col" class="data-number">Hours</th>"#));
+        assert!(html.contains(r#"<th scope="row">A</th><td class="data-number">-1,234.5000</td><td><input></td>"#));
+    }
 
     #[test]
     fn a_button_sends_a_form_only_when_the_page_asks() {
