@@ -5,13 +5,13 @@
 cca8c0789e2c3673 Document text
 b36cde9a9dd886b8 Draft
 07981ba8e93698c7 Empty list and help text
-7500f53eb38febbb Form fields
-866d21e3c896e4f2 Groups, settings and facts
+282de8c7bc291332 Form fields
+2fc762ced74f2a1f Groups, settings and facts
 12473c343bf54231 Home, search and recordings
 fa0b70040c7fdd6e Lists
 db43827642ef73c1 Messages
 84821f4da6da0196 Page frame
-e8ed15e1634a75a3 Plain elements
+6a4ef74766b583cf Plain elements
 b352d6da06996152 Plugin values
 a7831801213a1e1f Question dialog
 28069d79b8cd20cd Rows in a panel

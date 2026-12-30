@@ -35,6 +35,27 @@ check = """(() => {
     }
     order.disabled = true;
     result.disabled = css(order).cursor === "not-allowed";
+    const setup = document.querySelector('details.setup-step');
+    const setupSummary = setup?.querySelector('summary');
+    const grow = setupSummary?.querySelector('.grow');
+    const labelVisible = el => el && el.textContent.trim() && el.getBoundingClientRect().width > 0
+        && el.getBoundingClientRect().height > 0 && css(el).visibility !== 'hidden'
+        && css(el).display !== 'none';
+    setupSummary?.focus();
+    result.setupStep = Boolean(setup && setupSummary && labelVisible(grow) && document.activeElement === setupSummary);
+    name.readOnly = true;
+    result.readonly = css(name).backgroundColor === transparent && css(name).borderBottomColor === transparent;
+    name.focus();
+    result.readonly = result.readonly && css(name).outlineStyle === "solid" && document.activeElement === name;
+    if (result.setupStep) {
+        const before = setup.open;
+        setupSummary.click();
+        result.setupStep = setup.open !== before && labelVisible(grow)
+            && document.documentElement.scrollWidth <= innerWidth
+            && setup.getBoundingClientRect().right <= innerWidth;
+        setupSummary.click();
+        result.setupStep = result.setupStep && setup.open === before;
+    }
     return result;
 })()"""
 reveal = """(() => {

@@ -427,6 +427,7 @@ body > .message:not(:empty) { align-items: center; margin: 0; border-radius: 0; 
   color: var(--text-normal);
   background-color: var(--surface-field);
   &:not(select) { border-block-end-color: var(--line-control-edge); }
+  &[readonly] { border-color: transparent; background-color: transparent; }
   &:where(select) { background-color: transparent; }
   &:where(select:enabled) { cursor: pointer; }
   &::placeholder { color: var(--text-muted); opacity: 1; }
@@ -590,7 +591,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .row-action[data-delete]:hover { color: var(--status-bad-fg); }
 /* Settings: one plain row for each page, with its status at the end. The whole row opens the page. */
 .settings-list { margin: 0; padding: 0; list-style: none; }
-.settings-list li { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; border-bottom: 1px solid var(--line-border); }
+.settings-list li { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; border-bottom: 1px solid var(--line-border); overflow-wrap: anywhere; }
 .settings-list li a { font-weight: 500; text-decoration: none; }
 .settings-list li a::after { content: ""; position: absolute; inset: 0; }
 .settings-list li:hover { background: var(--state-hover); }
@@ -598,7 +599,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 /* Get started: each step opens in place. Its number, name and status are on one line. */
 .setup-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .setup-steps > li { border-bottom: 1px solid var(--line-border); }
-.setup-step > summary { display: flex; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; font-weight: 500; cursor: pointer; list-style: none; overflow-wrap: anywhere; }
+.setup-step > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; font-weight: 500; cursor: pointer; list-style: none; overflow-wrap: anywhere; }
 .setup-step > summary::-webkit-details-marker { display: none; }
 .setup-step > summary:is(:hover, :focus-visible) { background: var(--state-hover); }
 ol.setup-steps .setup-step > summary::before { counter-increment: step; content: counter(step) "."; color: var(--text-muted); font-variant-numeric: tabular-nums; }
@@ -607,7 +608,7 @@ ol.setup-steps .setup-step > summary::before { counter-increment: step; content:
 .setup-step[open] > summary::after, .reveal[open] > summary:not(.quiet-button)::after { transform: rotate(45deg); }
 .setup-step-body { padding: 4px 8px 20px; }
 .setup-step > summary small { display: block; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 400; }
-.step-fact { flex: none; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 400; }
+.step-fact { flex: none; max-width: 100%; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 400; }
 /* In a panel the steps line up with the text around them. */
 .product-panel .setup-step { padding: 0; }
 .product-panel .setup-steps { margin: 0 -8px; }
@@ -717,6 +718,7 @@ button.workspace-item:hover { background: var(--state-hover); }
 .field > button { margin-top: 8px; }
 /* Short fields that belong together. They go one below the other when the space is narrow. */
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); column-gap: 16px; }
+.field-row > * { min-width: 0; }
 .draft-list > p { margin: 4px 0; }
 .draft-list { margin: 0 0 16px; }
 .draft-list > h4 { margin: 0 0 4px; font-size: inherit; font-weight: 500; }
