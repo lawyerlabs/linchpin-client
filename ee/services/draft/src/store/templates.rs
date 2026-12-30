@@ -5,6 +5,8 @@
 //! The record holds the keys that were trusted at import, so a later change of the keys does not
 //! stop a published template.
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use linchpin_draft_contract::Values;
 use linchpin_draft_contract::firm::{MAX_DOCX_BYTES, MAX_MANIFEST_BYTES, Manifest, TrustedKey};
@@ -41,6 +43,14 @@ struct Record {
     imported_at: DateTime<Utc>,
     published_by: Option<Id>,
     published_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    version: Option<u32>,
+    #[serde(default)]
+    replaces: Option<Id>,
+    #[serde(default)]
+    withdrawn_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    deleted_at: Option<DateTime<Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assistant_revision: Option<(u64, bool)>,
 }
@@ -59,11 +69,30 @@ pub struct TemplateSummary {
     pub imported_at: DateTime<Utc>,
     /// None while it waits for a publisher.
     pub published_at: Option<DateTime<Utc>>,
+    pub version: Option<u32>,
+    pub withdrawn_at: Option<DateTime<Utc>>,
+    pub can_replace: bool,
 }
 
 impl Record {
-    fn summary(&self) -> TemplateSummary {
-        TemplateSummary { id: self.id, name: self.name.clone(), imported_at: self.imported_at, published_at: self.published_at }
+    fn version(&self) -> Option<u32> {
+        self.published_at.map(|_| self.version.unwrap_or(1))
+    }
+
+    fn offered(&self) -> bool {
+        self.published_at.is_some() && self.withdrawn_at.is_none() && self.deleted_at.is_none()
+    }
+
+    fn summary(&self, can_replace: bool) -> TemplateSummary {
+        TemplateSummary {
+            id: self.id,
+            name: self.name.clone(),
+            imported_at: self.imported_at,
+            published_at: self.published_at,
+            version: self.version(),
+            withdrawn_at: self.withdrawn_at,
+            can_replace,
+        }
     }
 }
 
@@ -115,6 +144,10 @@ impl Store {
                 imported_at: self.now(),
                 published_by: None,
                 published_at: None,
+                version: None,
+                replaces: None,
+                withdrawn_at: None,
+                deleted_at: None,
                 assistant_revision,
             };
             self.write_record(&record)?;
@@ -123,12 +156,29 @@ impl Store {
     }
 
     /// Checks the signature again, with the keys that are trusted now.
-    pub fn publish_template(&mut self, person: &Id, id: &Id, keys: &[TrustedKey]) -> Result<(), Error> {
-        self.audited(person, AuditAction::Publish, AuditKind::Template, id, true, |_| {
-            let mut record = self.read_record(id)?;
-            if record.published_at.is_some() {
-                return Err(Error::Conflict);
+    pub fn publish_template(&mut self, person: &Id, id: &Id, replaces: Option<Id>, keys: &[TrustedKey]) -> Result<(), Error> {
+        let mut record = self.read_record(id)?;
+        if record.deleted_at.is_some() {
+            return Err(Error::NotFound);
+        }
+        if record.published_at.is_some() {
+            return Err(Error::Conflict);
+        }
+        let version = match replaces {
+            Some(previous) => {
+                let parent = self.read_record(&previous)?;
+                if parent.deleted_at.is_some() {
+                    return Err(Error::NotFound);
+                }
+                let version = parent.version().ok_or(Error::Conflict)?;
+                if self.replacement_parents()?.contains(&previous) {
+                    return Err(Error::Conflict);
+                }
+                version.checked_add(1).ok_or(Error::Conflict)?
             }
+            None => 1,
+        };
+        self.audited_at(person, AuditAction::Publish, AuditKind::Template, id, (Some(version.into()), None), true, |_| {
             if keys.is_empty() {
                 return Err(Error::refused("no_trusted_key"));
             }
@@ -137,35 +187,83 @@ impl Store {
             Manifest::read(&files.manifest, &files.signature, &files.docx, keys).map_err(package_refused)?;
             record.published_by = Some(*person);
             record.published_at = Some(self.now());
+            record.version = Some(version);
+            record.replaces = replaces;
             self.write_record(&record)
         })
     }
 
-    /// `waiting`: also the templates that are not published.
-    pub fn list_templates(&self, person: &Id, waiting: bool) -> Result<ListOutcome<TemplateSummary>, Error> {
+    /// Lifecycle changes keep the sealed record and package for existing documents.
+    pub fn remove_template(&mut self, person: &Id, id: &Id, delete: bool) -> Result<(), Error> {
+        let mut record = self.read_record(id)?;
+        let action = if delete { AuditAction::Delete } else { AuditAction::Withdraw };
+        self.audited_at(person, action, AuditKind::Template, id, (record.version().map(u64::from), None), true, |_| {
+            if record.deleted_at.is_some() {
+                return if delete { Ok(()) } else { Err(Error::NotFound) };
+            }
+            if delete {
+                if record.offered() {
+                    return Err(Error::Conflict);
+                }
+                record.deleted_at = Some(self.now());
+            } else {
+                if record.published_at.is_none() {
+                    return Err(Error::Conflict);
+                }
+                if record.withdrawn_at.is_some() {
+                    return Ok(());
+                }
+                record.withdrawn_at = Some(self.now());
+            }
+            self.write_record(&record)
+        })
+    }
+
+    fn replacement_parents(&self) -> Result<BTreeSet<Id>, Error> {
+        let mut parents = BTreeSet::new();
+        for id in record_ids(&self.templates_dir())? {
+            parents.extend(self.read_record(&id)?.replaces);
+        }
+        Ok(parents)
+    }
+
+    /// Publishers can also see pending and withdrawn versions.
+    pub fn list_templates(&self, person: &Id, publisher: bool) -> Result<ListOutcome<TemplateSummary>, Error> {
         self.audited(person, AuditAction::List, AuditKind::Template, person, false, |_| {
             let mut out = ListOutcome { entries: Vec::new(), damaged: Vec::new(), unavailable: Vec::new() };
+            let mut records = Vec::new();
+            let mut parents = BTreeSet::new();
             for id in record_ids(&self.templates_dir())? {
                 match self.read_record(&id) {
-                    Ok(record) if waiting || record.published_at.is_some() => out.entries.push(record.summary()),
-                    Ok(_) => {}
+                    Ok(record) => {
+                        parents.extend(record.replaces);
+                        if record.deleted_at.is_none() && (publisher || record.offered()) {
+                            records.push(record);
+                        }
+                    }
                     Err(Error::Damaged) => out.damaged.push(id),
                     Err(_) => out.unavailable.push(id),
                 }
             }
+            let can_replace = publisher && out.damaged.is_empty() && out.unavailable.is_empty();
+            out.entries = records
+                .into_iter()
+                .map(|record| record.summary(can_replace && record.version().is_some() && !parents.contains(&record.id)))
+                .collect();
             out.entries.sort_by(|a, b| a.name.cmp(&b.name).then(a.imported_at.cmp(&b.imported_at)));
             Ok(out)
         })
     }
 
     /// The template with its manifest and Word file, for a person who reads it.
-    pub fn read_template(&self, person: &Id, id: &Id, waiting: bool) -> Result<(TemplateSummary, PackageFiles), Error> {
-        self.audited(person, AuditAction::Read, AuditKind::Template, id, false, |_| {
-            let record = self.read_record(id)?;
-            if !waiting && record.published_at.is_none() {
+    pub fn read_template(&self, person: &Id, id: &Id, publisher: bool) -> Result<(TemplateSummary, PackageFiles), Error> {
+        let record = self.read_record(id)?;
+        self.audited_at(person, AuditAction::Read, AuditKind::Template, id, (record.version().map(u64::from), None), false, |_| {
+            if record.deleted_at.is_some() || (!publisher && !record.offered()) {
                 return Err(Error::NotFound);
             }
-            Ok((record.summary(), self.read_package(id)?))
+            let can_replace = publisher && record.version().is_some() && self.replacement_parents().is_ok_and(|parents| !parents.contains(id));
+            Ok((record.summary(can_replace), self.read_package(id)?))
         })
     }
 
@@ -179,14 +277,37 @@ impl Store {
         self.read_record(&id).ok().map(|record| record.name)
     }
 
-    /// The checked package of a template slug of a document. Only a published one.
-    pub(super) fn published_package(&self, id: &str) -> Result<Package, Error> {
+    /// An available version for document creation.
+    pub(super) fn offered_package(&self, id: &str) -> Result<(u32, Package), Error> {
         let id = Id::parse(id)?;
         let record = self.read_record(&id)?;
-        if record.published_at.is_none() {
+        if !record.offered() {
             return Err(Error::NotFound);
         }
+        Ok((record.version().ok_or(Error::Damaged)?, self.package(&id, &record)?))
+    }
+
+    fn recorded_template(&self, id: &str, version: u32) -> Result<(Id, Record), Error> {
+        let id = Id::parse(id)?;
+        let record = self.read_record(&id)?;
+        if record.version() != Some(version) {
+            return Err(Error::Damaged);
+        }
+        Ok((id, record))
+    }
+
+    pub(super) fn recorded_package(&self, id: &str, version: u32) -> Result<Package, Error> {
+        let (id, record) = self.recorded_template(id, version)?;
         self.package(&id, &record)
+    }
+
+    /// Field metadata for an already-authorized document, including withdrawn and deleted versions.
+    pub(crate) fn document_template(&self, slug: &str, version: u32) -> Result<Option<serde_json::Value>, Error> {
+        let Some(id) = slug.strip_prefix(FIRM_PREFIX) else { return Ok(None) };
+        let (id, record) = self.recorded_template(id, version)?;
+        let files = self.read_package(&id)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&files.manifest).map_err(|_| Error::Damaged)?;
+        Ok(Some(serde_json::json!({"id": id, "name": record.name, "version": version, "groups": manifest["groups"]})))
     }
 
     fn package(&self, id: &Id, record: &Record) -> Result<Package, Error> {
@@ -208,7 +329,7 @@ impl Store {
             let meta = self.read_meta(id)?;
             check_revision(&meta, expected)?;
             let template = meta.template_slug.strip_prefix(FIRM_PREFIX).ok_or_else(|| Error::refused("template"))?;
-            let package = self.published_package(template)?;
+            let package = self.recorded_package(template, meta.template_version)?;
             let (saved, docx) = self.read_content(id, meta.revision, &meta.current)?;
             let FilledDocument { docx, absent, edited, .. } = package.refill(&docx, &saved.details, &details).map_err(fill_refused)?;
             if !replace_edited && !edited.is_empty() {

@@ -24,7 +24,12 @@ impl Signer {
     }
     /// The body of an import request, with the manifest made to agree with `docx`.
     fn package(&self, caller: &str, docx: &[u8]) -> Value {
+        self.package_with(caller, docx, |_| {})
+    }
+
+    fn package_with(&self, caller: &str, docx: &[u8], change: impl FnOnce(&mut Value)) -> Value {
         let mut manifest: Value = serde_json::from_slice(MANIFEST).unwrap();
+        change(&mut manifest);
         let digest: String = Sha256::digest(docx).iter().map(|b| format!("{b:02x}")).collect();
         manifest["document"] = json!({"sha256": digest, "bytes": docx.len()});
         let manifest = serde_json::to_vec(&manifest).unwrap();
@@ -421,4 +426,83 @@ fn assistant_cancel_cannot_race_a_local_accept_commit() {
     site.good(PERSON, "templates/conversions/cancel", one);
     assert_eq!(*host.calls.lock().unwrap(), ["upload", "accept", "cancel", "cancel"]);
     assert_eq!(site.templates().len(), 1);
+}
+
+#[test]
+fn a_deleted_template_version_still_opens_and_applies_in_existing_documents() {
+    let (site, signer) = site();
+    let v1 = site.import(&signer);
+    assert!(site.templates()[0]["version"].is_null());
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON, "id":v1}));
+    let old_document = text(&site.good(PERSON, "documents/create", create_body(&v1))["id"]);
+
+    let next = signer.package_with(PERSON, DOCX, |manifest| {
+        manifest["groups"][0]["fields"][0]["max_chars"] = 14.into();
+    });
+    let v2 = text(&site.good(PERSON, "templates/import", next)["id"]);
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON, "id":v2, "replaces":v1}));
+    let current = text(&site.good(PERSON, "documents/create", create_body(&v2))["id"]);
+    let templates = site.templates();
+    let previous = templates.iter().find(|row| row["id"] == v1).unwrap();
+    let latest = templates.iter().find(|row| row["id"] == v2).unwrap();
+    assert_eq!((previous["version"].as_u64(), latest["version"].as_u64()), (Some(1), Some(2)));
+    assert_eq!(previous["can_replace"], false);
+    assert_eq!(latest["can_replace"], true);
+    let v3 = site.import(&signer);
+    site.post(PERSON, "templates/publish", json!({"caller": PERSON, "id": v3, "replaces": v1})).is(409, "conflict");
+
+    let one = json!({"caller":PERSON, "id":v1});
+    site.post(PERSON, "templates/delete", one.clone()).is(409, "conflict");
+    site.world().plugin = ACTIVE;
+    site.post(PERSON, "templates/withdraw", one.clone()).is(403, "not_authorized");
+    site.post(PERSON, "templates/delete", one.clone()).is(403, "not_authorized");
+    assert_eq!(site.good(PERSON, "templates/read", one.clone())["version"], 1);
+
+    site.world().plugin = PUBLISHER;
+    site.good(PERSON, "templates/withdraw", one.clone());
+    assert!(site.good(PERSON, "templates/read", one.clone())["withdrawn_at"].is_string());
+    site.post(PERSON, "documents/create", create_body(&v1)).is(404, "not_found");
+    site.world().plugin = ACTIVE;
+    site.post(PERSON, "templates/read", one.clone()).is(404, "not_found");
+    assert_eq!(site.templates().len(), 1);
+    assert_eq!(site.templates()[0]["id"], v2);
+
+    site.world().plugin = PUBLISHER;
+    site.good(PERSON, "templates/delete", one.clone());
+    site.good(PERSON, "templates/delete", one.clone());
+    site.good(PERSON, "templates/delete", json!({"caller":PERSON, "id":v3}));
+    site.post(PERSON, "templates/read", one).is(404, "not_found");
+    assert_eq!(site.templates().len(), 1);
+
+    site.world().plugin = ACTIVE;
+    site.post(OWNER, "documents/read", json!({"id":old_document})).is(404, "not_found");
+    let old = site.good(PERSON, "documents/read", json!({"id":old_document}));
+    assert_eq!(old["document"]["template_version"], 1);
+    assert_eq!(old["firm_template"]["id"], v1);
+    assert_eq!(old["firm_template"]["version"], 1);
+    assert_eq!(old["firm_template"]["groups"][1]["label"], "Fee");
+    assert_eq!(site.good(PERSON, "documents/read", json!({"id":current}))["document"]["template_version"], 2);
+    let applied =
+        json!({"id":old_document, "revision":1, "proceeding":null, "linked_proceeding":null, "details":values("Imre Vantongeren"), "kept":[]});
+    let mut apply_current = applied.clone();
+    apply_current["id"] = current.into();
+    site.post(PERSON, "documents/apply", apply_current).is(422, "refused");
+    site.good(PERSON, "documents/apply", applied);
+    let export = site.good(PERSON, "documents/export", json!({"id":old_document, "revision":2, "format":"word"}));
+    assert!(text_of(&export["docx"]).contains("Imre Vantongeren"));
+}
+
+#[test]
+fn removal_requires_an_active_publisher_and_cannot_withdraw_a_pending_version() {
+    let (site, signer) = site();
+    let id = site.import(&signer);
+    let body = json!({"caller":PERSON,"id":id});
+    site.post(PERSON, "templates/withdraw", body.clone()).is(409, "conflict");
+    site.world().plugin = Some(PluginAccess { access: true, licence_active: false, templates: true });
+    site.post(PERSON, "templates/withdraw", body.clone()).is(403, "licence_inactive");
+    site.post(PERSON, "templates/delete", body.clone()).is(403, "licence_inactive");
+    site.world().plugin = PUBLISHER;
+    site.good(PERSON, "templates/publish", body.clone());
+    site.good(PERSON, "templates/withdraw", body.clone());
+    site.good(PERSON, "templates/withdraw", body);
 }

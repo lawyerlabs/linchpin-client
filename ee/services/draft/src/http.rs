@@ -360,6 +360,8 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/staff/v1/templates/list", route(Size::Small, template_list))
         .route("/staff/v1/templates/read", route(Size::SmallWithLargeWork, template_read))
         .route("/staff/v1/templates/publish", route(Size::SmallWithLargeWork, template_publish))
+        .route("/staff/v1/templates/withdraw", route(Size::Small, template_withdraw))
+        .route("/staff/v1/templates/delete", route(Size::Small, template_delete))
         .route("/staff/v1/documents/create", route(Size::Values, document_create))
         .route("/staff/v1/documents/copy", route(Size::Docx, document_copy))
         .route("/staff/v1/documents/list", route(Size::Small, document_list))
@@ -649,10 +651,21 @@ struct OneTemplate {
     id: Id,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishTemplate {
+    caller: Id,
+    id: Id,
+    replaces: Option<Id>,
+}
+
 // ---- firm templates ----
 
 fn template_view(t: TemplateSummary) -> Value {
-    json!({"id": t.id, "name": t.name, "imported_at": t.imported_at, "published_at": t.published_at})
+    json!({
+        "id": t.id, "name": t.name, "imported_at": t.imported_at, "published_at": t.published_at,
+        "version": t.version, "withdrawn_at": t.withdrawn_at, "can_replace": t.can_replace,
+    })
 }
 
 fn template_import(service: &Service, token: &Secret, body: ImportTemplate) -> Outcome<Reply> {
@@ -670,11 +683,34 @@ fn template_import(service: &Service, token: &Secret, body: ImportTemplate) -> O
     Ok((StatusCode::CREATED, json!({"id": id})))
 }
 
-fn template_publish(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
-    let op = Op::TemplatePublish;
-    let (first, person) = service.admit_publisher(token, op, body.id.as_str(), &body.caller)?;
-    service.change(token, &first, op, &body.id, &body.caller, |store| store.publish_template(&person, &body.id, &service.template_keys))?;
-    ok(json!({"id": body.id}))
+fn change_template(
+    service: &Service,
+    token: &Secret,
+    op: Op,
+    id: &Id,
+    caller: &Id,
+    change: impl FnOnce(&mut Store, &Id) -> Result<(), Error>,
+) -> Outcome<Reply> {
+    let (first, person) = service.admit_publisher(token, op, id.as_str(), caller)?;
+    let effect = service.effect(token, &first, op, id, caller)?;
+    require_publisher(service.plugin_answer(&effect)?.1)?;
+    service.commit(&effect, |store| change(store, &person))?;
+    service.disclose_commit(token, &effect, op, id, caller)?;
+    ok(json!({"id": id}))
+}
+
+fn template_publish(service: &Service, token: &Secret, body: PublishTemplate) -> Outcome<Reply> {
+    change_template(service, token, Op::TemplatePublish, &body.id, &body.caller, |store, person| {
+        store.publish_template(person, &body.id, body.replaces, &service.template_keys)
+    })
+}
+
+fn template_withdraw(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
+    change_template(service, token, Op::TemplateSave, &body.id, &body.caller, |store, person| store.remove_template(person, &body.id, false))
+}
+
+fn template_delete(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
+    change_template(service, token, Op::TemplateDelete, &body.id, &body.caller, |store, person| store.remove_template(person, &body.id, true))
 }
 
 fn template_list(service: &Service, token: &Secret, body: Caller) -> Outcome<Reply> {
@@ -799,11 +835,19 @@ fn read_document<T>(service: &Service, token: &Secret, op: Op, id: &Id, read: im
 }
 
 fn document_read(service: &Service, token: &Secret, body: Record) -> Outcome<Reply> {
-    let content = read_document(service, token, Op::DocumentRead, &body.id, |store, person| store.read_draft(person, &body.id))?;
-    ok(json!({
+    let (content, template) = read_document(service, token, Op::DocumentRead, &body.id, |store, person| {
+        let content = store.read_draft(person, &body.id)?;
+        let template = store.document_template(&content.summary.template_slug, content.summary.template_version);
+        Ok((content, template.ok().flatten()))
+    })?;
+    let mut view = json!({
         "document": draft_view(content.summary), "proceeding": content.proceeding, "details": content.details,
         "kept": content.kept, "sources": content.sources, "docx": STANDARD.encode(content.docx),
-    }))
+    });
+    if let Some(template) = template {
+        view["firm_template"] = template;
+    }
+    ok(view)
 }
 
 /// The file only, for the revision that the page shows, without the prompts that staff did not replace. The stored values can hold answers

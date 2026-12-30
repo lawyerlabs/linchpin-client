@@ -564,8 +564,9 @@ impl Store {
             if linked || !values.kept.is_empty() {
                 return Err(Error::refused("template"));
             }
-            let filled = self.published_package(template)?.fill(&values.details).map_err(templates::fill_refused)?;
-            return Ok(Built { version: 1, layout: Default::default(), docx: filled.docx, missing: filled.missing.len() });
+            let (version, package) = self.offered_package(template)?;
+            let filled = package.fill(&values.details).map_err(templates::fill_refused)?;
+            return Ok(Built { version, layout: Default::default(), docx: filled.docx, missing: filled.missing.len() });
         }
         let doc = self.release.offered().find(|d| d.template.slug == slug).ok_or_else(|| Error::refused("template"))?;
         let resolved = resolve(&self.contract, doc, values)?;
@@ -820,7 +821,7 @@ impl Store {
     /// How many required values are missing. None: the document cannot be checked, so it is not complete.
     fn missing(&self, slug: &str, version: u32, values: &ContentValues) -> Option<usize> {
         if let Some(template) = slug.strip_prefix(FIRM_PREFIX) {
-            let package = self.published_package(template).ok()?;
+            let package = self.recorded_package(template, version).ok()?;
             return package.manifest().text(&values.details).ok().map(|filled| filled.missing.len());
         }
         let resolved = self.release.document(slug, version).and_then(|doc| resolve(&self.contract, doc, values).ok())?;
