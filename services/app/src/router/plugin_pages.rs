@@ -6,7 +6,7 @@
 //! for exactly those request bytes. Plugin text is always shown as plain text.
 
 use super::plugins::{Page, Stop, Submitted, Undelivered, alert, app_of, deliver, valid_digest, valid_id};
-use super::ui::{Button, Message, empty, field};
+use super::ui::{Button, ENTER, Message, empty, field};
 use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigation, page, session_tag};
 use crate::plugins::{PluginExchange, Upstream};
 use crate::share::{ForwardError, Method, Reply};
@@ -428,7 +428,14 @@ fn rows_html(id: &str, label: &str, max_rows: u8, fields: &[RowField], values: &
                     input_html(&cell_name(id, row, field_id), name, options, values, added && row + 1 == count && at == 0)
                 })
                 .collect::<String>();
-            format!("<fieldset><legend>{}, row {}</legend>{cells}</fieldset>", html_escape(label), row + 1)
+            let remove = if count > 1 {
+                Button::icon(super::icons::Icon::Minus, &format!("Remove {label}, row {}", row + 1))
+                    .sends("remove", &format!("{id}:{row}"))
+                    .to_string()
+            } else {
+                String::new()
+            };
+            format!("<fieldset><legend>{}, row {}</legend>{cells}{remove}</fieldset>", html_escape(label), row + 1)
         })
         .collect::<String>();
     let more = if count < usize::from(max_rows) {
@@ -487,7 +494,7 @@ fn plugin_page(staff: &Staff, view: &View, state: PageState<'_>) -> axum::respon
     };
     let body = format!(
         "<p>This is version {}. Nothing is sent to the plugin until you press an action button.</p>{setup}{result}\
-         <form method=\"post\" action=\"{HOME}/{}\" data-guard><input type=\"hidden\" name=\"revision\" value=\"{}\">{pane}</form>\
+         <form method=\"post\" action=\"{HOME}/{}\" data-guard>{ENTER}<input type=\"hidden\" name=\"revision\" value=\"{}\">{pane}</form>\
          <p><a href=\"{HOME}\">Back to Plugins</a></p>",
         html_escape(manifest.version()),
         manifest.id(),
@@ -522,7 +529,8 @@ async fn submit(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
         return Err(refused());
     }
     let (shown, token) = (values.remove("revision").unwrap_or_default(), values.remove("confirmation"));
-    let mut steps = ["run", "add", "confirm", "change"].into_iter().filter_map(|name| Some((name, values.remove(name)?))).collect::<Vec<_>>();
+    let mut steps =
+        ["run", "add", "confirm", "change", "remove", "do"].into_iter().filter_map(|name| Some((name, values.remove(name)?))).collect::<Vec<_>>();
     let (Some((step, target)), true) = (steps.pop(), steps.is_empty()) else { return Err(refused()) };
 
     let view = staff.view(&package).await?;
@@ -532,6 +540,38 @@ async fn submit(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
     }
     match step {
         "change" => return show(None, None),
+        "do" => {
+            if target != "refresh" {
+                return Err(refused());
+            }
+            return show(None, None);
+        }
+        "remove" => {
+            let mut parts = target.split(':');
+            let (Some(id), Some(row_text), None) = (parts.next(), parts.next(), parts.next()) else { return Err(refused()) };
+            let Some(row) = row_text.parse::<usize>().ok().filter(|row| row.to_string() == row_text) else { return Err(refused()) };
+            let Some((max, fields)) = view.manifest.pane().iter().find_map(|control| match control {
+                Control::Rows { id: control_id, max_rows, fields, .. } if *control_id == id => Some((*max_rows, fields)),
+                _ => None,
+            }) else {
+                return Err(refused());
+            };
+            let count = row_count(&values, id, max);
+            if row >= count || count <= 1 || value(&values, &count_name(id)) != count.to_string() {
+                return Err(refused());
+            }
+            for field in fields {
+                let key = |index| cell_name(id, index, row_field(field).0);
+                values.remove(&key(row));
+                for source in row + 1..count {
+                    if let Some(value) = values.remove(&key(source)) {
+                        values.insert(key(source - 1), value);
+                    }
+                }
+            }
+            values.insert(count_name(id), (count - 1).to_string());
+            return Ok(plugin_page(&staff, &view, PageState { values: &values, notice: None, added: None }));
+        }
         "add" => {
             let max = view.manifest.pane().iter().find_map(|control| match control {
                 Control::Rows { id, max_rows, .. } if *id == target => Some(*max_rows),
