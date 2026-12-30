@@ -30,6 +30,10 @@ impl Status {
             Self::Unknown => state_html("Unavailable", Icon::Warn, Tone::Warn),
         }
     }
+    fn complete(self) -> bool {
+        matches!(self, Self::Done | Self::Configured)
+    }
+
     fn set(configured: bool) -> Self {
         if configured { Self::Done } else { Self::NotSetUp }
     }
@@ -51,12 +55,6 @@ impl Step {
              <div class=\"setup-step-body\">{body}</div></details></li>",
             status.html()
         )
-    }
-}
-
-impl Status {
-    fn complete(self) -> bool {
-        matches!(self, Self::Done | Self::Configured)
     }
 }
 

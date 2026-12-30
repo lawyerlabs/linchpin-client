@@ -634,13 +634,12 @@ fn add_form(mail_on: bool, from: From) -> String {
         Message::info("Email is not set up. The person cannot sign in until it is, and Linchpin cannot send an invitation.").to_string()
     };
     format!(
-        "<details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add member</summary>\
+        "<details class=\"reveal\"><summary class=\"quiet-button\">{plus}Add member</summary>\
          <form method=\"post\" action=\"/app/admin/people/add\" data-guard>{from}<div class=\"field-row\">{name}{email}</div>\
          <fieldset><legend>Role</legend>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\
          </fieldset>{invite}<p>{add_member}</p></form></details>",
-        open = if from == From::Onboarding { " open" } else { "" },
         plus = icon(Icon::Plus),
         from = from.field(),
         name = field(

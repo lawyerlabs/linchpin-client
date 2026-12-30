@@ -4653,7 +4653,8 @@ mod people {
         let app = || AppState { firm_settings: Some(store.clone()), ..state(true, &fake) };
         let get = async |path: &str| send(app(), call("GET", path, "", None)).await.1;
         let post = async |body: &'static str| routes(app()).oneshot(call("POST", SOLO, body, None)).await.unwrap();
-        assert!(get("/app/admin/people").await.contains("I work alone"));
+        let people = get("/app/admin/people?from=onboarding").await;
+        assert!(people.contains("I work alone") && !people.contains("<details class=\"reveal\" open>"));
         assert!(get("/app/").await.contains("Setup: 0 of 4"));
         assert_eq!(send(state(false, &fake), call("POST", SOLO, YES, None)).await.0, StatusCode::FORBIDDEN);
         assert_eq!(send(app(), call("POST", SOLO, YES, Some("https://bad.invalid"))).await.0, StatusCode::FORBIDDEN);
