@@ -139,7 +139,11 @@ record = """(async () => {
   const panel = document.querySelector('#tool-record');
   const stop = panel.querySelector('[data-stop]');
   const trigger = document.querySelector('[aria-label="Record quick controls"]');
-  const idle = trigger.hidden;
+  const mobile = innerWidth <= 700;
+  const idle = trigger.hidden && !document.querySelector('.activity-overlay').offsetHeight;
+  const record = document.querySelector('.tool-strip [aria-controls=tool-record]');
+  record.querySelector('span').textContent = 'Recording 04:21';
+  record.dataset.recording = '';
   document.body.dataset.captureBusy = 'true';
   stop.hidden = stop.disabled = false;
   let count = 0;
@@ -150,13 +154,22 @@ record = """(async () => {
   await wait();
   const pop = document.querySelector('.activity-controls:popover-open');
   const actions = pop.querySelectorAll('.soft-button');
+  const box = trigger.getBoundingClientRect();
+  const menu = pop.getBoundingClientRect();
+  const anchored = !mobile || (box.height >= 44 && box.top < 20 && box.right >= innerWidth - 20 &&
+    trigger.textContent === 'Recording 04:21' && menu.top >= box.bottom && menu.right <= innerWidth);
   actions[0].click();
-  return {idle, focus:document.activeElement === trigger, exclusive:actions.length === 1, stopped:count === 1, independent:panel.hidden};
+  const focus = document.activeElement === trigger;
+  delete document.body.dataset.captureBusy;
+  await wait();
+  return {idle, anchored, focus, exclusive:actions.length === 1, stopped:count === 1, independent:panel.hidden,
+          cleared:trigger.hidden && !document.querySelector('.activity-overlay').offsetHeight};
 })()"""
-checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/sign", "--script", record]))
-if not checks or not all(checks.values()):
-    raise SystemExit(f"record controls: {checks}")
-print("record controls passed")
+for width in (390, 1440):
+    checks = json.loads(subprocess.check_output([args.blood, "eval", "--width", str(width), args.origin + "/view/light/sign", "--script", record]))
+    if not checks or not all(checks.values()):
+        raise SystemExit(f"record controls {width}px: {checks}")
+    print(f"record controls {width}px passed")
 
 # A plugin cannot opt its actions into a background POST by copying a marker.
 requests = r"""(async () => {

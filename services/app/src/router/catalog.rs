@@ -279,7 +279,7 @@ fn parts() -> Vec<Part> {
         part(
             "Tool strip",
             "The tools of the app and of the open item. It is on the right of this page. On a phone, a tool with a state is a bar above the menu.",
-            &["activity-button", "activity-controls", "tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-desktop-tool", "strip-phone-tool"],
+            &["activity-overlay", "activity-button", "activity-controls", "tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-desktop-tool", "strip-phone-tool"],
             String::new(),
         ),
         part(

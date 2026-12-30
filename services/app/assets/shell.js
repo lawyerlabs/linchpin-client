@@ -827,13 +827,25 @@
       });
       refreshTool(panel);
     }
+    const overlay = document.createElement('div');
+    overlay.className = 'activity-overlay';
+    strip.append(overlay);
+    new ResizeObserver(() => {
+      strip.closest('.staff-shell').style.setProperty('--activity-height', overlay.offsetHeight + 'px');
+    }).observe(overlay);
     // Only the owning panel can submit an action. The rail never holds a task or recording name.
     function activity(panel, button) {
       const timer = panel.id === 'tool-time';
       if (!timer && panel.id !== 'tool-record') return;
       const name = panel.getAttribute('aria-label');
       const trigger = makeButton('quiet-button', '⋯');
-      railLabel(trigger, name + ' quick controls');
+      if (!timer) {
+        const phoneLabel = document.createElement('span');
+        phoneLabel.dataset.phoneLabel = '';
+        phoneLabel.textContent = name;
+        button.append(phoneLabel);
+        trigger.dataset.record = '';
+      }
       trigger.classList.add('activity-button');
       const pop = document.createElement('div');
       pop.className = 'activity-controls';
@@ -850,7 +862,11 @@
         else panel.querySelector('h2').focus();
       };
       pop.append(summary, actions, open);
-      button.after(trigger, pop);
+      panel.addEventListener('tool-removed', () => {
+        observer.disconnect();
+        trigger.remove();
+        pop.remove();
+      }, {once:true});
       trigger.popoverTargetElement = pop;
       trigger.addEventListener('click', () => trigger.focus({preventScroll:true}));
       function render() {
@@ -858,16 +874,22 @@
         const stale = timer && (!navigator.onLine || panel.hasAttribute('data-stale') ||
           panel.querySelector('[data-tool-body="failed"]'));
         const active = timer ? !!status?.childElementCount : !!document.body.dataset.captureBusy;
+        if (narrow.matches && trigger.parentElement !== overlay) overlay.append(trigger, pop);
+        if (!narrow.matches && trigger.parentElement !== button.parentElement) button.after(trigger, pop);
         trigger.hidden = !active && !stale;
-        if (trigger.hidden && pop.matches(':popover-open')) {
+        const text = stale ? 'Timer unavailable' : timer ?
+          [status?.querySelector('span:not([data-tool-detail])')?.textContent, status?.querySelector('time')?.textContent].join(' ').trim() :
+          button.querySelector('span').textContent;
+        const label = narrow.matches ? text : '⋯';
+        if (trigger.textContent !== label) trigger.textContent = label;
+        railLabel(trigger, name + ' quick controls' + (narrow.matches && !trigger.hidden ? ', ' + text : ''));
+        if (trigger.hidden && (pop.matches(':popover-open') || document.activeElement === trigger)) {
           pop.hidePopover();
-          button.focus();
+          (button.getClientRects().length ? button : overlay.querySelector('.activity-button:not([hidden])') || document.querySelector('.rail-toggle')).focus();
         }
         if (!pop.matches(':popover-open')) return;
-        const text = stale ? 'Timer unavailable. Check Time before retrying.' : timer ?
-          [status?.querySelector('span')?.textContent, status?.querySelector('time')?.textContent].join(' ') :
-          button.querySelector('span').textContent;
-        if (summary.textContent !== text) summary.textContent = text;
+        const description = stale ? 'Timer unavailable. Check Time before retrying.' : text;
+        if (summary.textContent !== description) summary.textContent = description;
         const controls = stale || panel.hasAttribute('aria-busy') ? [] :
           Array.from(panel.querySelectorAll(timer ? '[data-timer-action]' : '[data-stop]')).filter(el => !el.disabled && !el.hidden);
         if (actions.children.length !== controls.length || controls.some((el,i) => actions.children[i].source !== el)) {
@@ -883,11 +905,13 @@
           }));
         }
         const rect = trigger.getBoundingClientRect();
-        pop.style.left = Math.max(4, rect.left - pop.offsetWidth - 8) + 'px';
-        pop.style.top = Math.max(4, Math.min(rect.top, innerHeight - pop.offsetHeight - 4)) + 'px';
+        const anchor = narrow.matches ? overlay.getBoundingClientRect() : rect;
+        pop.style.left = Math.max(4, (narrow.matches ? anchor.right - 8 : rect.left - 8) - pop.offsetWidth) + 'px';
+        pop.style.top = Math.max(4, Math.min(narrow.matches ? anchor.bottom + 4 : rect.top, innerHeight - pop.offsetHeight - 4)) + 'px';
       }
       pop.ontoggle = render;
       const observer = new MutationObserver(render);
+      if (!timer) observer.observe(document.body, {attributes:true, attributeFilter:['data-capture-busy']});
       observer.observe(button, {childList:true, subtree:true, attributes:true});
       observer.observe(panel, {childList:true, subtree:true, attributes:true, attributeFilter:['aria-busy','data-stale','disabled','hidden']});
       panel.addEventListener('activity-update', render);
@@ -992,6 +1016,7 @@
         panels = panels.filter(function (panel) {
           if (panel.id === 'tool-record' || ids.has(panel.id)) { return true; }
           group.querySelector('[aria-controls="' + panel.id + '"]').closest('li').remove();
+          panel.dispatchEvent(new Event('tool-removed'));
           panel.remove();
           return false;
         });
