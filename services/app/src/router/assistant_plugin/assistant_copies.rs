@@ -1,7 +1,7 @@
 //! Staff-facing saved copies. The private runtime owns history, storage and expiry.
 use super::{
-    AppState, AssistantGateway, Button, MAX_ANSWER, MAX_QUESTION, MAX_TURNS, PANEL, Staff, Thread, admit, confirm_access, exact_origin, forward_json,
-    frame, html_escape, opaque_id, refusal, render, sources,
+    AppState, AssistantGateway, Button, MAX_ANSWER, MAX_QUESTION, MAX_TURNS, PANEL, Staff, Thread, admit_current as admit, confirm_access,
+    exact_origin, forward_json, frame, html_escape, opaque_id, refusal, render, sources,
 };
 use axum::{
     Extension, Form,
@@ -178,8 +178,8 @@ fn valid_id(id: &str) -> bool {
 
 pub(super) async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<AssistantGateway>>, headers: HeaderMap) -> Response {
     let result = async {
-        let staff = admit(&state, &headers).await?;
-        let thread = gateway.thread(&staff.session, true)?;
+        let staff = admit(&state, &headers, &gateway).await?;
+        let thread = gateway.thread(&staff, true)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
         if thread.context.is_some() {
@@ -205,12 +205,12 @@ pub(super) async fn change(
         if !exact_origin(&headers, &state.expected_hostname) {
             return Err(Code::FORBIDDEN);
         }
-        let staff = admit(&state, &headers).await?;
+        let staff = admit(&state, &headers, &gateway).await?;
         let Form(form) = form.map_err(|_| Code::BAD_REQUEST)?;
         if !sources().any(|(id, _)| id == form.source) {
             return Err(Code::BAD_REQUEST);
         }
-        let thread = gateway.thread(&staff.session, false)?;
+        let thread = gateway.thread(&staff, false)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
         if thread.context.is_some() {

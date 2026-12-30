@@ -418,3 +418,248 @@ async fn delete_private_copy(app: &Router, origin: &str, reference: &str) {
     assert!(removed.contains("Saved copy deleted.") && removed.contains("No saved conversations"));
     assert_eq!(ask(app, COPIES, &format!("command=resume&{reference}"), origin).await.0, 409);
 }
+
+#[tokio::test]
+async fn personal_ai_connections() {
+    use axum::http::{HeaderMap, StatusCode};
+    struct AnySession;
+    impl linchpin_app::plugins::PluginExchange for AnySession {
+        fn delegate(&self, _: Secret) -> AuthResult<Secret> {
+            Ok(Secret::from_string(plugins::DELEGATED.into()))
+        }
+    }
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let admission = Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true)));
+    let actor = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let log = calls.clone();
+    let owner = Arc::new(Mutex::new(String::new()));
+    let active = Arc::new(Mutex::new(Value::Null));
+    let owner_server = owner.clone();
+    let gate = admission.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = "s".repeat(43);
+    let state_server = state.clone();
+    let fake = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/turn", post({
+        let started = started.clone(); let release = release.clone();
+        move |Json(body): Json<Value>| {
+            let started = started.clone(); let release = release.clone();
+            async move {
+                if body["question"] == "hold" { started.notify_one(); release.notified().await; }
+                Json(json!({"revision":1,"status":"complete","answer":"synthetic old answer [1]"}))
+            }
+        }
+    })).route(
+        "/v1/personal-ai",
+        post(move |Json(body): Json<Value>| {
+            let action = body["action"]["kind"].as_str().unwrap().to_owned();
+            log.lock().unwrap().push(body.clone());
+            let owner = owner_server.clone();
+            let active = active.clone();
+            let state = state_server.clone();
+            let gate = gate.clone();
+            async move {
+                let answer = match action.as_str() {
+                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a"],"active":active.lock().unwrap().clone()}),
+                    "connect_custom" => {
+                        *active.lock().unwrap() = json!({"endpoint_id":body["action"]["endpoint_id"],"model":body["action"]["model"]});
+                        json!({"updated":true})
+                    }
+                    "disconnect" => { *active.lock().unwrap() = Value::Null; json!({"updated":true}) },
+                    "openrouter_start" => {
+                        *owner.lock().unwrap() = body["session"].as_str().unwrap().into();
+                        json!({"url":format!("https://openrouter.ai/auth?state={state}&code_challenge={}&code_challenge_method=S256&callback_url=https%3A%2F%2F{HOST}%2Fapp%2Fsettings%2Fai%2Fopenrouter%2Fcallback", "x".repeat(43))})
+                    }
+                    "openrouter_callback" if body["session"] == *owner.lock().unwrap() && body["action"]["state"] == state && body["action"]["code"] == "synthetic-code" => {
+                        if body["staff"] == "22222222222222222222222222222222" { gate.0.store(false, Ordering::SeqCst); }
+                        json!({"pending":"f".repeat(64)})
+                    }
+                    "openrouter_commit" if body["action"]["pending"] == "f".repeat(64) => { *active.lock().unwrap() = json!({"endpoint_id":"openrouter","model":"vendor/model-a"}); json!({"updated":true}) },
+                    _ => return (StatusCode::FORBIDDEN, Json(json!({}))),
+                };
+                (StatusCode::OK, Json(answer))
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(secret.path(), "d".repeat(64)).unwrap();
+    let config: AssistantPluginConfig =
+        serde_json::from_value(json!({"origin":format!("http://{addr}"),"credential_file":secret.path(),"saved_copies":false})).unwrap();
+    let gateway = AssistantGateway::configured(config).unwrap();
+    let mut app_state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    app_state.bridge = actor.clone();
+    app_state.auth_installation_id = FIRM.into();
+    app_state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(AnySession),
+        staff: Some(Arc::new(AnySession)),
+        forward: admission.clone(),
+    }));
+    let app = routes_with_assistant_gateway(app_state, false, Some(gateway));
+    if let Ok(port) = std::env::var("ASSISTANT_PERSONAL_BROWSER_PORT") {
+        let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await.unwrap();
+        println!("Personal AI browser fixture listening on {}", listener.local_addr().unwrap());
+        axum::serve(listener, app).await.unwrap();
+        return;
+    }
+    let origin = format!("https://{HOST}");
+    let (status, settings) = ask(&app, "/app/settings", "", &origin).await;
+    assert_eq!(status, 200);
+    assert!(settings.contains("AI connections"));
+    let (status, page) = ask(&app, "/app/settings/ai", "", &origin).await;
+    assert_eq!(status, 200);
+    assert!(page.contains("<h1>AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
+    assert!(page.find("OpenRouter").unwrap() < page.find("Custom endpoint").unwrap());
+    assert_eq!(page.matches("type=\"password\"").count(), 1);
+    assert!(!page.contains("http://127.0.0.1") && !page.contains("d".repeat(64).as_str()));
+    let (_, chat) = ask(&app, PANEL, "", &origin).await;
+    let question = submit(&chat, "agreement-v1-p2", "synthetic+question", "send");
+    assert!(ask(&app, PANEL, &question, &origin).await.1.contains("synthetic old answer [1]"));
+    assert_eq!(
+        ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_a&model=model-a&key=synthetic-key", "https://wrong.invalid").await.0,
+        403
+    );
+    assert_eq!(ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_a&model=model-a&key=synthetic-key", &origin).await.0, 303);
+    assert!(!ask(&app, PANEL, "", &origin).await.1.contains("synthetic old answer [1]"));
+    let (_, fresh) = ask(&app, PANEL, "", &origin).await;
+    let held = submit(&fresh, "agreement-v1-p2", "hold", "send");
+    let underway = tokio::spawn({
+        let app = app.clone();
+        let origin = origin.clone();
+        async move { ask(&app, PANEL, &held, &origin).await }
+    });
+    tokio::time::timeout(Duration::from_secs(3), started.notified()).await.unwrap();
+    assert_eq!(ask(&app, "/app/settings/ai", "action=disconnect", &origin).await.0, 303);
+    release.notify_one();
+    let (status, stale) = underway.await.unwrap();
+    assert_eq!(status, 403);
+    assert!(!stale.contains("synthetic old answer [1]"));
+    assert_eq!(ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_b&model=model-b&key=unexpected", &origin).await.0, 403);
+    assert_eq!(ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_b&model=model-b", &origin).await.0, 303);
+
+    async fn request(app: &Router, method: &str, path: &str, cookie: &str, body: &str, origin: &str) -> (StatusCode, HeaderMap, String) {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let body = String::from_utf8(to_bytes(res.into_body(), 131072).await.unwrap().to_vec()).unwrap();
+        (status, headers, body)
+    }
+    let base_cookie = format!("__Host-auth-session={SESSION}");
+    let (status, _, _) =
+        request(&app, "GET", &format!("/app/settings/ai/openrouter/callback?state={state}&code=synthetic-code"), "", "", &origin).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a callback without an authenticated start is refused");
+    let (status, headers, page) =
+        request(&app, "POST", "/app/settings/ai", &base_cookie, "action=openrouter_start&model=vendor%2Fmodel-a", &origin).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Continue to OpenRouter") && !page.contains(&state) && !page.contains("https://openrouter.ai"));
+    let pending = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let cookie = format!("{base_cookie}; {pending}");
+    let (status, headers, _) = request(&app, "GET", "/app/settings/ai/openrouter/go", &cookie, "", &origin).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(headers[header::LOCATION].to_str().unwrap().starts_with("https://openrouter.ai/auth?"));
+    let (status, headers, body) =
+        request(&app, "GET", &format!("/app/settings/ai/openrouter/callback?state={state}&code=synthetic-code"), "", "", &origin).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/app/settings/ai/openrouter/finish");
+    assert!(!body.contains("synthetic-code") && !body.contains(&state));
+    assert_eq!(headers[header::REFERRER_POLICY], "no-referrer");
+    let callback_cookie = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let cross_cookie = format!("__Host-auth-session={}; {callback_cookie}", "b".repeat(64));
+    assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &cross_cookie, "", &origin).await.0, StatusCode::FORBIDDEN);
+    let proper_cookie = format!("{base_cookie}; {callback_cookie}");
+    assert_eq!(
+        request(&app, "POST", "/app/settings/ai/openrouter/finish", &proper_cookie, "", "https://wrong.invalid").await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &proper_cookie, "", &origin).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &proper_cookie, "", &origin).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(calls.lock().unwrap().iter().filter(|v| v["action"]["kind"] == "openrouter_commit").count(), 1);
+    // A package revoked during the provider exchange must prevent the commit.
+    *actor.0.lock().unwrap() = "22222222222222222222222222222222".into();
+    let (status, headers, _) =
+        request(&app, "POST", "/app/settings/ai", &base_cookie, "action=openrouter_start&model=vendor%2Fmodel-a", &origin).await;
+    assert_eq!(status, StatusCode::OK);
+    let pending = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let cookie = format!("{base_cookie}; {pending}");
+    assert_eq!(request(&app, "GET", "/app/settings/ai/openrouter/go", &cookie, "", &origin).await.0, StatusCode::SEE_OTHER);
+    let (status, headers, _) =
+        request(&app, "GET", &format!("/app/settings/ai/openrouter/callback?state={state}&code=synthetic-code"), "", "", &origin).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let pending = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let cookie = format!("{base_cookie}; {pending}");
+    assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &cookie, "", &origin).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(calls.lock().unwrap().iter().filter(|v| v["action"]["kind"] == "openrouter_commit").count(), 1);
+    admission.0.store(false, Ordering::SeqCst);
+    assert!(!ask(&app, "/app/settings", "", &origin).await.1.contains("AI connections"));
+    assert_eq!(ask(&app, "/app/settings/ai", "", &origin).await.0, 403);
+    server.abort();
+}
+
+/// Uses the separately built private service and synthetic provider settings. No provider call is made.
+#[tokio::test]
+async fn personal_ai_real_service() {
+    let Some(binary) = std::env::var_os("LINCHPIN_TEST_ASSISTANT_PERSONAL_EXECUTABLE") else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let credential = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    std::fs::write(credential.path(), "d".repeat(64)).unwrap();
+    let key = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    std::fs::write(key.path(), "k".repeat(32)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let settings = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    let config = json!({"listen":addr,"firm":FIRM,"credential_file":credential.path(),"personal":{
+        "directory":dir.path().join("personal"),"key_file":key.path(),"checkpoint":dir.path().join("checkpoint"),
+        "endpoints":[{"id":"firm_a","name":"Firm Local","base_url":"https://synthetic.invalid/v1","models":["model-a"],"key_required":true}],
+        "openrouter":{"callback_url":format!("https://{HOST}/app/settings/ai/openrouter/callback"),"models":["vendor/model-a"]}
+    }});
+    serde_json::to_writer(settings.as_file(), &config).unwrap();
+    let child = Command::new(binary).arg(settings.path()).stdin(Stdio::null()).spawn().unwrap();
+    let _process = ServiceProcess(child);
+    let mut ready = false;
+    for _ in 0..200 {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(ready, "synthetic personal Assistant fixture did not start");
+    let gateway_config: AssistantPluginConfig =
+        serde_json::from_value(json!({"origin":format!("http://{addr}"),"credential_file":credential.path(),"saved_copies":false})).unwrap();
+    let gateway = AssistantGateway::configured(gateway_config).unwrap();
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
+    state.auth_installation_id = FIRM.into();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(plugins::Exchange),
+        staff: Some(Arc::new(plugins::Exchange)),
+        forward: Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true))),
+    }));
+    let app = routes_with_assistant_gateway(state, false, Some(gateway));
+    let origin = format!("https://{HOST}");
+    let (_, page) = ask(&app, "/app/settings/ai", "", &origin).await;
+    assert!(page.contains("Firm Local") && page.contains("OpenRouter") && !page.contains("synthetic.invalid"));
+    assert_eq!(ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_a&model=model-a&key=synthetic-key", &origin).await.0, 303);
+    let (_, page) = ask(&app, "/app/settings/ai", "", &origin).await;
+    assert!(page.contains("Saved") && !page.contains("synthetic-key") && !page.contains("synthetic.invalid"));
+    assert_eq!(ask(&app, "/app/settings/ai", "action=disconnect", &origin).await.0, 303);
+    let (status, page) = ask(&app, "/app/settings/ai", "action=openrouter_start&model=vendor%2Fmodel-a", &origin).await;
+    assert_eq!(status, 200);
+    assert!(page.contains("Continue to OpenRouter") && !page.contains("https://openrouter.ai"));
+}

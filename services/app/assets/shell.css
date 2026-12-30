@@ -473,6 +473,12 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   .list-table .action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .list-table .row-action:has(.action-label) { min-width: var(--size-button); justify-content: center; }
 }
+/* Personal connection actions use the same responsive list as Settings. */
+.personal-ai .list-table td { white-space: normal; }
+.personal-ai .list-table :is(select, input) { max-width: 100%; min-width: 0; }
+@container (max-width: 30rem) {
+  .personal-ai .list-table tbody td:last-child { grid-column: 1 / -1; }
+}
 /* Facts: a name and its value, one below the other. */
 dl { display: grid; grid-template-columns: minmax(8rem, max-content) minmax(0, 1fr); gap: 6px 24px; margin: 12px 0; }
 dt { max-width: 18rem; color: var(--text-muted); overflow-wrap: anywhere; }

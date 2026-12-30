@@ -19,6 +19,7 @@ mod assistant_copies;
 mod context;
 mod matter;
 mod mcp;
+mod personal;
 mod proposal;
 use std::{
     collections::HashMap,
@@ -47,8 +48,9 @@ const TOOL: AppTool = AppTool {
 };
 
 tokio::task_local! { static AVAILABLE: String; }
+tokio::task_local! { static PERSONAL_AVAILABLE: bool; }
 
-type Sessions = Mutex<HashMap<String, (Instant, Arc<AsyncMutex<Thread>>)>>;
+type Sessions = Mutex<HashMap<String, (Instant, String, u64, Arc<AsyncMutex<Thread>>)>>;
 
 pub struct AssistantGateway {
     runtime: HttpForward,
@@ -59,6 +61,8 @@ pub struct AssistantGateway {
     register: Option<Arc<matter::Register>>,
     research: Option<Arc<mcp::Module>>,
     sessions: Sessions,
+    personal_pending: Mutex<HashMap<String, personal::Pending>>,
+    generations: Mutex<HashMap<String, u64>>,
     workers: tokio::sync::Semaphore,
 }
 
@@ -81,6 +85,8 @@ impl AssistantGateway {
             register: None,
             research: mcp::configured(),
             sessions: Mutex::default(),
+            personal_pending: Mutex::default(),
+            generations: Mutex::default(),
             workers: tokio::sync::Semaphore::new(4),
         }))
     }
@@ -98,11 +104,27 @@ impl AssistantGateway {
         Ok(self)
     }
 
-    fn thread(self: &Arc<Self>, session: &str, create: bool) -> Result<Arc<AsyncMutex<Thread>>, StatusCode> {
+    fn invalidate_actor(&self, actor: &str) -> Result<(), StatusCode> {
+        let mut generations = self.generations.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let generation = generations.entry(actor.to_owned()).or_default();
+        *generation = generation.checked_add(1).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let mut sessions = self.sessions.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        sessions.retain(|_, (_, owner, _, _)| owner != actor);
+        let mut pending = self.personal_pending.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        pending.retain(|_, value| value.actor != actor);
+        Ok(())
+    }
+
+    fn thread(self: &Arc<Self>, staff: &Staff, create: bool) -> Result<Arc<AsyncMutex<Thread>>, StatusCode> {
+        let session = &staff.session;
+        let generations = self.generations.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if generations.get(&staff.actor).copied().unwrap_or(0) != staff.generation {
+            return Err(StatusCode::FORBIDDEN);
+        }
         let mut sessions = self.sessions.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let now = Instant::now();
-        sessions.retain(|_, (expiry, _)| *expiry > now);
-        if let Some((_, thread)) = sessions.get(session) {
+        sessions.retain(|_, (expiry, _, _, _)| *expiry > now);
+        if let Some((_, _, _, thread)) = sessions.get(session) {
             return Ok(Arc::clone(thread));
         }
         if !create {
@@ -113,14 +135,14 @@ impl AssistantGateway {
         }
         let thread = Arc::new(AsyncMutex::new(Thread::new(None)?));
         let expires = now + TTL;
-        sessions.insert(session.to_owned(), (expires, Arc::clone(&thread)));
+        sessions.insert(session.to_owned(), (expires, staff.actor.clone(), staff.generation, Arc::clone(&thread)));
         let gateway = Arc::downgrade(self);
         let session = session.to_owned();
         tokio::spawn(async move {
             tokio::time::sleep_until(expires.into()).await;
             if let Some(gateway) = gateway.upgrade()
                 && let Ok(mut sessions) = gateway.sessions.lock()
-                && sessions.get(&session).is_some_and(|(expiry, _)| *expiry == expires)
+                && sessions.get(&session).is_some_and(|(expiry, _, _, _)| *expiry == expires)
             {
                 sessions.remove(&session);
             }
@@ -163,6 +185,7 @@ struct Staff {
     actor: String,
     session: String,
     shell_tag: String,
+    generation: u64,
 }
 
 pub(super) fn firm_id(value: &str) -> bool {
@@ -176,7 +199,12 @@ async fn admit(state: &AppState, headers: &HeaderMap) -> Result<Staff, StatusCod
     }
     package_active(state, &token).await?;
     let session = session_tag(&format!("assistant-gateway\0{}\0{actor}\0{token}", state.auth_installation_id));
-    Ok(Staff { actor, session, shell_tag: session_tag(&token) })
+    Ok(Staff { actor, session, shell_tag: session_tag(&token), generation: 0 })
+}
+async fn admit_current(state: &AppState, headers: &HeaderMap, gateway: &AssistantGateway) -> Result<Staff, StatusCode> {
+    let mut staff = admit(state, headers).await?;
+    staff.generation = *gateway.generations.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?.get(&staff.actor).unwrap_or(&0);
+    Ok(staff)
 }
 
 pub(super) async fn package_active(state: &AppState, token: &str) -> Result<(), StatusCode> {
@@ -199,20 +227,30 @@ pub(super) async fn package_active(state: &AppState, token: &str) -> Result<(), 
 }
 
 async fn confirm_access(state: &AppState, headers: &HeaderMap, gateway: &AssistantGateway, staff: &Staff) -> Result<(), StatusCode> {
-    if admit(state, headers).await.as_ref() == Ok(staff) {
+    if admit_current(state, headers, gateway).await.as_ref() == Ok(staff) {
         return Ok(());
     }
-    if let Ok(mut sessions) = gateway.sessions.lock() {
+    if let Ok(mut sessions) = gateway.sessions.lock()
+        && sessions.get(&staff.session).is_some_and(|(_, _, generation, _)| *generation == staff.generation)
+    {
         sessions.remove(&staff.session);
     }
     Err(StatusCode::FORBIDDEN)
 }
 
 pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
-    let app = Router::new().route(PANEL, get(open).post(send)).merge(mcp::routes(gateway.research.clone()));
+    let app = Router::new().route(PANEL, get(open).post(send)).merge(mcp::routes(gateway.research.clone())).merge(personal::routes());
     let app = if context::enabled() { app.route(DRAFT_CONTEXT, axum::routing::post(select_field)) } else { app };
     let app = if gateway.saved_copies { app.route(assistant_copies::PATH, get(assistant_copies::open).post(assistant_copies::change)) } else { app };
     app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
+}
+
+pub(super) fn personal_settings_link(token: &str) -> &'static str {
+    if PERSONAL_AVAILABLE.try_with(|value| *value).unwrap_or(false) && AVAILABLE.try_with(|tag| *tag == session_tag(token)).unwrap_or(false) {
+        "<section><h2>Assistant</h2><p><a href=\"/app/settings/ai\">AI connections</a></p></section>"
+    } else {
+        ""
+    }
 }
 
 pub(super) fn placement(shell: &mut Shell, current: &str) {
@@ -237,11 +275,16 @@ pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<Assistant
         && !path.starts_with(PANEL);
     if (page || editor) && host_ok(headers, &state.expected_hostname) {
         let availability = async {
-            let staff = admit(&state, headers).await.ok()?;
-            tokio::task::spawn_blocking(move || ready(&gateway)).await.ok()?.then_some(staff.shell_tag)
+            let staff = admit_current(&state, headers, &gateway).await.ok()?;
+            let health = gateway.clone();
+            if !tokio::task::spawn_blocking(move || ready(&health)).await.ok()? {
+                return None;
+            }
+            let personal = path == "/app/settings" && personal::available(&state, &gateway, headers, &staff).await;
+            Some((staff.shell_tag, personal))
         };
-        if let Ok(Some(tag)) = tokio::time::timeout(Duration::from_millis(750), availability).await {
-            return AVAILABLE.scope(tag, next.run(request)).await;
+        if let Ok(Some((tag, personal))) = tokio::time::timeout(Duration::from_millis(750), availability).await {
+            return AVAILABLE.scope(tag, PERSONAL_AVAILABLE.scope(personal, next.run(request))).await;
         }
     }
     next.run(request).await
@@ -372,12 +415,13 @@ enum TurnStatus {
 
 async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<AssistantGateway>>, headers: HeaderMap) -> Response {
     let result = async {
-        let staff = admit(&state, &headers).await?;
-        let thread = gateway.thread(&staff.session, true)?;
+        let staff = admit_current(&state, &headers, &gateway).await?;
+        let thread = gateway.thread(&staff, true)?;
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         thread.ensure_current()?;
         thread.check_matter(&gateway, &headers, &staff).await?;
         thread.check_context(&state, &headers, &staff).await?;
+        confirm_access(&state, &headers, &gateway, &staff).await?;
         Ok(render(&thread, "", &gateway))
     }
     .await;
@@ -394,9 +438,9 @@ async fn send(
         if !exact_origin(&headers, &state.expected_hostname) {
             return Err(StatusCode::FORBIDDEN);
         }
-        let staff = admit(&state, &headers).await?;
+        let staff = admit_current(&state, &headers, &gateway).await?;
         let Form(form) = form.map_err(|_| StatusCode::BAD_REQUEST)?;
-        let thread = gateway.thread(&staff.session, false)?;
+        let thread = gateway.thread(&staff, false)?;
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         thread.ensure_current()?;
         if form.thread != thread.id || form.request != thread.request || form.revision != thread.revision {
@@ -674,8 +718,8 @@ async fn select_field(
         if !exact_origin(&headers, &state.expected_hostname) {
             return Err(StatusCode::FORBIDDEN);
         }
-        let staff = admit(&state, &headers).await?;
-        let thread = gateway.thread(&staff.session, true)?;
+        let staff = admit_current(&state, &headers, &gateway).await?;
+        let thread = gateway.thread(&staff, true)?;
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         let context = context::DraftContext::open(&state, &headers, &staff.actor, selection).await?;
         confirm_access(&state, &headers, &gateway, &staff).await?;

@@ -679,7 +679,7 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let recordings = capture::settings_section(&s, user_id).await;
+    let recordings = format!("{}{}", capture::settings_section(&s, user_id).await, assistant_plugin::personal_settings_link(&token));
     // Admins get the same Settings directory here (rendered, not redirected:
     // shell navigation fetches with redirect:error). Staff keep the ordinary
     // placeholder and gain no administrator access.
