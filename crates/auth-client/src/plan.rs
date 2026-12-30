@@ -49,13 +49,13 @@ where
 }
 
 impl PlanSnapshot {
-    pub(crate) fn validate(self) -> Result<Self, PlanError> {
-        let free = self.limit == Some(5) && self.remaining == Some(5_u64.saturating_sub(self.used));
+    pub(crate) fn validate(self, product: PlanProduct) -> Result<Self, PlanError> {
+        let uncapped = self.limit.is_none() && self.remaining.is_none();
+        let free =
+            (self.limit == Some(5) && self.remaining == Some(5_u64.saturating_sub(self.used))) || (matches!(product, PlanProduct::Share) && uncapped);
         let valid_plan = match self.plan {
             PlanKind::Free => free && self.entitlement_expires_at.is_none(),
-            PlanKind::Active => {
-                self.limit.is_none() && self.remaining.is_none() && self.entitlement_expires_at.is_some_and(|expiry| expiry > self.observed_at)
-            }
+            PlanKind::Active => uncapped && self.entitlement_expires_at.is_some_and(|expiry| expiry > self.observed_at),
             PlanKind::Expired => free && self.entitlement_expires_at.is_some_and(|expiry| expiry > 0 && expiry <= self.observed_at),
         };
         if self.observed_at <= 0 || self.resets_at <= self.observed_at || !valid_plan {
@@ -93,7 +93,7 @@ impl PlanClient {
 
     pub fn read(&self, staff: &Delegated) -> Result<PlanSnapshot, PlanError> {
         self.check(staff)?;
-        self.transport.product_plan(&staff.token, None)
+        self.transport.product_plan(self.product, &staff.token, None)
     }
 
     pub fn activate(&self, staff: &Delegated, receipt: &str) -> Result<PlanSnapshot, PlanError> {
@@ -101,7 +101,7 @@ impl PlanClient {
         if receipt.is_empty() || receipt.len() > 4096 {
             return Err(PlanError::ReceiptRefused);
         }
-        self.transport.product_plan(&staff.token, Some(receipt))
+        self.transport.product_plan(self.product, &staff.token, Some(receipt))
     }
 
     fn check(&self, staff: &Delegated) -> Result<(), PlanError> {
@@ -154,15 +154,17 @@ mod tests {
             let parsed: Result<PlanSnapshot, _> = serde_json::from_value(vector.response);
             match vector.expected.as_str() {
                 "valid" => {
-                    let snapshot =
-                        parsed.unwrap_or_else(|e| panic!("{}: {e}", vector.name)).validate().unwrap_or_else(|e| panic!("{}: {e:?}", vector.name));
+                    let snapshot = parsed
+                        .unwrap_or_else(|e| panic!("{}: {e}", vector.name))
+                        .validate(PlanProduct::Share)
+                        .unwrap_or_else(|e| panic!("{}: {e:?}", vector.name));
                     for (module, name) in all.iter().zip(names) {
                         assert_eq!(snapshot.has_module(*module), vector.has_module.as_ref().unwrap()[name], "{}: {name}", vector.name);
                     }
                 }
                 "invalid" => {
                     let refused = match parsed {
-                        Ok(snapshot) => snapshot.validate().is_err(),
+                        Ok(snapshot) => snapshot.validate(PlanProduct::Share).is_err(),
                         Err(_) => true,
                     };
                     assert!(refused, "expected refusal: {}", vector.name);
@@ -170,6 +172,19 @@ mod tests {
                 other => panic!("unknown expected: {other}"),
             }
         }
+    }
+
+    #[test]
+    fn uncapped_free_snapshot_is_valid_for_share_only() {
+        let response = r#"{
+            "plan":"free","used":6,"limit":null,"remaining":null,
+            "resets_at":2000000000,"observed_at":1000000000,
+            "entitlement_expires_at":null,"modules":[{"module":"share","state":"free"}]
+        }"#;
+        let snapshot: PlanSnapshot = serde_json::from_str(response).unwrap();
+        assert!(snapshot.has_module(ModuleId::Share));
+        assert!(snapshot.clone().validate(PlanProduct::Share).is_ok());
+        assert_eq!(snapshot.validate(PlanProduct::Sign), Err(PlanError::InvalidResponse));
     }
 
     #[test]

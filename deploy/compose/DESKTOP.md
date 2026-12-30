@@ -86,7 +86,8 @@ Share sender**.
 Recipients open the link in a browser. They do not need Tailscale. A new public
 address can take up to 10 minutes to work.
 
-The Free plan permits 5 publications in each calendar month (UTC) for the firm.
+The Free plan has no monthly publication limit for files or notes. Share records
+monthly usage and still applies upload and recipient protections.
 
 ## Use a paid Share plan
 

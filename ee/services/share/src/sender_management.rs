@@ -877,7 +877,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verification_opens_fixed_share_without_using_a_full_free_allowance() -> Test {
+    async fn verification_opens_fixed_share_without_counting_as_publication() -> Test {
         use chrono::Datelike;
         use std::collections::BTreeMap;
         let dir = tempfile::tempdir().map_err(ApiError::from)?;

@@ -24,6 +24,16 @@ code. A review of #311 against ADRs 0013 and 0014 found that the staff PWA
 called the authority after only a session check, so any active staff member
 could spend a code or bind the deployment credential.
 
+## Free Share amendment
+
+The owner-confirmed [free offer](https://github.com/lawyerlabs/linchpin-ops/issues/269)
+supersedes the Share publication cap in decisions 1 and 8. A provisioned Free
+deployment can publish files and notes without a monthly cap or paid receipt.
+Expiry of a Share grant returns to the same free publication policy. Share
+continues counting successful publications and enforcing operational limits.
+A current LM1 Share grant with an explicit monthly limit still applies its
+signed limit.
+
 ## Decision
 
 1. **Terms.** CAD $100 buys one year of Sign and Share for one deployment.

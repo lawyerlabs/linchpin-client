@@ -107,11 +107,12 @@ impl ModuleRow {
         match self.state {
             ModuleState::Included => usage == (None, None, None, None) && expiry.is_some_and(|e| e > observed_at),
             ModuleState::Expired => usage == (None, None, None, None) && expiry.is_some_and(|e| e > 0 && e <= observed_at),
+            ModuleState::Free if self.module == ModuleId::Share && usage == (None, None, None, None) => expiry.is_none(),
             ModuleState::Free | ModuleState::AllowanceUsed => {
                 let (Some(used), Some(limit), Some(remaining), Some(resets_at)) = usage else { return false };
                 limit > 0
-                    && used <= limit
-                    && remaining == limit - used
+                    && (used <= limit || self.module == ModuleId::Share)
+                    && remaining == limit.saturating_sub(used)
                     && resets_at > observed_at
                     && expiry.is_none()
                     && match self.state {

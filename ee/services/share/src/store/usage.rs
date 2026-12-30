@@ -1,4 +1,4 @@
-//! Deployment-wide quota, recorded in the same transaction as publication.
+//! Deployment-wide usage, recorded in the same transaction as publication.
 
 use super::entitlement::{GrantSource, Observation, PlanStatus, observe_entitlement};
 use super::{Result, Store};
@@ -9,7 +9,7 @@ use rusqlite::{Transaction, params};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const FREE_LIMIT: u64 = 5;
+const LEGACY_FREE_LIMIT: u64 = 5;
 
 pub(super) struct PlanAuthority {
     deployment_id: String,
@@ -27,12 +27,39 @@ pub struct ShareUsageModules {
 pub struct ShareUsage {
     pub plan: PlanStatus,
     pub used: u64,
-    /// Absent for a current paid Share grant.
+    /// Legacy cap field. Share reports no cap here; explicit LM1 caps are in the module row.
     pub limit: Option<u64>,
     pub remaining: Option<u64>,
     pub resets_at: i64,
     pub observed_at: i64,
     pub entitlement_expires_at: Option<i64>,
+}
+
+impl ShareUsage {
+    pub(crate) fn legacy(mut self) -> Self {
+        if matches!(self.plan, PlanStatus::Free | PlanStatus::Expired) {
+            self.limit = Some(LEGACY_FREE_LIMIT);
+            self.remaining = Some(LEGACY_FREE_LIMIT.saturating_sub(self.used));
+        }
+        self
+    }
+}
+
+impl ShareUsageModules {
+    pub(crate) fn legacy(mut self) -> Self {
+        self.usage = self.usage.legacy();
+        // modules.v1 validates used <= limit. Keep the actual total in the
+        // top-level snapshot and project only the bounded allowance row.
+        if let Some(share) = self.modules.iter_mut().find(|row| row.module == linchpin_auth_client::entitlement::ModuleId::Share) {
+            if self.usage.plan == PlanStatus::Free {
+                *share = metered_row(&self.usage, LEGACY_FREE_LIMIT);
+            }
+            if let (Some(used), Some(limit)) = (share.used, share.limit) {
+                share.used = Some(used.min(limit));
+            }
+        }
+        self
+    }
 }
 
 impl Store {
@@ -62,8 +89,8 @@ impl Store {
         self.tx(|tx, now| plan.snapshot(tx, now).map(|(status, _, _)| status))
     }
 
-    /// Module-aware snapshot for `?capabilities=modules.v1`: the legacy
-    /// fields unchanged, plus one `share` row describing the effective
+    /// Module-aware snapshot with current Share semantics: the usage
+    /// fields plus one `share` row describing the effective
     /// grant. An uncapped grant reports `included`; a capped LM1 grant
     /// reports its monthly usage; Free and Expired keep their states.
     pub fn plan_usage_modules(&self) -> Result<ShareUsageModules> {
@@ -81,53 +108,29 @@ impl PlanAuthority {
     pub(super) fn snapshot(&self, tx: &Transaction<'_>, now: i64) -> Result<(ShareUsage, i64, Observation)> {
         let observation = observe_entitlement(tx, now, &self.deployment_id, |id| self.trusted_keys.get(id).copied())?;
         let plan = observation.status;
-        // Legacy responses keep legacy semantics: `limit` is only the Free
-        // allowance. A capped LM1 grant enforces through `observation`, not
-        // through this legacy field.
-        let limit = match plan {
-            PlanStatus::Free | PlanStatus::Expired => Some(FREE_LIMIT),
-            PlanStatus::Active => None,
-            PlanStatus::Unavailable => return Err(ErrorCode::ServiceUnavailable.into()),
-        };
+        if plan == PlanStatus::Unavailable {
+            return Err(ErrorCode::ServiceUnavailable.into());
+        }
         let date = DateTime::from_timestamp(now, 0).and_then(|now| now.date_naive().with_day(1)).ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
         let boundary = |date: chrono::NaiveDate| date.and_hms_opt(0, 0, 0).map(|midnight| midnight.and_utc().timestamp());
         let month_start = boundary(date).ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
         let resets_at = date.checked_add_months(Months::new(1)).and_then(boundary).ok_or(ApiError(ErrorCode::ServiceUnavailable))?;
         let used = tx.query_row("SELECT COUNT(*) FROM publication_usage WHERE month_start = ?1", [month_start], |row| row.get(0))?;
         Ok((
-            ShareUsage {
-                plan,
-                used,
-                limit,
-                remaining: limit.map(|limit| limit.saturating_sub(used)),
-                resets_at,
-                observed_at: now,
-                entitlement_expires_at: observation.expires_at,
-            },
+            ShareUsage { plan, used, limit: None, remaining: None, resets_at, observed_at: now, entitlement_expires_at: observation.expires_at },
             month_start,
             observation,
         ))
-    }
-
-    /// The monthly publication cap in force for the effective grant: the Free
-    /// allowance, an LM1 `monthly_limit`, or `None` when unlimited (LP2 or
-    /// an uncapped LM1 grant).
-    fn enforcement_limit(observation: &Observation) -> Option<u64> {
-        match observation.status {
-            PlanStatus::Free | PlanStatus::Expired => Some(FREE_LIMIT),
-            PlanStatus::Active => match observation.source {
-                GrantSource::Module => observation.monthly_limit,
-                _ => None,
-            },
-            PlanStatus::Unavailable => None,
-        }
     }
 
     /// The caller commits this transaction even on quota refusal so a verified
     /// time observation cannot be rolled back along with a denied publication.
     pub(super) fn record_publication(&self, tx: &Transaction<'_>, now: i64, share_id: &str) -> Result<bool> {
         let (status, month_start, observation) = self.snapshot(tx, now)?;
-        if Self::enforcement_limit(&observation).is_some_and(|limit| status.used >= limit) {
+        if observation.status == PlanStatus::Active
+            && observation.source == GrantSource::Module
+            && observation.monthly_limit.is_some_and(|limit| status.used >= limit)
+        {
             return Ok(false);
         }
         tx.execute("INSERT INTO publication_usage (share_id, month_start) VALUES (?1, ?2)", params![share_id, month_start])?;
@@ -136,39 +139,36 @@ impl PlanAuthority {
 }
 
 /// Build the single `share` row for a module-aware response. The row
-/// validates against `observed_at` by construction: usage fields are
-/// present exactly for Free, AllowanceUsed and capped LM1 grants.
+/// includes cap fields only for capped LM1 grants.
 fn module_row(usage: &ShareUsage, observation: &Observation) -> linchpin_auth_client::entitlement::ModuleRow {
     use linchpin_auth_client::entitlement::{ModuleId, ModuleRow, ModuleState};
-    let usage_fields = |limit: u64| {
-        let remaining = limit.saturating_sub(usage.used);
-        (
-            Some(usage.used),
-            Some(limit),
-            Some(remaining),
-            Some(usage.resets_at),
-            if remaining == 0 { ModuleState::AllowanceUsed } else { ModuleState::Free },
-        )
+    if observation.status == PlanStatus::Active
+        && observation.source == GrantSource::Module
+        && let Some(limit) = observation.monthly_limit.filter(|limit| *limit > 0)
+    {
+        return metered_row(usage, limit);
+    }
+    let (state, expires_at) = match observation.status {
+        PlanStatus::Active => (ModuleState::Included, observation.expires_at),
+        PlanStatus::Expired => (ModuleState::Expired, observation.expires_at),
+        PlanStatus::Free => (ModuleState::Free, None),
+        PlanStatus::Unavailable => (ModuleState::Unavailable, None),
     };
-    let (state, expires_at, used, limit, remaining, resets_at) = match observation.status {
-        PlanStatus::Active => match observation.source {
-            GrantSource::Module => match observation.monthly_limit {
-                Some(limit) if limit > 0 => {
-                    let (used, limit, remaining, resets_at, state) = usage_fields(limit);
-                    (state, None, used, limit, remaining, resets_at)
-                }
-                _ => (ModuleState::Included, observation.expires_at, None, None, None, None),
-            },
-            _ => (ModuleState::Included, observation.expires_at, None, None, None, None),
-        },
-        PlanStatus::Expired => (ModuleState::Expired, observation.expires_at, None, None, None, None),
-        PlanStatus::Free => {
-            let (used, limit, remaining, resets_at, state) = usage_fields(FREE_LIMIT);
-            (state, None, used, limit, remaining, resets_at)
-        }
-        PlanStatus::Unavailable => (ModuleState::Unavailable, None, None, None, None, None),
-    };
-    ModuleRow { module: ModuleId::Share, state, expires_at, used, limit, remaining, resets_at }
+    ModuleRow { module: ModuleId::Share, state, expires_at, used: None, limit: None, remaining: None, resets_at: None }
+}
+
+fn metered_row(usage: &ShareUsage, limit: u64) -> linchpin_auth_client::entitlement::ModuleRow {
+    use linchpin_auth_client::entitlement::{ModuleId, ModuleRow, ModuleState};
+    let remaining = limit.saturating_sub(usage.used);
+    ModuleRow {
+        module: ModuleId::Share,
+        state: if remaining == 0 { ModuleState::AllowanceUsed } else { ModuleState::Free },
+        expires_at: None,
+        used: Some(usage.used),
+        limit: Some(limit),
+        remaining: Some(remaining),
+        resets_at: Some(usage.resets_at),
+    }
 }
 
 /// Row for a verified non-`share` module grant. Chat and the gateway have no
