@@ -1,11 +1,12 @@
 //! Read-only research through the staff member's approved plugins.
 //! No document, conversation or provider credential belongs in a search.
 
-use super::assistant_plugin::mcp;
+use super::assistant_plugin::{AssistantGateway, mcp, synthesis};
 use super::plugin_pages::{Client, MAX_TEXT, Notice, Unread, Values, View, build_request, field_name, options_html, result_html};
 use super::plugins::alert;
 use super::ui::Button;
 use super::{AppState, exact_origin, gate, html_escape, session_tag};
+use axum::Extension;
 use axum::http::StatusCode;
 use axum::{
     Json, Router,
@@ -21,6 +22,7 @@ use linchpin_plugin_contract::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// A read action whose values are single fields. The other actions are on the page of the plugin.
 fn searches(manifest: &Manifest) -> impl Iterator<Item = (&str, &Action)> {
@@ -199,7 +201,7 @@ pub(super) fn response(result: Result<WireResult, Notice>, beside: impl Fn(&Wire
     }
 }
 
-const TAG: &str = "x-linchpin-session-tag";
+pub(super) const TAG: &str = "x-linchpin-session-tag";
 // A provider must opt in with a reviewed manifest. Older services omit the digest.
 const PROVIDERS: &[(&str, &str)] = &[
     ("firm.canlii", "8378ed18dd451ecaefa993101ab178239d1feaa1233870e378517e53794c6b66"),
@@ -209,8 +211,9 @@ pub(super) fn approved(package: &str, digest: &str) -> bool {
     PROVIDERS.contains(&(package, digest))
 }
 
-pub(super) fn routes() -> Router<AppState> {
-    Router::new().route("/app/research", get(discover).post(run).layer(DefaultBodyLimit::max(32 * 1024)))
+pub(super) fn routes(gateway: Option<Arc<AssistantGateway>>) -> Router<AppState> {
+    let routes = Router::new().route("/app/research", get(discover).post(run).layer(DefaultBodyLimit::max(32 * 1024)));
+    if let Some(gateway) = gateway { routes.layer(Extension(gateway)) } else { routes }
 }
 
 const ASSISTED: &str = "/app/research/assisted";
@@ -219,7 +222,7 @@ pub(super) fn assisted_routes() -> Router<AppState> {
     Router::new().route(ASSISTED, get(discover).post(run).layer(DefaultBodyLimit::max(32 * 1024)))
 }
 
-async fn client(s: &AppState, headers: &HeaderMap, query: Option<String>, post: bool) -> Result<(Client, String), StatusCode> {
+pub(super) async fn client(s: &AppState, headers: &HeaderMap, query: Option<String>, post: bool) -> Result<(Client, String), StatusCode> {
     if query.is_some() || ((post || headers.contains_key(header::ORIGIN)) && !exact_origin(headers, &s.expected_hostname)) {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -264,15 +267,27 @@ async fn run(
     headers: HeaderMap,
     path: MatchedPath,
     RawQuery(query): RawQuery,
+    gateway: Option<Extension<Arc<AssistantGateway>>>,
     Json(search): Json<Search>,
 ) -> Result<Response, StatusCode> {
     let (plugins, tag) = client(&s, &headers, query, true).await?;
     let result =
         if path.as_str() == ASSISTED { mcp::assisted(&s, &headers, &plugins, &search).await } else { lookup(&plugins, Scope::Panel, &search).await };
-    let reply = if headers.get("x-linchpin-research-draft").is_some_and(|v| v == "1") {
-        response(result, super::draft::research::insert)
+    let picker = if result.is_ok()
+        && headers.get("x-linchpin-research-sources").is_some_and(|v| v == "1")
+        && let Some(Extension(gateway)) = gateway
+    {
+        synthesis::picker(gateway, &s, &headers).await
     } else {
-        response(result, |_, _, _| String::new())
+        None
     };
+    let draft = headers.get("x-linchpin-research-draft").is_some_and(|v| v == "1");
+    let reply = response(result, |card, section, item| {
+        let mut buttons = if draft { super::draft::research::insert(card, section, item) } else { String::new() };
+        if let Some(button) = picker.as_ref().and_then(|p| p.button(&search, card, section, item)) {
+            buttons += &button;
+        }
+        buttons
+    });
     Ok(([(TAG, tag.as_str()), ("cache-control", "no-store")], Json(reply)).into_response())
 }

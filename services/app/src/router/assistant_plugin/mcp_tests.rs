@@ -311,7 +311,7 @@ impl ShareForward for SharedBackend {
                     "pane":[{"type":"text","id":"act","label":"Act"},{"type":"text","id":"provision","label":"Provision"},
                         {"type":"button","label":"Read","action":"read_provision"},{"type":"status","label":"Result","action":"read_provision"}],
                     "actions":[{"id":"read_provision","operation":"legalx.read_provision","inputs":["act","provision"],"effect":"read","result":"card/v1"}],
-                    "backend":{"type":"existing","secrets":[]},"link_hosts":[]},
+                    "backend":{"type":"existing","secrets":[]},"link_hosts":["example.org"]},
                     "destination":DESTINATION,"setup_required":false,"revision":"a".repeat(64),
                     "digest":"4fc91c7e0239729f910cfc6c94c2b2d8a948484ac9c9985944caafb445a66312"}),
                 )
@@ -329,7 +329,7 @@ impl ShareForward for SharedBackend {
         Ok(Reply {
             status: 200,
             body: serde_json::to_vec(&json!({"version":2,"result":{"type":"card/v1","title":"Synthetic Act",
-            "fields":[],"sections":[{"label":"Text","truncated":false,"items":[{"text":"Synthetic provision."}]}],
+            "fields":[],"sections":[{"label":"Text","truncated":false,"items":[{"text":"Synthetic provision.","url":"https://example.org/act"}]}],
             "source":{"name":"Synthetic","operation":"legalx.read_provision","fetched_at":"2026-12-23T10:00:00Z"}}}))
             .unwrap(),
         })
@@ -374,4 +374,71 @@ async fn shared_assisted_http_dispatches_only_approved_fields_and_discards_revok
     grants.revoke_on_call.store(true, Ordering::SeqCst);
     assert!(!send(body).await["html"].as_str().unwrap().contains("Synthetic provision."));
     assert_eq!(grants.calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn research_synthesis_binds_preview_to_the_ordered_sources_and_rechecks_grants() {
+    let grants = Arc::new(Grants::default());
+    grants.session.store(true, Ordering::SeqCst);
+    grants.plugin.store(true, Ordering::SeqCst);
+    let mut state = state(&grants);
+    Arc::get_mut(state.plugins.as_mut().unwrap()).unwrap().forward = Arc::new(SharedBackend(grants.clone()));
+    let mut key = tempfile::NamedTempFile::new().unwrap();
+    key.write_all(MCP_TOKEN.as_bytes()).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = calls.clone();
+    let runtime = Router::new().route(
+        "/v1/research",
+        post(move |Json(body): Json<Value>| async move {
+            seen.lock().unwrap().push(body.clone());
+            if body["mode"] == "preview" { Json(json!({"model":"local","deployment":"v1"})) } else { Json(json!({"answer":"Synthetic [1]"})) }
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, runtime).await.unwrap() });
+    let gateway = super::super::AssistantGateway::configured(
+        serde_json::from_value(json!({"origin":origin,"credential_file":key.path(),"saved_copies":false})).unwrap(),
+    )
+    .unwrap();
+    let app = crate::router::research::routes(Some(gateway.clone())).merge(super::super::routes(gateway)).with_state(state);
+    let send = async |path: &str, body: Value| {
+        let request = Request::post(path)
+            .header("host", HOST)
+            .header("origin", format!("https://{HOST}"))
+            .header("cookie", format!("__Host-auth-session={SESSION}"))
+            .header("x-linchpin-session-tag", crate::router::session_tag(SESSION))
+            .header("x-linchpin-research-sources", "1")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        (response.status(), serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap_or_default())
+    };
+    let (_, reply) = send(
+        "/app/research",
+        json!({"package":"firm.legalx","revision":"a".repeat(64),"action":"read_provision","values":{"f:act":"private-query","f:provision":"s. 2"}}),
+    )
+    .await;
+    let html = reply["html"].as_str().unwrap();
+    let id = html.split_once("data-research-select=\"").unwrap_or_else(|| panic!("{html}")).1.split('"').next().unwrap();
+    let path = "/app/research/synthesis";
+    let preview = json!({"mode":"preview","sources":[id]});
+    let memo = json!({"mode":"memo","sources":[id],"deployment":"v1"});
+    assert_eq!(send(path, memo.clone()).await.0, Code::CONFLICT);
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(send(path, preview.clone()).await.1["model"], "local");
+    assert!(calls.lock().unwrap()[0].get("excerpts").is_none());
+    assert_eq!(send(path, json!({"mode":"memo","sources":[id],"deployment":"v2"})).await.0, Code::CONFLICT);
+    assert_eq!(send(path, preview.clone()).await.0, Code::OK);
+    assert_eq!(send(path, memo.clone()).await.1["answer"], "Synthetic [1]");
+    assert_eq!(send(path, memo.clone()).await.0, Code::CONFLICT);
+    let sent = calls.lock().unwrap()[2].clone();
+    assert_eq!(sent["excerpts"], json!(["Synthetic — Synthetic Act\nText: Synthetic provision."]));
+    assert!(!sent.to_string().contains("private-query"));
+    assert_eq!(send(path, preview).await.0, Code::OK);
+    grants.plugin.store(false, Ordering::SeqCst);
+    assert_eq!(send(path, memo).await.0, Code::FORBIDDEN);
+    assert_eq!(calls.lock().unwrap().len(), 4);
+    task.abort();
 }

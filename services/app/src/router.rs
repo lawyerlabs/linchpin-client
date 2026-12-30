@@ -388,7 +388,7 @@ pub fn routes_with_assistant_admin(
         .merge(people::routes())
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
-        .merge(research::routes())
+        .merge(research::routes(assistant.clone()))
         .merge(draft::routes())
         .merge(finance::routes());
     let app = if assistant.is_none() {
@@ -2332,7 +2332,7 @@ fn admin_nav(current: &str) -> String {
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
     let mut placed = chat::placements(shell, current).unwrap_or_else(|| shell.clone());
     assistant_plugin::placement(&mut placed, current);
-    if placed.plugins && placed.tag.is_some() {
+    if placed.plugins && placed.tag.is_some() && current != "draft-item" {
         placed.app_tools.push(RESEARCH_TOOL);
     }
     let shell = &placed;

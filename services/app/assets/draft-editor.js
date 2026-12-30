@@ -106,6 +106,7 @@ async function call(name, body) {
 function lock() {
   if (locked) { return; }
   locked = true;
+  root.dispatchEvent(new Event("draft-lock"));
   fields.hidden = true;
   byId('draft-locked').hidden = false;
   byId('draft-unlock').focus();
@@ -117,6 +118,7 @@ function leave() {
   pending = null;
   dirty = unapplied = caseEdited = conflict = false;
   delete document.body.dataset.busy;
+  root.dispatchEvent(new Event("draft-lock"));
   root.remove();
   location.replace('/app/');
 }
@@ -125,7 +127,8 @@ async function unlock() {
   const state = byId('draft-locked-state');
   state.textContent = 'Checking…';
   try {
-    await call('person', {});
+    const person = await call('person', {});
+    root.dispatchEvent(new CustomEvent('draft-unlock', {detail: person.tag}));
   } catch (fault) {
     state.textContent = fault.code === 'signed_out' ? 'You are not signed in yet.' : fault.message;
     return;
@@ -346,6 +349,7 @@ async function research(button) {
     let place = shown && shown.querySelector('[data-research-result]');
     if (!place) { place = document.createElement('div'); place.tabIndex = -1; byId('draft-research').prepend(place); }
     place.innerHTML = reply.html;
+    if (readOnly) { place.querySelectorAll("[data-research-insert]").forEach((button) => button.remove()); }
     researchState('');
     place.focus();
   } catch (fault) {
@@ -382,7 +386,11 @@ async function insertCitation(button) {
   if (old >= 0) { sources.splice(old, 1); }
   sources.push({name, url, fetched_at: fetched});
   say('The citation is in the document.');
-  if (panel) { document.querySelector('[aria-controls="tool-research"][aria-expanded="true"]')?.click(); }
+  if (panel) {
+    panel.dispatchEvent(new Event('citation-inserted'));
+    canvas.focus();
+    return;
+  }
   showText('.product-tools');
 }
 

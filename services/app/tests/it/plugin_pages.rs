@@ -335,8 +335,10 @@ fn the_shell_script_never_submits_a_form() {
     for absent in [".submit(", "requestSubmit", "sendBeacon", "XMLHttpRequest"] {
         assert!(!script.contains(absent), "{absent}");
     }
-    // Its one fetch is for the Share and Sign workspaces.
-    assert_eq!(script.matches("fetch(").count(), 1);
+    // Only workspace navigation and the host's Research routes may use fetch.
+    let targets: Vec<_> = script.split("fetch(").skip(1).map(|call| call.split_once(',').unwrap().0).collect();
+    assert_eq!(targets, ["'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]);
+    assert!(script.contains("var assisted = '/app/research/assisted';"));
     assert!(!script.contains("/app/plugins"));
 }
 

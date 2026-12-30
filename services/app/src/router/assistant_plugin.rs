@@ -21,6 +21,7 @@ mod matter;
 pub(super) mod mcp;
 mod personal;
 mod proposal;
+pub(super) mod synthesis;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -61,6 +62,7 @@ pub struct AssistantGateway {
     register: Option<Arc<matter::Register>>,
     research: Option<Arc<mcp::Module>>,
     sessions: Sessions,
+    selections: synthesis::Selections,
     personal_pending: Mutex<HashMap<String, personal::Pending>>,
     generations: Mutex<HashMap<String, u64>>,
     workers: tokio::sync::Semaphore,
@@ -85,6 +87,7 @@ impl AssistantGateway {
             register: None,
             research: mcp::configured(),
             sessions: Mutex::default(),
+            selections: Default::default(),
             personal_pending: Mutex::default(),
             generations: Mutex::default(),
             workers: tokio::sync::Semaphore::new(4),
@@ -105,6 +108,7 @@ impl AssistantGateway {
     }
 
     fn invalidate_actor(&self, actor: &str) -> Result<(), StatusCode> {
+        self.selections.forget(actor)?;
         let mut generations = self.generations.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
         let generation = generations.entry(actor.to_owned()).or_default();
         *generation = generation.checked_add(1).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
@@ -241,6 +245,7 @@ async fn confirm_access(state: &AppState, headers: &HeaderMap, gateway: &Assista
 pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
     let app = Router::new()
         .route(PANEL, get(open).post(send))
+        .route("/app/research/synthesis", axum::routing::post(synthesis::submit))
         .merge(super::research::assisted_routes())
         .merge(mcp::routes(gateway.research.clone()))
         .merge(personal::routes());

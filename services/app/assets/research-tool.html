@@ -5,5 +5,24 @@
   <button type="button" class="soft-button" data-research-refresh hidden>Reload providers</button>
   <div class="field" hidden><label for="research-provider">Provider</label><select id="research-provider"></select></div>
   <div class="field" hidden><label for="research-action">Action</label><select id="research-action"></select></div>
-  <div data-research-content></div>
+  <div class="plugin-result" data-research-content></div>
+  <section data-research-sources aria-labelledby="research-sources-heading" hidden>
+    <h3 id="research-sources-heading" tabindex="-1">Selected sources</h3>
+    <p>Provider excerpts are unverified. They may be summaries, not court text. Check the linked sources.</p>
+    <ul class="plugin-value" data-research-list></ul>
+    <p role="status" data-research-progress></p>
+    <button type="button" class="soft-button" data-research-preview>Review model destination</button>
+    <div data-research-confirm hidden>
+      <p>Send only the numbered excerpts and source identifiers above to the approved local model <strong data-research-model></strong>?</p>
+      <p>Select exactly two sources to compare them.</p>
+      <button type="button" class="soft-button" data-research-mode="compare">Send to compare</button>
+      <button type="button" class="soft-button" data-research-mode="memo">Send for a sourced memorandum</button>
+    </div>
+    <button type="button" class="quiet-button" data-research-cancel>Cancel and clear sources</button>
+    <div data-research-answer hidden>
+      <h4 tabindex="-1">Unverified model response</h4>
+      <p>Evidence may be incomplete. Treat claims without supporting citations as unsupported and check every citation.</p>
+      <p class="plugin-value" data-research-text></p>
+    </div>
+  </section>
 </section>

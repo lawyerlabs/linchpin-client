@@ -594,6 +594,33 @@ def shared_research(desk):
     desk.notes.append(f"{len(results)} exact requests and staff audit entries, no terms in audit.")
 
 
+def research_session(desk):
+    """A shared panel must preserve Draft's leave prompt and clear its results on session lock."""
+    context, page = create(desk)
+    type_text(page, "LOCKEDEDIT")
+    with page.expect_event("dialog", timeout=5000) as prompt:
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator('.app-rail a[href="/app/"]').click(no_wait_after=True)
+    assert prompt.value.type == "beforeunload"
+    assert "LOCKEDEDIT" in editor_text(page)
+    launch = open_research(page)
+    lookup(page, "firm.canlii", "research_case")
+    context.clear_cookies()
+    page.locator("#draft-save").click()
+    expect(page.locator("#draft-locked")).to_be_visible()
+    expect(page.locator("#tool-research")).to_be_hidden()
+    expect(launch).to_be_hidden()
+    expect(page.locator("#tool-research [data-research-content]")).to_be_empty()
+    desk.sign_in(context)
+    page.locator("#draft-unlock").click()
+    expect(page.locator("#draft-locked")).to_be_hidden()
+    expect(page.locator("#draft-state")).to_contain_text(re.compile("^Saved"), timeout=60_000)
+    assert "LOCKEDEDIT" in editor_text(page)
+    open_research(page)
+    expect(page.locator('[data-research-field="f:case_id"]')).to_have_value("")
+    expect(page.locator("#tool-research [data-research-insert]")).to_have_count(0)
+
+
 def shared_insertion(desk, package, action):
     """Inserting a reviewed result is one editor change, including its provenance."""
     _, page = create(desk)
@@ -612,6 +639,7 @@ def shared_insertion(desk, package, action):
     type_text(page, "MYWORDS")
     insert.click()
     until(page, lambda: "MYWORDS" + text in inner_text(page), "the approved citation did not land at the cursor", 20)
+    expect(panel).to_be_hidden()
     save(page)
     tool(page, "To finish")
     expect(sources).to_have_attribute("href", link)
@@ -1366,6 +1394,7 @@ PARTS = {
 
 SHARED_RESEARCH = {
     "shared-research": shared_research,
+    "research-session": research_session,
     "insert-canlii": lambda desk: shared_insertion(desk, "firm.canlii", "research_case"),
     "insert-legalx": lambda desk: shared_insertion(desk, "firm.legalx", "case_brief"),
 }
