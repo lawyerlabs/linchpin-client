@@ -287,7 +287,7 @@ fn shell() -> Shell {
 
 mod chat;
 
-const SCREENS: [(&str, &str); 11] = [
+const SCREENS: [(&str, &str); 13] = [
     ("parts", "All parts"),
     ("chat", "Chat walkthrough"),
     ("chat-draft", "Assistant in Draft"),
@@ -299,6 +299,8 @@ const SCREENS: [(&str, &str); 11] = [
     ("convert-pdf", "Convert: PDF result"),
     ("convert-word", "Convert: Word result"),
     ("plugin", "Manage a plugin"),
+    ("personal-ai", "My AI connections"),
+    ("firm-ai", "Firm AI"),
 ];
 
 /// A page of the app with the real frame. The modules of Sign and Share do not run here, so their pages start open.
@@ -326,6 +328,8 @@ fn screen(name: &str) -> Option<Response> {
             ("chat", chat::example(name))
         }
         "plugin" => ("/app/admin/plugins", super::plugins::example()),
+        "personal-ai" => ("settings", super::assistant_plugin::personal_example()),
+        "firm-ai" => ("/app/admin/ai", super::assistant_admin::catalogue_example()),
         _ => return None,
     };
     // Without its module, the note that a page needs JavaScript would stay.
@@ -352,6 +356,9 @@ async fn view(Path((scheme, name)): Path<(String, String)>) -> Response {
     let body = String::from_utf8_lossy(&body).replace("href=\"/app/shell.css\"", &format!("href=\"/view/{scheme}/shell.css\""));
     // The overview shows the pages in frames. The app forbids that.
     head.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"));
+    if matches!(name.as_str(), "personal-ai" | "firm-ai") {
+        head.headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("form-action 'none'"));
+    }
     head.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(head, body.into())
 }
@@ -423,6 +430,11 @@ mod tests {
             let (status, body) = get(&format!("/view/dark/{name}")).await;
             assert_eq!(status, StatusCode::OK);
             assert!(body.contains("class=\"app-rail\"") && body.contains("href=\"/view/dark/shell.css\""), "{name}");
+        }
+        for name in ["personal-ai", "firm-ai"] {
+            let (_, body) = get(&format!("/view/light/{name}")).await;
+            assert!(body.contains(r#"class="list-table"#), "{name}");
+            assert!(body.matches(r#"class="main-button"#).count() <= 1, "{name}");
         }
         let (_, sign) = get("/view/light/sign").await;
         assert!(sign.contains("id=\"sign-workspace\">"), "without its module the workspace must start open");
