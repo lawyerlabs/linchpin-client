@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod assistant_copies;
 mod context;
 mod matter;
-mod mcp;
+pub(super) mod mcp;
 mod personal;
 mod proposal;
 use std::{
@@ -239,7 +239,11 @@ async fn confirm_access(state: &AppState, headers: &HeaderMap, gateway: &Assista
 }
 
 pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
-    let app = Router::new().route(PANEL, get(open).post(send)).merge(mcp::routes(gateway.research.clone())).merge(personal::routes());
+    let app = Router::new()
+        .route(PANEL, get(open).post(send))
+        .merge(super::research::assisted_routes())
+        .merge(mcp::routes(gateway.research.clone()))
+        .merge(personal::routes());
     let app = if context::enabled() { app.route(DRAFT_CONTEXT, axum::routing::post(select_field)) } else { app };
     let app = if gateway.saved_copies { app.route(assistant_copies::PATH, get(assistant_copies::open).post(assistant_copies::change)) } else { app };
     app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
@@ -272,7 +276,8 @@ pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<Assistant
         && path.starts_with("/app/")
         && !path.contains('.')
         && !path.contains("/api/")
-        && !path.starts_with(PANEL);
+        && !path.starts_with(PANEL)
+        && !path.starts_with("/app/research");
     if (page || editor) && host_ok(headers, &state.expected_hostname) {
         let availability = async {
             let staff = admit_current(&state, headers, &gateway).await.ok()?;
@@ -720,7 +725,15 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             .collect();
         format!("<details><summary>Review sample excerpts</summary><dl>{rows}</dl></details>")
     });
-    let research = if gateway.research.is_some() { format!(r#"<p><a href="{}">Search Research</a></p>"#, mcp::SEARCH) } else { String::new() };
+    let legacy = if gateway.research.is_some() { format!(r#"<a href="{}">Search Research</a>"#, mcp::SEARCH) } else { String::new() };
+    let research = format!(
+        r#"<div data-research-legacy>{legacy}</div>
+        <details data-research-proposal hidden><summary>Propose a lookup</summary>
+        <p>Enter only the terms you want to review. No chat or document text is included.</p>
+        <div class="field"><label for="assistant-lookup">Provider and action</label><select id="assistant-lookup"></select></div>
+        <div data-research-inputs></div>{}</details>"#,
+        Button::soft("Review in Research")
+    );
     let matter = if gateway.register.is_some() { matter::controls(thread.matter.as_ref(), &fields) } else { String::new() };
     let proposal = proposal::controls(thread);
     let copies = if gateway.saved_copies && thread.context.is_none() { assistant_copies::controls(thread) } else { String::new() };

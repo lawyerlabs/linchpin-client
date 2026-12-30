@@ -277,3 +277,101 @@ async fn explicit_research_search_requires_session_and_current_grants_at_the_htt
     assert_eq!(grants.calls.lock().unwrap().iter().filter(|rpc| rpc["method"] == "tools/call").count(), 2);
     task.abort();
 }
+
+#[tokio::test]
+async fn shared_research_requires_an_active_session_and_gateway_grant() {
+    let grants = Arc::new(Grants::default());
+    let state = state(&grants);
+    let mut headers = HeaderMap::new();
+    headers.insert("host", HOST.parse().unwrap());
+    headers.insert("cookie", format!("__Host-auth-session={SESSION}").parse().unwrap());
+    assert!(!permitted(&state, &headers).await);
+    grants.session.store(true, Ordering::SeqCst);
+    assert!(!permitted(&state, &headers).await);
+    grants.gateway.store(true, Ordering::SeqCst);
+    assert!(permitted(&state, &headers).await);
+    grants.gateway.store(false, Ordering::SeqCst);
+    assert!(!permitted(&state, &headers).await);
+}
+
+struct SharedBackend(Arc<Grants>);
+impl ShareForward for SharedBackend {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        assert_eq!(request.bearer, PLUGIN_TOKEN);
+        if request.path == super::super::ACCESS {
+            return Ok(Reply { status: 204, body: vec![] });
+        }
+        let path = "/staff/v1/plugins/firm.legalx";
+        if request.path == path {
+            let data = if self.0.plugin.load(Ordering::SeqCst) {
+                (
+                    200,
+                    json!({"manifest": {"schema":2,"id":"firm.legalx","version":"0.1.2","label":"LegalX",
+                    "apps":["plugins","draft"],"service":"firm-legalx",
+                    "pane":[{"type":"text","id":"act","label":"Act"},{"type":"text","id":"provision","label":"Provision"},
+                        {"type":"button","label":"Read","action":"read_provision"},{"type":"status","label":"Result","action":"read_provision"}],
+                    "actions":[{"id":"read_provision","operation":"legalx.read_provision","inputs":["act","provision"],"effect":"read","result":"card/v1"}],
+                    "backend":{"type":"existing","secrets":[]},"link_hosts":[]},
+                    "destination":DESTINATION,"setup_required":false,"revision":"a".repeat(64),
+                    "digest":"4fc91c7e0239729f910cfc6c94c2b2d8a948484ac9c9985944caafb445a66312"}),
+                )
+            } else {
+                (403, json!({"version":2,"error":{"code":"not_authorized"}}))
+            };
+            return Ok(Reply { status: data.0, body: serde_json::to_vec(&data.1).unwrap() });
+        }
+        assert_eq!(request.path, format!("{path}/actions/read_provision"));
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        self.0.calls.lock().unwrap().push(body);
+        if self.0.revoke_on_call.load(Ordering::SeqCst) {
+            self.0.gateway.store(false, Ordering::SeqCst);
+        }
+        Ok(Reply {
+            status: 200,
+            body: serde_json::to_vec(&json!({"version":2,"result":{"type":"card/v1","title":"Synthetic Act",
+            "fields":[],"sections":[{"label":"Text","truncated":false,"items":[{"text":"Synthetic provision."}]}],
+            "source":{"name":"Synthetic","operation":"legalx.read_provision","fetched_at":"2026-12-23T10:00:00Z"}}}))
+            .unwrap(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn shared_assisted_http_dispatches_only_approved_fields_and_discards_revoked_results() {
+    let grants = Arc::new(Grants::default());
+    grants.session.store(true, Ordering::SeqCst);
+    grants.gateway.store(true, Ordering::SeqCst);
+    grants.plugin.store(true, Ordering::SeqCst);
+    let mut state = state(&grants);
+    let plugins = Arc::get_mut(state.plugins.as_mut().unwrap()).unwrap();
+    plugins.forward = Arc::new(SharedBackend(grants.clone()));
+    let app = crate::router::research::assisted_routes().with_state(state);
+    let body =
+        json!({"package":"firm.legalx","revision":"a".repeat(64),"action":"read_provision", "values":{"f:act":"synthetic-act","f:provision":"s. 1"}});
+    let send = async |body: Value| {
+        let request = Request::post("/app/research/assisted")
+            .header("host", HOST)
+            .header("origin", format!("https://{HOST}"))
+            .header("cookie", format!("__Host-auth-session={SESSION}"))
+            .header("x-linchpin-session-tag", crate::router::session_tag(SESSION))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), Code::OK);
+        serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 32768).await.unwrap()).unwrap()
+    };
+    let success = send(body.clone()).await;
+    assert!(success["html"].as_str().unwrap().contains("Synthetic provision."), "{success}");
+    assert_eq!(grants.calls.lock().unwrap()[0]["inputs"], json!({"act":"synthetic-act","provision":"s. 1"}));
+    let mut url = body.clone();
+    url["values"]["f:act"] = json!("https://example.invalid");
+    assert!(!send(url).await["html"].as_str().unwrap().contains("Synthetic provision."));
+    let mut hidden = body.clone();
+    hidden["values"]["f:hidden"] = json!("not approved");
+    assert!(!send(hidden).await["html"].as_str().unwrap().contains("Synthetic provision."));
+    assert_eq!(grants.calls.lock().unwrap().len(), 1);
+    grants.revoke_on_call.store(true, Ordering::SeqCst);
+    assert!(!send(body).await["html"].as_str().unwrap().contains("Synthetic provision."));
+    assert_eq!(grants.calls.lock().unwrap().len(), 2);
+}

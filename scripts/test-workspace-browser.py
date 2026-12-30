@@ -31,6 +31,7 @@ class State:
     plugin_requests = ()
     tools = False
     research = False
+    assistant = False
     # The answer of the app about the plugins of this person. None is a fault.
     plugin_apps = '["sign"]'
     items = False
@@ -106,6 +107,11 @@ def render(path, state, query=""):
         button = "<button type='button' hidden aria-controls='tool-research' class='{}'>Research</button>"
         more = "<ul class='rail-tools'><li>" + button.format("rail-tool") + "</li></ul>"
         item = "<li class='strip-desktop-tool'>" + button.format("strip-button") + "</li>"
+        if state.assistant:
+            panel += ("<section class='tool-panel' id='tool-assistant' aria-label='Assistant' hidden>"
+                      "<div class='product-panel-heading'><h2 tabindex='-1'>Assistant</h2></div>"
+                      "<iframe name='assistant-panel' src='/app/assistant/panel'></iframe></section>")
+            item += item.replace("tool-research", "tool-assistant").replace(" hidden", "").replace("Research", "Assistant")
         tools = panel + tools.replace("</ul>", item + "</ul>")
     return (f"<!doctype html><html lang='en'><head><title>{PLACES[path]}</title><script src='/app/shell.js' defer></script></head><body>"
             f"<p id='update' hidden><button id='update-now'></button></p><p id='net' role='status'></p>"
@@ -519,6 +525,63 @@ def shared_research(page, origin, state):
     assert more.evaluate("e => e === document.activeElement") and len(posts) == 2
 
 
+def assisted_research(page, origin, state):
+    state.tools = state.research = state.assistant = True
+    sent = []
+    headers = {"X-Linchpin-Session-Tag": state.session}
+    panel = page.locator("#tool-research")
+    chat = page.frame_locator('iframe[name="assistant-panel"]')
+    frame = """<textarea aria-label="Question"></textarea>
+        <a data-research-legacy>Search Research</a>
+        <details data-research-proposal hidden><summary>Propose a lookup</summary>
+        <select></select><div data-research-inputs></div><button>Review in Research</button></details>"""
+    actions = """<section data-research-plugin="sample" data-revision="v2"><h3>Sample</h3>
+        <div class="field"><label>Database<input data-research-field="f:db"></label></div>
+        <div class="field"><label>Case<input data-research-field="f:id"></label></div>
+        <div class="field"><label>Terms<input data-research-field="f:q"></label></div>
+        <p><button data-research-run="find" data-inputs="f:q">Find</button></p>
+        <p><button data-research-run="read" data-inputs="f:db,f:id">Read</button> Sends to sample.example</p>
+        <div data-research-result tabindex="-1"></div></section>"""
+
+    def respond(route):
+        if route.request.method == "GET":
+            route.fulfill(body=actions, headers=headers)
+        else:
+            assert route.request.url == origin + "/app/research/assisted"
+            sent.append(route.request.post_data_json)
+            route.fulfill(json={"html": "<p>Sample result</p>", "changed": False}, headers=headers)
+
+    page.route("**/app/research**", respond)
+    page.route("**/app/assistant/panel", lambda route: route.fulfill(body=frame, content_type="text/html"))
+    page.goto(origin + "/app/")
+    page.locator('.strip-app-tools [aria-controls="tool-assistant"]').click()
+    question = chat.get_by_label("Question")
+    question.fill("Private words")
+    chat.get_by_text("Propose a lookup").click()
+    assert chat.get_by_text("Search Research").is_hidden()
+    chat.get_by_label("Terms").fill("discard")
+    chat.get_by_text("Review in Research").click()
+    assert panel.get_by_label("Terms").input_value() == "discard"
+    panel.get_by_text("Cancel and return to Assistant").click()
+    assert not sent and question.input_value() == "Private words"
+    chat.locator("select").select_option(index=1)
+    chat.get_by_label("Database").fill("abc")
+    chat.get_by_label("Case").fill("abc1")
+    chat.get_by_text("Review in Research").click()
+    assert not sent and "sample.example" in panel.inner_text()
+    assert panel.get_by_label("Case").input_value() == "abc1" and panel.get_by_label("Terms").is_hidden()
+    panel.get_by_label("Case").fill("abc2")
+    panel.get_by_role("button", name="Read", exact=True).click()
+    panel.get_by_text("Sample result").wait_for()
+    panel.get_by_text("Return to Assistant").click()
+    assert sent == [{"package": "sample", "revision": "v2", "action": "read", "values": {"f:db": "abc", "f:id": "abc2"}}]
+    assert question.input_value() == "Private words" and "Sample result" not in chat.locator("body").inner_text()
+    chat.get_by_text("Review in Research").click()
+    page.keyboard.press("Escape")
+    page.locator('.strip-app-tools [aria-controls="tool-research"]').click()
+    assert panel.get_by_label("Action").is_visible() and panel.locator("[data-research-back]").is_hidden()
+
+
 def plugins_learn_nothing(page, origin, state):
     state.tools = True
     page.goto(origin + "/app/sign")
@@ -714,7 +777,7 @@ def the_whole_row_opens_the_item(page, origin, state):
 
 
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
-         other_forms_block_a_switch, failed_start_offers_a_new_tab, a_failed_start_offers_reload, times_are_local, closed_rail_has_places, right_strip, shared_research,
+         other_forms_block_a_switch, failed_start_offers_a_new_tab, a_failed_start_offers_reload, times_are_local, closed_rail_has_places, right_strip, shared_research, assisted_research,
          the_bar_stays_as_the_person_left_it, the_phone_bar_has_five_places,
          plugins_learn_nothing, a_published_share_keeps_its_tools, rail_starts_closed_on_a_tablet, the_header_shows_its_title,
          a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text,

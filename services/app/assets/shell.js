@@ -235,6 +235,7 @@
         });
       }
       panel.hidden = !open;
+      if (!open) { panel.dispatchEvent(new Event('toolclosed')); }
       button.setAttribute('aria-expanded', String(open));
       var launch = document.querySelector('.rail-tools [aria-controls="' + panel.id + '"]');
       if (launch) { launch.setAttribute('aria-expanded', String(open)); }
@@ -392,6 +393,7 @@
       content.replaceChildren();
       [provider, action].forEach(function (menu) { menu.replaceChildren(); menu.parentNode.hidden = true; });
       retry.hidden = true;
+      back.hidden = true;
       if (!keepOpen) { show(false); }
     }
     function fields() { return Array.from(selected.querySelectorAll('[data-research-field]')); }
@@ -420,12 +422,21 @@
         options.method = 'POST';
         options.body = JSON.stringify(search);
       }
-      var response = await fetch('/app/research', options);
+      var response = await fetch(back.hidden ? '/app/research' : assisted, options);
       if (options.signal.aborted) { return null; }
       if ([204, 401, 403].includes(response.status)) { reset(); return null; }
       if (!response.ok) { throw new Error(); }
       if (response.headers.get(tag) !== session) { reset(); return null; }
       return search ? response.json() : response.text();
+    }
+    function populate() {
+      providers = Array.from(content.querySelectorAll('[data-research-plugin]'));
+      provider.replaceChildren(...providers.map(function (section) {
+        return new Option(section.querySelector('h3').textContent, section.dataset.researchPlugin);
+      }));
+      provider.parentNode.hidden = providers.length < 2;
+      if (providers.length) { chooseProvider(); }
+      else { state.textContent = 'No research providers could be loaded.'; retry.hidden = false; }
     }
     async function discover(event) {
       reset(!!event);
@@ -437,13 +448,7 @@
         if (loading.aborted) { return; }
         // Host-rendered controls, never HTML from a provider.
         content.innerHTML = html;
-        providers = Array.from(content.querySelectorAll('[data-research-plugin]'));
-        provider.replaceChildren(...providers.map(function (section) {
-          return new Option(section.querySelector('h3').textContent, section.dataset.researchPlugin);
-        }));
-        provider.parentNode.hidden = providers.length < 2;
-        if (providers.length) { chooseProvider(); }
-        else { state.textContent = 'No research providers could be loaded.'; retry.hidden = false; }
+        populate();
       } catch (_) {
         if (loading.aborted) { return; }
         state.textContent = 'Could not load research providers.';
@@ -457,6 +462,7 @@
       var inputs = fields().filter(function (field) { return !field.closest('.field').hidden; });
       var values = Object.fromEntries(inputs.map(function (field) { return [field.dataset.researchField, field.value]; }));
       clear();
+      if (!back.hidden) { back.textContent = 'Return to Assistant'; }
       state.textContent = 'Searching…';
       pending = new AbortController();
       var searching = pending.signal;
@@ -473,6 +479,86 @@
       } finally {
         if (!searching.aborted) { pending = null; }
       }
+    }
+    // The Assistant frame has no scripts. Build proposals from host-approved actions only.
+    // Nothing reads the conversation, and only the Research panel can dispatch a lookup.
+    var assistant = document.querySelector('#tool-assistant iframe[name="assistant-panel"]');
+    var back = panel.querySelector('[data-research-back]');
+    var assisted = '/app/research/assisted';
+    var attached;
+    async function connectAssistant() {
+      var doc = assistant.contentDocument;
+      var proposal = doc && doc.querySelector('[data-research-proposal]');
+      if (!proposal || attached === doc) { return; }
+      attached = doc;
+      var fallback = doc.querySelector('[data-research-legacy]');
+      var choices = proposal.querySelector('select');
+      var inputs = proposal.querySelector('[data-research-inputs]');
+      var review = proposal.querySelector('button');
+      proposal.hidden = true;
+      fallback.hidden = true;
+      inputs.replaceChildren();
+      choices.replaceChildren();
+      var source = document.createElement('div');
+      try {
+        var response = await fetch(assisted, {cache: 'no-store', redirect: 'error', headers: {[tag]: session}, signal: signal});
+        if (response.status === 204) { fallback.hidden = false; return; }
+        if (!response.ok || response.headers.get(tag) !== session) { return; }
+        source.innerHTML = await response.text();
+      } catch (_) { return; }
+      if (signal.aborted || doc !== assistant.contentDocument) { return; }
+      var actions = Array.from(source.querySelectorAll('[data-research-run]:not(:disabled)'));
+      if (!actions.length) { return; }
+      actions.forEach(function (button) {
+        var name = button.closest('[data-research-plugin]').querySelector('h3').textContent;
+        choices.add(new Option(name + ' — ' + button.textContent));
+      });
+      function pick() {
+        var button = actions[choices.selectedIndex];
+        var names = button.dataset.inputs.split(',');
+        var section = button.closest('[data-research-plugin]');
+        inputs.replaceChildren();
+        section.querySelectorAll('[data-research-field]').forEach(function (field) {
+          if (names.includes(field.dataset.researchField)) { inputs.append(field.closest('.field').cloneNode(true)); }
+        });
+      }
+      pick();
+      choices.addEventListener('change', pick, {signal: signal});
+      review.addEventListener('click', function () {
+        var button = actions[choices.selectedIndex];
+        var section = button.closest('[data-research-plugin]').cloneNode(true);
+        section.querySelectorAll('[data-research-run]').forEach(function (other) {
+          if (other.dataset.researchRun !== button.dataset.researchRun) { other.closest('p').remove(); }
+        });
+        reset(true);
+        back.textContent = 'Cancel and return to Assistant';
+        back.hidden = false;
+        content.append(section);
+        populate();
+        var values = Array.from(inputs.querySelectorAll('[data-research-field]'));
+        fields().forEach(function (field) {
+          var match = values.find(function (value) { return value.dataset.researchField === field.dataset.researchField; });
+          if (match) { field.value = match.value; }
+        });
+        pick();
+        show(true);
+        toolStrip.open(panel);
+        panel.querySelector('h2').focus();
+        state.textContent = 'Review the fields and destination. Nothing has been sent.';
+      }, {signal: signal});
+      proposal.hidden = false;
+    }
+    if (assistant) {
+      // A later direct search must never inherit an assisted dispatch.
+      panel.addEventListener('toolclosed', function () { if (!back.hidden) { discover(); } }, {signal: signal});
+      assistant.addEventListener('load', connectAssistant, {signal: signal});
+      connectAssistant();
+      back.addEventListener('click', function () {
+        discover();
+        toolStrip.open(assistant.closest('.tool-panel'));
+        var review = assistant.contentDocument.querySelector('[data-research-proposal] button');
+        (review || assistant).focus();
+      }, {signal: signal});
     }
     signal.addEventListener('abort', function () { reset(); });
     provider.addEventListener('change', chooseProvider, {signal: signal});

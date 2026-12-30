@@ -1,6 +1,7 @@
 //! Read-only research through the staff member's approved plugins.
 //! No document, conversation or provider credential belongs in a search.
 
+use super::assistant_plugin::mcp;
 use super::plugin_pages::{Client, MAX_TEXT, Notice, Unread, Values, View, build_request, field_name, options_html, result_html};
 use super::plugins::alert;
 use super::ui::Button;
@@ -8,7 +9,7 @@ use super::{AppState, exact_origin, gate, html_escape, session_tag};
 use axum::http::StatusCode;
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, RawQuery, State},
+    extract::{DefaultBodyLimit, MatchedPath, RawQuery, State},
     http::{HeaderMap, header},
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -144,13 +145,13 @@ fn plugin(view: &View, at: usize) -> String {
 }
 
 /// One search. These are all the fields that it can have.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Search {
-    package: String,
-    revision: String,
-    action: String,
-    values: Values,
+    pub(super) package: String,
+    pub(super) revision: String,
+    pub(super) action: String,
+    pub(super) values: Values,
 }
 
 /// Validate against a fresh staff view, never against actions supplied by the browser.
@@ -212,6 +213,12 @@ pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/app/research", get(discover).post(run).layer(DefaultBodyLimit::max(32 * 1024)))
 }
 
+const ASSISTED: &str = "/app/research/assisted";
+
+pub(super) fn assisted_routes() -> Router<AppState> {
+    Router::new().route(ASSISTED, get(discover).post(run).layer(DefaultBodyLimit::max(32 * 1024)))
+}
+
 async fn client(s: &AppState, headers: &HeaderMap, query: Option<String>, post: bool) -> Result<(Client, String), StatusCode> {
     if query.is_some() || ((post || headers.contains_key(header::ORIGIN)) && !exact_origin(headers, &s.expected_hostname)) {
         return Err(StatusCode::FORBIDDEN);
@@ -231,8 +238,11 @@ fn unavailable(why: Unread) -> StatusCode {
     }
 }
 
-async fn discover(State(s): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, StatusCode> {
+async fn discover(State(s): State<AppState>, headers: HeaderMap, path: MatchedPath, RawQuery(query): RawQuery) -> Result<Response, StatusCode> {
     let (plugins, tag) = client(&s, &headers, query, false).await?;
+    if path.as_str() == ASSISTED && !mcp::permitted(&s, &headers).await {
+        return Err(StatusCode::NO_CONTENT);
+    }
     let mut html = String::new();
     for entry in plugins.usable().await.map_err(unavailable)? {
         if !PROVIDERS.iter().any(|(id, _)| *id == entry.package) {
@@ -249,9 +259,16 @@ async fn discover(State(s): State<AppState>, headers: HeaderMap, RawQuery(query)
     Ok(([(TAG, tag.as_str()), ("cache-control", "no-store")], Html(html)).into_response())
 }
 
-async fn run(State(s): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery, Json(search): Json<Search>) -> Result<Response, StatusCode> {
+async fn run(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    path: MatchedPath,
+    RawQuery(query): RawQuery,
+    Json(search): Json<Search>,
+) -> Result<Response, StatusCode> {
     let (plugins, tag) = client(&s, &headers, query, true).await?;
-    let result = lookup(&plugins, Scope::Panel, &search).await;
+    let result =
+        if path.as_str() == ASSISTED { mcp::assisted(&s, &headers, &plugins, &search).await } else { lookup(&plugins, Scope::Panel, &search).await };
     let reply = if headers.get("x-linchpin-research-draft").is_some_and(|v| v == "1") {
         response(result, super::draft::research::insert)
     } else {

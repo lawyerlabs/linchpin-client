@@ -88,20 +88,8 @@ impl Module {
 
     async fn admit(&self, s: &AppState, headers: &HeaderMap) -> Result<AdmissionStamp, ToolError> {
         let check = async {
-            let key = authorize(s, headers).await.map_err(|code| match code {
-                Code::UNAUTHORIZED | Code::FORBIDDEN | Code::MISDIRECTED_REQUEST => ToolError::Denied,
-                _ => ToolError::AuthorizationUnavailable,
-            })?;
+            let key = research_admission(s, headers).await?;
             let session = session_cookie(headers).ok_or(ToolError::Denied)?;
-            let plan = s.plan.clone().ok_or(ToolError::AuthorizationUnavailable)?;
-            let plan_session = Secret::from_string(session.clone());
-            let snapshot = tokio::task::spawn_blocking(move || plan.read(PlanProduct::Share, plan_session))
-                .await
-                .map_err(|_| ToolError::AuthorizationUnavailable)?
-                .map_err(|_| ToolError::AuthorizationUnavailable)?;
-            if !snapshot.has_module(ModuleId::Chat) || !snapshot.has_module(ModuleId::McpGateway) {
-                return Err(ToolError::Denied);
-            }
             // The staff view checks installation, External Plugins licence and this person's package grant in the plugin service.
             let client = PluginClient::new(s, session).ok_or(ToolError::Denied)?;
             let view = client.view(&self.package).await.map_err(|why| match why {
@@ -387,3 +375,128 @@ async fn search(
 #[cfg(test)]
 #[path = "mcp_tests.rs"]
 mod tests;
+
+// The model can request only a host-validated Research lookup, never a URL or a connection.
+struct SharedResearch<'a> {
+    state: &'a AppState,
+    headers: &'a HeaderMap,
+    plugins: &'a PluginClient,
+    staff: super::Staff,
+    search: &'a crate::router::research::Search,
+    arguments: Value,
+    result: std::sync::Mutex<Option<Result<linchpin_plugin_contract::wire::WireResult, super::super::plugin_pages::Notice>>>,
+}
+
+async fn research_admission(s: &AppState, headers: &HeaderMap) -> Result<super::Staff, ToolError> {
+    tokio::time::timeout(AUTH_WAIT, async {
+        let staff = authorize(s, headers).await.map_err(|code| match code {
+            Code::UNAUTHORIZED | Code::FORBIDDEN | Code::MISDIRECTED_REQUEST => ToolError::Denied,
+            _ => ToolError::AuthorizationUnavailable,
+        })?;
+        let session = session_cookie(headers).ok_or(ToolError::Denied)?;
+        let plan = s.plan.clone().ok_or(ToolError::AuthorizationUnavailable)?;
+        let snapshot = tokio::task::spawn_blocking(move || plan.read(PlanProduct::Share, Secret::from_string(session)))
+            .await
+            .map_err(|_| ToolError::AuthorizationUnavailable)?
+            .map_err(|_| ToolError::AuthorizationUnavailable)?;
+        if !snapshot.has_module(ModuleId::Chat) || !snapshot.has_module(ModuleId::McpGateway) {
+            return Err(ToolError::Denied);
+        }
+        Ok(staff)
+    })
+    .await
+    .map_err(|_| ToolError::AuthorizationUnavailable)?
+}
+
+pub(in crate::router) async fn permitted(s: &AppState, headers: &HeaderMap) -> bool {
+    research_admission(s, headers).await.is_ok()
+}
+
+impl SharedResearch<'_> {
+    async fn recheck(&self) -> Result<(), ToolError> {
+        if research_admission(self.state, self.headers).await? == self.staff { Ok(()) } else { Err(ToolError::Denied) }
+    }
+}
+
+impl ToolGate for &SharedResearch<'_> {
+    fn check(&self, server: &str, tool: Option<&str>) -> Admission {
+        if server == SERVER && tool.is_none_or(|name| name == TOOL) { Admission::Allowed } else { Admission::Denied }
+    }
+}
+
+fn shared_schema() -> Value {
+    json!({"type":"object", "properties":{"package":{"type":"string"},"revision":{"type":"string"},"action":{"type":"string"},"values":{"type":"object"}}, "required":["package","revision","action","values"], "additionalProperties":false})
+}
+
+impl SchemaValidator for &SharedResearch<'_> {
+    fn validate(&self, schema: &Value, arguments: &Value) -> bool {
+        schema == &shared_schema()
+            && arguments == &self.arguments
+            && self.search.values.values().all(|value| {
+                let lower = value.to_ascii_lowercase();
+                !lower.contains("://")
+                    && !lower.contains("http:")
+                    && !lower.contains("https:")
+                    && !lower.contains("www.")
+                    && !value.chars().any(char::is_control)
+            })
+    }
+}
+
+impl ToolDispatch for &SharedResearch<'_> {
+    async fn list_page(&self, server: &str, cursor: Option<&str>) -> Result<ToolPage, ToolError> {
+        if server != SERVER || cursor.is_some() {
+            return Err(ToolError::Denied);
+        }
+        self.recheck().await?;
+        Ok(ToolPage { tools: vec![AdvertisedTool { name: TOOL.into(), description: None, input_schema: shared_schema() }], next_cursor: None })
+    }
+    async fn call(&self, server: &str, name: &str, _: Value) -> Result<ToolResponse, ToolError> {
+        if server != SERVER || name != TOOL {
+            return Err(ToolError::Denied);
+        }
+        self.recheck().await?;
+        let result = crate::router::research::lookup(self.plugins, crate::router::research::Scope::Panel, self.search).await;
+        self.recheck().await?;
+        if let Ok(linchpin_plugin_contract::wire::WireResult::Card { title, fields, sections, source }) = &result {
+            let mut bytes =
+                title.len().saturating_add(source.name.len()).saturating_add(source.operation.len()).saturating_add(source.fetched_at.len());
+            for field in fields {
+                bytes = bytes.saturating_add(field.label.len()).saturating_add(field.value.len());
+            }
+            for section in sections {
+                bytes = bytes.saturating_add(section.label.len());
+                for item in &section.items {
+                    bytes = bytes.saturating_add(item.text.len()).saturating_add(item.url.as_ref().map_or(0, String::len));
+                }
+            }
+            if bytes > MAX_REPLY {
+                return Err(ToolError::Limit);
+            }
+        }
+        *self.result.lock().map_err(|_| ToolError::Unavailable)? = Some(result);
+        Ok(ToolResponse { content: Value::Null, is_error: false })
+    }
+}
+
+pub(in crate::router) async fn assisted(
+    s: &AppState,
+    headers: &HeaderMap,
+    plugins: &PluginClient,
+    search: &crate::router::research::Search,
+) -> Result<linchpin_plugin_contract::wire::WireResult, super::super::plugin_pages::Notice> {
+    let refused = || super::super::plugin_pages::Notice::problem(Code::FORBIDDEN, "Research access is not available.");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let _permit = READS.try_acquire().map_err(|_| refused())?;
+        let staff = research_admission(s, headers).await.map_err(|_| refused())?;
+        let arguments = json!({"package": search.package, "revision": search.revision, "action": search.action, "values": search.values});
+        let access = SharedResearch { state: s, headers, plugins, staff, search, arguments: arguments.clone(), result: std::sync::Mutex::new(None) };
+        let client = Client::new(&access, &access, &access, Limits { pages: 1, tools: 1, bytes: MAX_REPLY }).map_err(|_| refused())?;
+        let tools = client.discover(SERVER).await.map_err(|_| refused())?;
+        let tool = tools.first().ok_or_else(refused)?;
+        client.call(tool, arguments).await.map_err(|_| refused())?;
+        access.result.into_inner().map_err(|_| refused())?.ok_or_else(refused)?
+    })
+    .await
+    .map_err(|_| super::super::plugin_pages::Notice::problem(Code::SERVICE_UNAVAILABLE, "Research timed out."))?
+}
