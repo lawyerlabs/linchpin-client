@@ -1,33 +1,59 @@
 //! Synthetic walkthrough. Relative links keep the selected catalogue theme.
+use super::super::assistant_plugin::message;
 use super::{Button, Message};
+use linchpin_html::conversation::composer;
+
+const NOTICE: &str = "How much notice is required?";
+const CLAUSE: &str = "Which clause says that?";
 
 pub(super) fn example(name: &str) -> String {
     let draft = name == "chat-draft";
-    let first = "<p><strong>You</strong></p><p>How much notice is required?</p><p><strong>Assistant</strong></p><p>Give 30 days’ written notice.</p>";
+    let first = message("You", NOTICE) + &message("Assistant", "Give 30 days’ written notice.");
     let citation = if draft || name == "chat-preview" { "chat-cited#passage" } else { "#passage" };
     let reply = format!(
-        "{first}<p><strong>You</strong></p><p>Which clause says that?</p><p><strong>Assistant</strong></p><p>Clause 12 requires written notice. <a href=\"{citation}\">Agreement · page 2</a></p>"
+        r#"{first}{}{}<a class="assistant-citation" href="{citation}">[1] Agreement · page 2</a>"#,
+        message("You", CLAUSE),
+        message("Assistant", "Clause 12 requires written notice. [1]")
     );
     let passage = "<section id=\"passage\" tabindex=\"-1\"><h2>Agreement v1 · page 2</h2><blockquote>Clause 12 requires 30 days’ written notice.</blockquote></section>";
     let (body, next, action) = match name {
-        "chat" => ("<h2>Ask about the agreement</h2><p>Try the two sample questions. No text is sent to a model.</p><p><a href=\"chat-blocked\">Preview unavailable access</a></p>".into(), "chat-wait", "Ask about notice"),
-        "chat-wait" => (format!("{}<p><a href=\"chat-stop\">Stop</a></p>", Message::info("Checking the sample passage…")), "chat-first", "Show answer"),
-        "chat-stop" => (Message::info("Stopped. Your question is still here.").to_string(),"chat-wait","Try again"),
-        "chat-blocked" => (Message::warn("Chat access could not be verified. Nothing was sent.").to_string(),"chat","Start over"),
-        "chat-first" => (first.into(),"chat-cited","Ask which clause"),
-        "chat-preview" => (reply,"chat-cited","Return to chat"),
-        _ => (format!("{reply}<p><a href=\"chat-preview\">Preview a letter</a></p>"),if draft {"chat-cited"} else {"chat-draft"},if draft {"Go to Chat"} else {"Continue in Draft"}),
+        "chat" => (
+            r#"<h2>Ask about the agreement</h2><p>Try the two sample questions. No text is sent to a model.</p>
+            <p><a href="chat-blocked">Preview unavailable access</a></p>"#
+                .to_owned(),
+            "chat-wait",
+            "Ask about notice",
+        ),
+        "chat-wait" => (
+            format!(r#"{}{}<p><a href="chat-stop">Stop</a></p>"#, message("You", NOTICE), Message::info("Checking the sample passage…")),
+            "chat-first",
+            "Show answer",
+        ),
+        "chat-stop" => (Message::info("Stopped. Your question is still here.").to_string(), "chat-wait", "Try again"),
+        "chat-blocked" => (Message::warn("Chat access could not be verified. Nothing was sent.").to_string(), "chat", "Start over"),
+        "chat-first" => (first, "chat-cited", "Ask which clause"),
+        "chat-preview" => (reply, "chat-cited", "Return to chat"),
+        _ => {
+            let (next, action) = if draft { ("chat-cited", "Go to Chat") } else { ("chat-draft", "Continue in Draft") };
+            (format!(r#"{reply}<p><a href="chat-preview">Preview a letter</a></p>"#), next, action)
+        }
     };
     let question = match name {
-        "chat-first" => "Which clause says that?",
-        "chat" | "chat-stop" => "How much notice is required?",
+        "chat-first" => CLAUSE,
+        "chat" | "chat-stop" => NOTICE,
         "chat-cited" | "chat-draft" => "Draft the notice",
         _ => "",
     };
-    let composer =
-        if question.is_empty() { String::new() } else { format!("<p><label>Sample question<textarea readonly>{question}</textarea></label></p>") };
-    let submit = format!("<form action=\"{next}\">{} </form>", Button::main(action).submit());
-    let right = format!("{body}{composer}{submit}");
+    // Keep the read-only sample outside the navigation form. No question goes into the URL.
+    let input = if question.is_empty() {
+        String::new()
+    } else {
+        composer("question", "Sample question", question, 2048, 2).replacen("<textarea ", "<textarea readonly ", 1)
+    };
+    let right = format!(
+        r#"<div class="assistant-transcript">{body}</div><div class="assistant-compose">{input}<form action="{next}">{}</form></div>"#,
+        Button::main(action).submit()
+    );
     let left = if draft {
         "<p>Example case</p><p>Notice letter</p>"
     } else {
@@ -52,7 +78,31 @@ pub(super) fn example(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::example;
+    use super::{CLAUSE, NOTICE, example, message};
+
+    #[test]
+    fn sample_turns_use_the_assistant_renderer_and_open_the_passage_in_the_workspace() {
+        for (page, target) in [("chat-cited", "#passage"), ("chat-draft", "chat-cited#passage"), ("chat-preview", "chat-cited#passage")] {
+            let html = example(page);
+            assert!(html.contains(&message("You", NOTICE)));
+            assert!(html.contains(&message("You", CLAUSE)));
+            assert!(html.contains(&message("Assistant", "Clause 12 requires written notice. [1]")));
+            assert_eq!(html.matches("assistant-self").count(), 2);
+            assert!(html.contains(&format!(r#"<a class="assistant-citation" href="{target}">[1] Agreement · page 2</a>"#)));
+        }
+    }
+
+    #[test]
+    fn sample_question_stays_out_of_navigation_and_can_be_retried_after_stop() {
+        for name in ["chat", "chat-stop"] {
+            let html = example(name);
+            let (before, form) = html.split_once(r#"<form action="chat-wait">"#).unwrap();
+            assert!(before.contains(r#"data-chat="composer""#) && before.contains("<textarea readonly") && before.contains(NOTICE));
+            assert!(!form.contains("textarea"));
+        }
+        let waiting = example("chat-wait");
+        assert!(waiting.contains(&message("You", NOTICE)) && waiting.contains(r#"href="chat-stop""#));
+    }
 
     #[test]
     fn the_walkthrough_keeps_the_assistant_beside_the_workspace() {
