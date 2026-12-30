@@ -207,10 +207,15 @@ fn publish_checks_the_signature_again_with_the_keys_of_now() {
 
 const CONVERSION: &str = "3f6c0a52-8f1e-4a7e-9d0b-6f3b2a1c4d5e";
 
+type HostUpload = (String, Vec<u8>);
+type HostGate = (&'static str, std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>);
+
 #[derive(Clone)]
 pub(super) struct SyntheticHost {
     package: Value,
     calls: Arc<Mutex<Vec<&'static str>>>,
+    uploads: Arc<Mutex<std::collections::BTreeMap<String, HostUpload>>>,
+    gate: Arc<Mutex<Option<HostGate>>>,
     drop_next_cleanup: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -218,15 +223,34 @@ impl linchpin_draft_service::assistant::Hosted for SyntheticHost {
     fn call(&self, id: &str, request: linchpin_draft_service::assistant::Request<'_>) -> Option<linchpin_draft_service::assistant::Reply> {
         use linchpin_draft_service::assistant::{Reply, Request};
         use ureq::http::StatusCode;
-        assert_eq!(id, CONVERSION);
-        let mut calls = self.calls.lock().unwrap();
+        let gate = {
+            let mut gate = self.gate.lock().unwrap();
+            let matching =
+                gate.as_ref().is_some_and(|(name, _, _)| matches!((*name, &request), ("read", Request::Read) | ("accept", Request::Accept(_))));
+            matching.then(|| gate.take().unwrap())
+        };
+        if let Some((_, started, resume)) = gate {
+            started.send(()).unwrap();
+            resume.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        }
+        let mut uploads = self.uploads.lock().unwrap();
         let (call, status, body) = match request {
             Request::Upload { name, docx } => {
-                assert_eq!(name, "Synthetic template");
-                assert!(!docx.is_empty());
+                if let Some((saved_name, saved_docx)) = uploads.get(id)
+                    && (saved_name != name || saved_docx != docx)
+                {
+                    return Some(Reply {
+                        status: StatusCode::CONFLICT,
+                        body: json!({"error":{"code":"conversion_exists","message":"The upload differs."}}),
+                    });
+                }
+                uploads.insert(id.to_owned(), (name.to_owned(), docx.to_vec()));
                 ("upload", StatusCode::ACCEPTED, json!({"id":id,"state":"preparing","expires_at":1800000000}))
             }
-            Request::Read => ("read", StatusCode::OK, json!({"id":id,"state":"ready","revision":1,"table":{"groups":[]}})),
+            Request::Read | Request::Message(_) | Request::Accept(_) if !uploads.contains_key(id) => {
+                return Some(Reply { status: StatusCode::NOT_FOUND, body: json!({"error":{"code":"not_found","message":"No conversion."}}) });
+            }
+            Request::Read => ("read", StatusCode::OK, json!({"id":id,"name":uploads[id].0,"state":"ready","revision":1,"table":{"groups":[]}})),
             Request::Message(body) if body["revision"] != 1 => (
                 "stale_message",
                 StatusCode::CONFLICT,
@@ -242,13 +266,14 @@ impl linchpin_draft_service::assistant::Hosted for SyntheticHost {
             }
             Request::Cancel => {
                 if self.drop_next_cleanup.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                    calls.push("cancel_unconfirmed");
+                    self.calls.lock().unwrap().push("cancel_unconfirmed");
                     return None;
                 }
+                uploads.remove(id);
                 ("cancel", StatusCode::NO_CONTENT, Value::Null)
             }
         };
-        calls.push(call);
+        self.calls.lock().unwrap().push(call);
         Some(Reply { status, body })
     }
 }
@@ -258,7 +283,9 @@ fn assistant_site(valid: bool) -> (Site, SyntheticHost) {
     let package = signer.package(PERSON, DOCX);
     let mut hosted = SyntheticHost {
         package: json!({"template_json":package["manifest"],"signature_json":package["signature"],"template_docx":package["docx"]}),
-        calls: Arc::new(Mutex::new(Vec::new())),
+        calls: Arc::default(),
+        uploads: Arc::default(),
+        gate: Arc::default(),
         drop_next_cleanup: Arc::default(),
     };
     if !valid {
@@ -286,7 +313,13 @@ fn assistant_screens_locally_and_checks_publisher_before_the_hosted_call() {
     let error = refusal.json();
     let kinds: BTreeSet<_> = error["error"]["hits"].as_array().unwrap().iter().map(|hit| hit["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, BTreeSet::from(["email", "likely_name", "money", "no_placeholder", "postal_code", "telephone"]));
+    let ordinary_control = r#"</w:t></w:r><w:sdt><w:sdtPr><w:alias w:val="Fixed wording"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Fixed wording</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>"#;
+    let refusal = site.post(PERSON, route, upload_body(ordinary_control, true));
+    refusal.is(422, "upload_screening");
+    assert_eq!(refusal.json()["error"]["hits"][0]["kind"], "no_placeholder");
     assert!(host.calls.lock().unwrap().is_empty());
+    let named_prompt = ordinary_control.replace("<w:text/>", "<w:text/><w:showingPlcHdr/>");
+    site.good(PERSON, route, upload_body(&named_prompt, true));
 }
 
 #[test]
@@ -318,4 +351,74 @@ fn assistant_uses_the_seen_revision_and_only_deletes_after_a_verified_import() {
         .is(422, "refused");
     assert!(refused.templates().is_empty());
     assert_eq!(*host.calls.lock().unwrap(), ["upload", "accept"]);
+}
+
+#[test]
+fn assistant_ownership_survives_restart_and_conflicting_retries() {
+    let (site, host) = assistant_site(true);
+    let route = "templates/conversions/upload";
+    let mut original = upload_body("[Original Field]", true);
+    original["name"] = "Original template".into();
+    site.good(PERSON, route, original.clone());
+
+    let Site { dir, _runtime, .. } = site;
+    drop(_runtime);
+    let site = Site::with_hosted(dir, vec![Signer::new(7).trusted()], Some(host.clone()));
+    site.world().plugin = PUBLISHER;
+    let other = json!({"caller":OWNER,"id":CONVERSION});
+    site.post(OWNER, "templates/conversions/read", other.clone()).is(404, "not_found");
+    let mut different = upload_body("[Different Field]", true);
+    different["caller"] = OWNER.into();
+    different["name"] = "Other template".into();
+    site.good(OWNER, route, different.clone());
+    different["name"] = "Conflicting retry".into();
+    site.post(OWNER, route, different).is(409, "conversion_exists");
+    assert_eq!(site.good(OWNER, "templates/conversions/read", other.clone())["name"], "Other template");
+    site.good(OWNER, "templates/conversions/cancel", other);
+    let owner = json!({"caller":PERSON,"id":CONVERSION});
+    assert_eq!(site.good(PERSON, "templates/conversions/read", owner)["name"], "Original template");
+    assert_eq!(site.good(PERSON, route, original)["id"], CONVERSION);
+}
+
+fn pause_host(host: &SyntheticHost, call: &'static str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::SyncSender<()>) {
+    let (start, started) = std::sync::mpsc::sync_channel(1);
+    let (resume, resumed) = std::sync::mpsc::sync_channel(1);
+    *host.gate.lock().unwrap() = Some((call, start, resumed));
+    (started, resume)
+}
+
+#[test]
+fn assistant_rechecks_publisher_before_releasing_a_hosted_read() {
+    let (site, host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let (started, resume) = pause_host(&host, "read");
+    std::thread::scope(|scope| {
+        let result = scope.spawn(|| site.post(PERSON, "templates/conversions/read", json!({"caller":PERSON,"id":CONVERSION})));
+        started.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        site.world().plugin = ACTIVE;
+        resume.send(()).unwrap();
+        let refused = result.join().unwrap();
+        refused.is(403, "not_authorized");
+        assert!(!refused.body.contains("Synthetic template"));
+    });
+}
+
+#[test]
+fn assistant_cancel_cannot_race_a_local_accept_commit() {
+    let (site, host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let (started, resume) = pause_host(&host, "accept");
+    let accept = json!({"caller":PERSON,"id":CONVERSION,"revision":2,"keep_blanks_as_text":true});
+    let one = json!({"caller":PERSON,"id":CONVERSION});
+    std::thread::scope(|scope| {
+        let result = scope.spawn(|| site.good(PERSON, "templates/conversions/accept", accept));
+        started.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let blocked = site.post(PERSON, "templates/conversions/cancel", one.clone());
+        resume.send(()).unwrap();
+        blocked.is(409, "conflict");
+        assert_eq!(result.join().unwrap()["cleanup_pending"], false);
+    });
+    site.good(PERSON, "templates/conversions/cancel", one);
+    assert_eq!(*host.calls.lock().unwrap(), ["upload", "accept", "cancel", "cancel"]);
+    assert_eq!(site.templates().len(), 1);
 }

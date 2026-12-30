@@ -18,8 +18,9 @@ can miss information, including text in pictures or other parts. The firm sends 
 conversion ID on retries. After accept, Draft verifies and stores the signed package
 before confirming receipt to the host. If confirmation cannot be verified, accepting
 again with the same revision retries cleanup without creating a second template.
-Unfinished conversions lose their local association when Draft restarts, and their
-hosted copy expires within 24 hours.
+Conversion ownership stays tied to the uploading staff member across Draft restarts.
+The host expires unfinished conversions within 24 hours. Cancellation can be retried
+when another change to the same conversion is in progress.
 
 Withdrawal and deletion of published templates, browser qualification, and the Word
 round trip remain separate work.

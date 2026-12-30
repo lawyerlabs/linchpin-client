@@ -1,52 +1,33 @@
-//! Publisher-only Assistant routes. In-progress conversations are owned by the staff member
-//! who uploaded the file. After a firm restart, unfinished hosted conversions expire on the host.
+//! Publisher-only Assistant routes. The hosted identifier is scoped to the authenticated
+//! staff member and stays stable across firm server restarts.
 
 use std::collections::BTreeMap;
+use std::sync::Weak;
+
+use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::assistant::{Reply as HostedReply, Request, screen, valid_uuid};
 
-const TTL: Duration = Duration::from_secs(24 * 60 * 60);
-const MAX_PENDING: usize = 64;
-
 pub(super) struct Assistant {
     hosted: Box<dyn Hosted>,
-    conversions: Mutex<BTreeMap<Id, Conversion>>,
-}
-
-struct Conversion {
-    owner: Id,
-    expires: Instant,
-    lock: Arc<Mutex<()>>,
+    locks: Mutex<BTreeMap<Id, Weak<Mutex<()>>>>,
 }
 
 impl Assistant {
     pub(super) fn new(hosted: impl Hosted + 'static) -> Self {
-        Self { hosted: Box::new(hosted), conversions: Mutex::new(BTreeMap::new()) }
+        Self { hosted: Box::new(hosted), locks: Mutex::new(BTreeMap::new()) }
     }
 
-    fn conversion(&self, id: Id, owner: Id, upload: bool) -> Outcome<Arc<Mutex<()>>> {
-        let mut conversions = self.conversions.lock().map_err(|_| Fail::Unavailable)?;
-        let now = Instant::now();
-        conversions.retain(|_, entry| entry.expires > now || Arc::strong_count(&entry.lock) > 1);
-        if let Some(entry) = conversions.get(&id) {
-            return if entry.owner == owner { Ok(entry.lock.clone()) } else { Err(Fail::NotFound) };
-        }
-        if !upload {
-            return Err(Fail::NotFound);
-        }
-        if conversions.len() >= MAX_PENDING {
-            return Err(Fail::Unavailable);
+    fn lock(&self, id: Id) -> Outcome<Arc<Mutex<()>>> {
+        let mut locks = self.locks.lock().map_err(|_| Fail::Unavailable)?;
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(&id).and_then(Weak::upgrade) {
+            return Ok(lock);
         }
         let lock = Arc::new(Mutex::new(()));
-        conversions.insert(id, Conversion { owner, expires: now + TTL, lock: lock.clone() });
+        locks.insert(id, Arc::downgrade(&lock));
         Ok(lock)
-    }
-
-    fn remove(&self, id: &Id) {
-        if let Ok(mut conversions) = self.conversions.lock() {
-            conversions.remove(id);
-        }
     }
 
     fn call(&self, id: &str, request: Request<'_>) -> Outcome<Value> {
@@ -67,13 +48,8 @@ impl Assistant {
         }
     }
 
-    fn cleanup(&self, raw_id: &str, key: &Id) -> bool {
-        if self.hosted.call(raw_id, Request::Cancel).is_some_and(|reply| reply.status == StatusCode::NO_CONTENT) {
-            self.remove(key);
-            true
-        } else {
-            false
-        }
+    fn cleanup(&self, hosted_id: &str) -> bool {
+        self.hosted.call(hosted_id, Request::Cancel).is_some_and(|reply| reply.status == StatusCode::NO_CONTENT)
     }
 }
 
@@ -125,11 +101,22 @@ fn hosted_route<B: DeserializeOwned + Send + 'static>(size: Size, work: fn(&Serv
     route_with_slots(size, |service| &service.assistant_slots, work)
 }
 
-fn key(id: &str) -> Outcome<Id> {
+/// Bind the browser's retry ID to the authenticated owner. The host only sees the derived UUID.
+/// The two fixed-width inputs make the mapping stable after a process restart.
+fn scoped_id(id: &str, owner: &Id) -> Outcome<(Id, String)> {
     if !valid_uuid(id) {
         return Err(Fail::Invalid);
     }
-    Id::parse(&id.replace('-', "")).map_err(|_| Fail::Invalid)
+    let mut digest = Sha256::new();
+    digest.update(b"linchpin-draft-template-conversion/v1");
+    digest.update(owner.as_str());
+    digest.update(id);
+    let mut bytes = digest.finalize();
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    let hosted = format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]);
+    Ok((Id::parse(&hex)?, hosted))
 }
 
 const OP: Op = Op::TemplateCreate;
@@ -150,11 +137,21 @@ fn effect(service: &Service, token: &Secret, first: &DraftGrant, caller: &Id) ->
     Ok(effect)
 }
 
+fn disclose(service: &Service, token: &Secret, first: &DraftGrant, id: &Id, caller: &Id) -> Outcome<()> {
+    let last = service.check(token, OP, Phase::Disclosure, id.as_str(), Some(caller))?;
+    if !last.same_actor(first) {
+        return Err(Fail::Denied);
+    }
+    require_publisher(service.plugin_answer(&last)?.1)?;
+    in_time(&last)
+}
+
 /// Pass the public conversion report, never the accepted package.
-fn conversion_view(id: &str, value: Value) -> Outcome<Reply> {
-    if value["id"].as_str() != Some(id) || !matches!(value["state"].as_str(), Some("preparing" | "ready" | "failed" | "accepted")) {
+fn conversion_view(id: &str, hosted_id: &str, mut value: Value) -> Outcome<Reply> {
+    if value["id"].as_str() != Some(hosted_id) || !matches!(value["state"].as_str(), Some("preparing" | "ready" | "failed" | "accepted")) {
         return Err(Fail::Unavailable);
     }
+    value["id"] = id.into();
     let output = ["id", "state", "expires_at", "name", "revision", "proposed_by", "notices", "table", "changes", "reply", "error"]
         .into_iter()
         .filter_map(|field| value.get(field).map(|item| (field.into(), item.clone())))
@@ -163,12 +160,12 @@ fn conversion_view(id: &str, value: Value) -> Outcome<Reply> {
 }
 
 fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
-    let id = key(&body.id)?;
     let name = body.name.trim();
     if !body.confirmed || name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
         return Err(Fail::Invalid);
     }
     let (assistant, first, person) = admit(service, token, &body.caller)?;
+    let (id, hosted_id) = scoped_id(&body.id, &person)?;
     if service.template_keys.is_empty() {
         return Err(Error::refused("no_trusted_key").into());
     }
@@ -177,77 +174,75 @@ fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
     if !hits.is_empty() {
         return Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":"upload_screening","hits":hits}})));
     }
-    let lock = assistant.conversion(id, person, true)?;
+    let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
     let grant = effect(service, token, &first, &body.caller)?;
-    let result = assistant.call(&body.id, Request::Upload { name, docx: &docx }).inspect_err(|error| {
-        if matches!(error, Fail::Assistant(status, _) if status.is_client_error() && *status != StatusCode::CONFLICT) {
-            assistant.remove(&id);
-        }
-    })?;
-    service.disclose_commit(token, &grant, OP, &id, &body.caller)?;
-    conversion_view(&body.id, result)
+    let result = assistant.call(&hosted_id, Request::Upload { name, docx: &docx });
+    disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
+    conversion_view(&body.id, &hosted_id, result?)
 }
 
 fn read(service: &Service, token: &Secret, body: One) -> Outcome<Reply> {
-    let id = key(&body.id)?;
     let (assistant, first, person) = admit(service, token, &body.caller)?;
-    assistant.conversion(id, person, false)?;
-    let result = assistant.call(&body.id, Request::Read)?;
-    service.disclose(token, &first, OP, id.as_str(), &body.caller)?;
-    conversion_view(&body.id, result)
+    let (id, hosted_id) = scoped_id(&body.id, &person)?;
+    let result = assistant.call(&hosted_id, Request::Read);
+    disclose(service, token, &first, &id, &body.caller)?;
+    conversion_view(&body.id, &hosted_id, result?)
 }
 
 fn message(service: &Service, token: &Secret, body: Message) -> Outcome<Reply> {
-    let id = key(&body.id)?;
     let text = body.text.trim();
     if body.revision == 0 || text.is_empty() || text.chars().count() > 1000 {
         return Err(Fail::Invalid);
     }
     let (assistant, first, person) = admit(service, token, &body.caller)?;
-    let lock = assistant.conversion(id, person, false)?;
+    let (id, hosted_id) = scoped_id(&body.id, &person)?;
+    let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
     let grant = effect(service, token, &first, &body.caller)?;
-    let result = assistant.call(&body.id, Request::Message(json!({"revision": body.revision, "text": text})))?;
-    service.disclose_commit(token, &grant, OP, &id, &body.caller)?;
-    conversion_view(&body.id, result)
+    let result = assistant.call(&hosted_id, Request::Message(json!({"revision": body.revision, "text": text})));
+    disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
+    conversion_view(&body.id, &hosted_id, result?)
 }
 
 fn accept(service: &Service, token: &Secret, body: Accept) -> Outcome<Reply> {
-    let id = key(&body.id)?;
     if body.revision == 0 {
         return Err(Fail::Invalid);
     }
     let (assistant, first, person) = admit(service, token, &body.caller)?;
+    let (id, hosted_id) = scoped_id(&body.id, &person)?;
     let revision = (body.revision, body.keep_blanks_as_text);
+    let lock = assistant.lock(id)?;
+    let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
     if !service.store().assistant_receipt(&person, &id, revision)? {
-        let lock = assistant.conversion(id, person, false)?;
-        let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
         effect(service, token, &first, &body.caller)?;
-        let result = assistant.call(&body.id, Request::Accept(json!({"revision": revision.0, "keep_blanks_as_text": revision.1})))?;
+        let result = assistant.call(&hosted_id, Request::Accept(json!({"revision": revision.0, "keep_blanks_as_text": revision.1})));
+        // A hosted wait can outlive the original admission. Obtain a fresh decision before saving.
+        let grant = effect(service, token, &first, &body.caller)?;
+        let result = result?;
         if result["state"] != "accepted" {
             return Err(Fail::Unavailable);
         }
         let decode = |key: &str| result["package"][key].as_str().and_then(|encoded| STANDARD.decode(encoded).ok()).ok_or(Fail::Unavailable);
         let files = PackageFiles { manifest: decode("template_json")?, docx: decode("template_docx")?, signature: decode("signature_json")? };
-        // A hosted wait can outlive the original admission. Obtain a fresh decision before saving.
-        let grant = effect(service, token, &first, &body.caller)?;
-        assistant.conversion(id, person, false)?;
         service.commit(&grant, |store| store.import_template_at(&person, id, Some(revision), &files, &service.template_keys))?;
+    } else {
+        effect(service, token, &first, &body.caller)?;
     }
-    let clean = assistant.cleanup(&body.id, &id);
-    service.disclose(token, &first, OP, id.as_str(), &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
+    let clean = assistant.cleanup(&hosted_id);
+    disclose(service, token, &first, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
     ok(json!({"id": id, "cleanup_pending": !clean}))
 }
 
 fn cancel(service: &Service, token: &Secret, body: One) -> Outcome<Reply> {
-    let id = key(&body.id)?;
     let (assistant, first, person) = admit(service, token, &body.caller)?;
-    assistant.conversion(id, person, false)?;
+    let (id, hosted_id) = scoped_id(&body.id, &person)?;
+    let lock = assistant.lock(id)?;
+    let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
     let grant = effect(service, token, &first, &body.caller)?;
-    if !assistant.cleanup(&body.id, &id) {
+    if !assistant.cleanup(&hosted_id) {
         return Err(Fail::OutcomeUnknown);
     }
-    service.disclose_commit(token, &grant, OP, &id, &body.caller)?;
+    disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
     ok(json!({}))
 }

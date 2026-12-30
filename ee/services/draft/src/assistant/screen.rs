@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
 
+use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use quick_xml::name::ResolveResult;
 use quick_xml::reader::NsReader;
@@ -12,6 +13,18 @@ use crate::{Error, docx::checked_document};
 pub struct Hit {
     pub kind: &'static str,
     pub sentence: String,
+}
+
+const WORD: [&str; 2] = ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"];
+
+#[derive(Default)]
+struct Control {
+    content: bool,
+    field: bool,
+    inline: bool,
+    label: bool,
+    prompt: bool,
+    fixed: bool,
 }
 
 const RULES: [(&str, &str); 5] = [
@@ -28,6 +41,7 @@ pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
     let mut reader = NsReader::from_reader(main.as_slice());
     reader.config_mut().expand_empty_elements = true;
     let mut stack = Vec::new();
+    let mut controls = Vec::<Control>::new();
     let mut paragraphs = Vec::<String>::new();
     let mut hits = Vec::new();
     let mut placeholder = false;
@@ -43,9 +57,36 @@ pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
         match reader.read_event().map_err(|_| bad())? {
             Event::Start(element) => {
                 let (ns, local) = reader.resolver().resolve_element(element.name());
-                let word = matches!(ns, ResolveResult::Bound(ns) if matches!(ns.into_inner(),
-                    "http://schemas.openxmlformats.org/wordprocessingml/2006/main" | "http://purl.oclc.org/ooxml/wordprocessingml/main"));
+                let word = matches!(ns, ResolveResult::Bound(ns) if WORD.contains(&ns.into_inner()));
                 let local = local.into_inner();
+                if stack.last() == Some(&b'r')
+                    && let Some(control) = controls.last_mut()
+                {
+                    if word && matches!(local, "alias" | "tag") {
+                        let label = element.attributes().filter_map(Result::ok).find(|attr| {
+                            let (ns, name) = reader.resolver().resolve_attribute(attr.key);
+                            matches!(ns, ResolveResult::Bound(ns) if WORD.contains(&ns.into_inner())) && name.into_inner() == "val"
+                        });
+                        if let Some(label) = label {
+                            let value = label.normalized_value(XmlVersion::Implicit1_0).map_err(|_| bad())?;
+                            control.label |= !value.trim().is_empty();
+                            control.field |= local == "tag" && value.strip_prefix("field:").is_some_and(|key| !key.is_empty());
+                        }
+                    }
+                    control.prompt |= word && local == "showingPlcHdr";
+                    control.fixed |= matches!(
+                        local,
+                        "checkbox"
+                            | "picture"
+                            | "docPartObj"
+                            | "docPartList"
+                            | "bibliography"
+                            | "citation"
+                            | "group"
+                            | "repeatingSection"
+                            | "repeatingSectionItem"
+                    );
+                }
                 let kind = if word && local == "body" {
                     b'b'
                 } else if word && stack.contains(&b'b') {
@@ -62,7 +103,12 @@ pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
                             0
                         }
                         "sdt" => {
-                            placeholder = true;
+                            controls.push(Control { inline: !paragraphs.is_empty(), ..Control::default() });
+                            b's'
+                        }
+                        "sdtPr" if stack.last() == Some(&b's') => b'r',
+                        "sdtContent" if stack.last() == Some(&b's') => {
+                            controls.last_mut().ok_or_else(bad)?.content = true;
                             0
                         }
                         _ => 0,
@@ -89,27 +135,34 @@ pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
                     paragraph.push_str(&quick_xml::escape::unescape(&encoded).map_err(|_| bad())?);
                 }
             }
-            Event::End(_) if stack.pop() == Some(b'p') => {
-                let paragraph = paragraphs.pop().ok_or_else(bad)?;
-                placeholder |= marker.is_match(&paragraph);
-                for ((kind, _), rule) in RULES.iter().zip(patterns) {
-                    for found in rule.find_iter(&paragraph) {
-                        let before = &paragraph[..found.start()];
-                        let after = &paragraph[found.end()..];
-                        let previous = before.rfind(['!', '?', '\n']).map(|i| i + 1);
-                        let previous_period = before.rfind(". ").map(|i| i + 2);
-                        let start = previous.max(previous_period).unwrap_or(0);
-                        let next = after.find(['!', '?', '\n']).into_iter().chain(after.find(". ")).min();
-                        let end = next.map_or(paragraph.len(), |i| found.end() + i + 1);
-                        let sentence = paragraph[start..end].trim();
-                        reported_bytes += sentence.len() + 32;
-                        if reported_bytes > 2 * 1024 * 1024 {
-                            return Err(Error::refused("screening_too_large"));
+            Event::End(_) => match stack.pop() {
+                Some(b's') => {
+                    let control = controls.pop().ok_or_else(bad)?;
+                    placeholder |= control.content && (control.field || (control.inline && control.label && control.prompt && !control.fixed));
+                }
+                Some(b'p') => {
+                    let paragraph = paragraphs.pop().ok_or_else(bad)?;
+                    placeholder |= marker.is_match(&paragraph);
+                    for ((kind, _), rule) in RULES.iter().zip(patterns) {
+                        for found in rule.find_iter(&paragraph) {
+                            let before = &paragraph[..found.start()];
+                            let after = &paragraph[found.end()..];
+                            let previous = before.rfind(['!', '?', '\n']).map(|i| i + 1);
+                            let previous_period = before.rfind(". ").map(|i| i + 2);
+                            let start = previous.max(previous_period).unwrap_or(0);
+                            let next = after.find(['!', '?', '\n']).into_iter().chain(after.find(". ")).min();
+                            let end = next.map_or(paragraph.len(), |i| found.end() + i + 1);
+                            let sentence = paragraph[start..end].trim();
+                            reported_bytes += sentence.len() + 32;
+                            if reported_bytes > 2 * 1024 * 1024 {
+                                return Err(Error::refused("screening_too_large"));
+                            }
+                            hits.push(Hit { kind, sentence: sentence.into() });
                         }
-                        hits.push(Hit { kind, sentence: sentence.into() });
                     }
                 }
-            }
+                _ => {}
+            },
             Event::Eof => break,
             _ => {}
         }
