@@ -552,7 +552,7 @@ impl Stack {
     pub fn stop(&self) -> Result<(), Error> {
         let _lock = self.lock()?;
         let release = self.settled()?;
-        self.stop_apps()?;
+        self.stop_apps(&release)?;
         self.stop_services(&release).map_err(|_| Error::Stack("Docker could not stop the services"))
     }
 
@@ -1008,6 +1008,8 @@ struct KeyPlaces {
     receipt_file: PathBuf,
     draft: Option<ReceiptPlace>,
     finance: Option<ReceiptPlace>,
+    time: Option<ReceiptPlace>,
+    assistant: Option<ReceiptPlace>,
     vault_key_file: Option<PathBuf>,
     canlii_key_mount: Option<PathBuf>,
     #[serde(default)]
@@ -1205,8 +1207,13 @@ impl Project {
         if !target(&places.database).is_some_and(|target| DATA.contains(&("plugins", target))) {
             return Err(Error::Stack("the plugin database is not in the data that an update copies"));
         }
-        let receipts =
-            [Some(&places.receipt_file), places.draft.as_ref().map(|app| &app.receipt_file), places.finance.as_ref().map(|app| &app.receipt_file)];
+        let receipts = [
+            Some(&places.receipt_file),
+            places.draft.as_ref().map(|app| &app.receipt_file),
+            places.finance.as_ref().map(|app| &app.receipt_file),
+            places.time.as_ref().map(|app| &app.receipt_file),
+            places.assistant.as_ref().map(|app| &app.receipt_file),
+        ];
         if receipts.into_iter().flatten().any(|path| target(path).is_none_or(|target| NOT_COPIED.contains(&("plugins", target)))) {
             return Err(Error::Stack("a plugin receipt is not in the data that an update copies"));
         }

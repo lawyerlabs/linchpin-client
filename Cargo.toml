@@ -10,17 +10,17 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
-doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
-linchpin-chat = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
-linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
-linchpin-html = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
-linchpin-llm = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
-linchpin-llm-openai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
-linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
+doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
+linchpin-chat = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
+linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
+linchpin-html = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
+linchpin-llm = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
+linchpin-llm-openai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
+linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
 linchpin-mcp-http-transport = { path = "crates/mcp-http-transport" }
-linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0", package = "linchpin-mcp-client" }
-linchpin-plugin-contract = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
-linchpin-stt = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "47f25d2a37051ca8ef4b0114795a1ecdb70014ac", version = "=0.1.0" }
+linchpin-mcp-client = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0", package = "linchpin-mcp-client" }
+linchpin-plugin-contract = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
+linchpin-stt = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "515c92cf4d1d914384542b24ce50444776c8327a", version = "=0.1.0" }
 
 craft-platform = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0", default-features = false }
 craft-host = { git = "https://github.com/storytold/craft-libs", rev = "21804e1e7e523b7d17d6ad6b80d401eee3e14320", version = "=0.1.0" }

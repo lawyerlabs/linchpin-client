@@ -24,12 +24,13 @@ pub enum ModuleId {
     ExternalPlugins,
     Draft,
     Finance,
+    Time,
 }
 
 impl ModuleId {
     /// Unmetered modules never carry a monthly limit or a usage row.
     pub fn is_unmetered(self) -> bool {
-        matches!(self, Self::ExternalPlugins | Self::Draft | Self::Finance | Self::Chat)
+        matches!(self, Self::ExternalPlugins | Self::Draft | Self::Finance | Self::Chat | Self::Time)
     }
 }
 
@@ -127,7 +128,7 @@ impl ModuleRow {
 /// Validate a module row list against `observed_at`: no duplicates, every row
 /// internally consistent.
 pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
-    let mut seen = [false; 10];
+    let mut seen = [false; 11];
     for row in rows {
         let index = match row.module {
             ModuleId::Sign => 0,
@@ -140,6 +141,7 @@ pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
             ModuleId::ExternalPlugins => 7,
             ModuleId::Draft => 8,
             ModuleId::Finance => 9,
+            ModuleId::Time => 10,
         };
         if seen[index] || !row.validate(observed_at) {
             return false;
@@ -483,6 +485,11 @@ mod tests {
     #[test]
     fn finance_lm1_vectors() {
         lm1_unmetered_vectors(include_str!("../../../linchpin/contracts/firm-apps/fixtures/lm1-finance-vectors.json"), ModuleId::Finance, "finance");
+    }
+
+    #[test]
+    fn time_lm1_vectors() {
+        lm1_unmetered_vectors(include_str!("../../../linchpin/contracts/firm-apps/fixtures/lm1-time-vectors.json"), ModuleId::Time, "time");
     }
 
     #[test]

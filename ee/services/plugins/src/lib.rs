@@ -181,17 +181,18 @@ impl Service {
         AppPlugin::from_package_id(package).is_some()
     }
 
-    /// The licence module of an app. `None`: this version of Linchpin does not have the app.
-    pub(crate) fn app_module(app: AppPlugin) -> Option<ModuleId> {
+    /// The licence module of each signed app.
+    pub(crate) fn app_module(app: AppPlugin) -> ModuleId {
         match app {
-            AppPlugin::Draft => Some(ModuleId::Draft),
-            AppPlugin::Finance => Some(ModuleId::Finance),
-            AppPlugin::Assistant => Some(ModuleId::Chat),
+            AppPlugin::Draft => ModuleId::Draft,
+            AppPlugin::Finance => ModuleId::Finance,
+            AppPlugin::Assistant => ModuleId::Chat,
+            AppPlugin::Time => ModuleId::Time,
         }
     }
 
-    fn module_for(package: &str) -> Outcome<ModuleId> {
-        AppPlugin::from_package_id(package).map_or(Ok(ModuleId::ExternalPlugins), |app| Self::app_module(app).ok_or(Failure::NotFound))
+    fn module_for(package: &str) -> ModuleId {
+        AppPlugin::from_package_id(package).map_or(ModuleId::ExternalPlugins, Self::app_module)
     }
 
     fn verified_app_manifest(&self, app: AppPlugin) -> Option<(AppManifest, Vec<u8>, String)> {
@@ -437,7 +438,7 @@ impl Service {
 
     fn install_app_receipt(&self, bearer: &str, app: AppPlugin, data: Outcome<Vec<u8>>) -> Outcome<()> {
         self.app_receipt_access(bearer, app)?;
-        self.install_receipt_for(bearer, data, Self::app_module(app).ok_or(Failure::NotFound)?, app.package_id())
+        self.install_receipt_for(bearer, data, Self::app_module(app), app.package_id())
     }
 
     fn install_receipt_for(&self, bearer: &str, data: Outcome<Vec<u8>>, module: ModuleId, audit_name: &str) -> Outcome<()> {
@@ -506,7 +507,7 @@ impl Service {
             check_app_approval(&manifest, &raw, approval).map_err(|_| Failure::NotReady)?;
             return self.store.approve(&actor, package, digest, approval);
         }
-        let actor = self.manage_module(bearer, Some(Self::module_for(package)?))?;
+        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
         let manifest = self.store.manifest(package, digest)?;
         check_approval(&manifest, approval, self.boundary.destination(package)).map_err(|_| Failure::NotReady)?;
         self.store.approve(&actor, package, digest, approval)
@@ -650,7 +651,7 @@ impl Service {
     }
 
     fn grant(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
-        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)?))? } else { self.manage(bearer, false)? };
+        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)))? } else { self.manage(bearer, false)? };
         if staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }
@@ -659,7 +660,7 @@ impl Service {
 
     /// Who may publish firm templates. Only Draft has them.
     fn publisher(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
-        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)?))? } else { self.manage(bearer, false)? };
+        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)))? } else { self.manage(bearer, false)? };
         if package != AppPlugin::Draft.package_id() || staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }

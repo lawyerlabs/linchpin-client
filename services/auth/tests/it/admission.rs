@@ -15,7 +15,7 @@ use linchpin_auth_server::{
     store::admission::{
         AI_AUDIENCE, CheckOutcome, CheckRequest, DRAFT_STAFF_AUDIENCE, Decision, DenyReason, FINANCE_STAFF_AUDIENCE, LINCHPIN_APP_SESSION_AUDIENCE,
         PLUGINS_AUDIENCE, PLUGINS_STAFF_AUDIENCE, Phase, REGISTER_STAFF_AUDIENCE, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE,
-        SIGN_STAFF_AUDIENCE, Target,
+        SIGN_STAFF_AUDIENCE, TIME_STAFF_AUDIENCE, Target,
     },
 };
 use sha2::{Digest, Sha256};
@@ -991,10 +991,12 @@ mod session_bridge {
         w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap();
         let kept: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens WHERE rowid >= ?1", [newest], |r| r.get(0)).unwrap();
         assert_eq!(kept, 2);
-        // Finance gets one token for each of its pages, so it has the same rule. Others are refused.
+        // Finance and Time get one token for each of their pages, so they have the same rule. Others are refused.
         for _ in 0..40 {
             w.store.session_delegate(&session, FINANCE_STAFF_AUDIENCE).unwrap();
+            w.store.session_delegate(&session, TIME_STAFF_AUDIENCE).unwrap();
         }
+        assert_eq!(live(TIME_STAFF_AUDIENCE), 32);
         assert_eq!((live(FINANCE_STAFF_AUDIENCE), live(LINCHPIN_APP_SESSION_AUDIENCE), live(SHARE_AUDIENCE)), (32, 32, 1));
         // Sign-out still ends the session at once.
         raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
@@ -2625,51 +2627,67 @@ mod members_http {
     }
 }
 
-/// The Finance audience: every active person can use it, and only an administrator can administer it.
-mod finance {
+/// The apps that draw their own pages: every active person can use one, and only an administrator can administer it.
+mod served_apps {
     use super::*;
 
-    fn ask(w: &mut W, svc: &str, token: &str, operation: &str) -> Decision {
-        let mut request = req(token, operation, Phase::Admission, "finance_installation", PRODUCT, None);
-        request.audience = FINANCE_STAFF_AUDIENCE.into();
+    const APPS: [(&str, &str); 2] = [("finance", FINANCE_STAFF_AUDIENCE), ("time", TIME_STAFF_AUDIENCE)];
+
+    fn ask(w: &mut W, (app, audience): (&str, &str), svc: &str, token: &str, operation: &str) -> Decision {
+        let mut request = req(token, &format!("{app}.{operation}"), Phase::Admission, &format!("{app}_installation"), PRODUCT, None);
+        request.audience = audience.into();
         decide(w, svc, &request)
     }
 
     #[test]
-    fn only_an_administrator_can_administer_finance() {
+    fn only_an_administrator_can_administer_an_app() {
+        for app in APPS {
+            administers(app);
+        }
+    }
+
+    fn administers(app: (&str, &str)) {
         let mut w = world();
         let bob = add_member(&mut w.store, "bob@example.invalid", false);
-        let svc = service(&mut w, FINANCE_STAFF_AUDIENCE);
+        let svc = service(&mut w, app.1);
         let [ada_token, bob_token] = ["ada@example.invalid", "bob@example.invalid"].map(|email| {
             let session = signed_in(&mut w.store, email);
-            delegated(&mut w, &session, FINANCE_STAFF_AUDIENCE)
+            delegated(&mut w, &session, app.1)
         });
-        for operation in ["finance.use", "finance.administer"] {
-            assert_eq!(ask(&mut w, &svc, &ada_token, operation).decision, "allow", "{operation}");
+        for operation in ["use", "administer"] {
+            assert_eq!(ask(&mut w, app, &svc, &ada_token, operation).decision, "allow", "{operation}");
         }
-        assert_eq!(ask(&mut w, &svc, &bob_token, "finance.use").user_id, Some(bob.clone()));
-        denied(&ask(&mut w, &svc, &bob_token, "finance.administer"), DenyReason::NotPermitted);
+        assert_eq!(ask(&mut w, app, &svc, &bob_token, "use").user_id, Some(bob.clone()));
+        denied(&ask(&mut w, app, &svc, &bob_token, "administer"), DenyReason::NotPermitted);
         // The next check sees a new administrator, and one who is not an administrator any more.
         raw(&w.data).execute("UPDATE users SET is_admin = 1 - is_admin", []).unwrap();
-        assert_eq!(ask(&mut w, &svc, &bob_token, "finance.administer").decision, "allow");
-        denied(&ask(&mut w, &svc, &ada_token, "finance.administer"), DenyReason::NotPermitted);
+        assert_eq!(ask(&mut w, app, &svc, &bob_token, "administer").decision, "allow");
+        denied(&ask(&mut w, app, &svc, &ada_token, "administer"), DenyReason::NotPermitted);
         raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
-        denied(&ask(&mut w, &svc, &bob_token, "finance.use"), DenyReason::AccountDisabled);
+        denied(&ask(&mut w, app, &svc, &bob_token, "use"), DenyReason::AccountDisabled);
         // The target is always this installation.
-        let mut other = req(&ada_token, "finance.use", Phase::Admission, "finance_installation", "another", None);
-        other.audience = FINANCE_STAFF_AUDIENCE.into();
+        let mut other = req(&ada_token, &format!("{}.use", app.0), Phase::Admission, &format!("{}_installation", app.0), "another", None);
+        other.audience = app.1.into();
         denied(&decide(&mut w, &svc, &other), DenyReason::InvalidTarget);
     }
 
     #[tokio::test]
-    async fn only_the_finance_service_gets_the_names_of_the_staff() {
+    async fn only_the_service_of_the_app_gets_the_names_of_the_staff() {
+        for (app, audience) in APPS {
+            names(app, audience).await;
+        }
+    }
+
+    async fn names(served: &str, audience: &str) {
         let mut w = world();
         let bob = add_member(&mut w.store, "bob@example.invalid", false);
         raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
         let ada = user_id(&w, "ada@example.invalid");
-        let (svc, draft_svc) = (service(&mut w, FINANCE_STAFF_AUDIENCE), service(&mut w, DRAFT_STAFF_AUDIENCE));
+        let (svc, draft_svc) = (service(&mut w, audience), service(&mut w, DRAFT_STAFF_AUDIENCE));
+        let register_svc = service(&mut w, REGISTER_STAFF_AUDIENCE);
+        let other_svc = service(&mut w, if served == "time" { FINANCE_STAFF_AUDIENCE } else { TIME_STAFF_AUDIENCE });
         let session = signed_in(&mut w.store, "ada@example.invalid");
-        let staff_token = delegated(&mut w, &session, FINANCE_STAFF_AUDIENCE);
+        let staff_token = delegated(&mut w, &session, audience);
         let app = |admission| {
             let store = Store::open(&w.data, w.clock.clone()).unwrap();
             let transport: Arc<dyn MailTransport> = Arc::new(FakeSink::new());
@@ -2682,7 +2700,7 @@ mod finance {
         let (on, off) = (app(true), app(false));
         let ask = |bearer: Option<&str>, product: &str| {
             let body = serde_json::json!({"product_installation_id": product}).to_string();
-            post("/internal/v1/finance/people", bearer, "application/json", body)
+            post(&format!("/internal/v1/{served}/people"), bearer, "application/json", body)
         };
         let (status, _, text) = call(&on, ask(Some(&svc), PRODUCT)).await;
         assert_eq!(status, StatusCode::OK, "{text}");
@@ -2696,6 +2714,8 @@ mod finance {
         for (bearer, product) in [
             (None, PRODUCT),
             (Some(&draft_svc), PRODUCT),
+            (Some(&other_svc), PRODUCT),
+            (Some(&register_svc), PRODUCT),
             // The token of a person is not a service credential.
             (Some(&staff_token), PRODUCT),
             (Some(&svc), "lps_00000000000000000000000000000002"),

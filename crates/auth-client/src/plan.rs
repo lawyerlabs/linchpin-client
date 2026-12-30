@@ -146,8 +146,10 @@ mod tests {
             ModuleId::ExternalPlugins,
             ModuleId::Draft,
             ModuleId::Finance,
+            ModuleId::Time,
         ];
-        let names = ["sign", "share", "redaction", "batch_conversion", "mcp_gateway", "chat", "extraction", "external_plugins", "draft", "finance"];
+        let names =
+            ["sign", "share", "redaction", "batch_conversion", "mcp_gateway", "chat", "extraction", "external_plugins", "draft", "finance", "time"];
         for vector in fixture.vectors {
             let parsed: Result<PlanSnapshot, _> = serde_json::from_value(vector.response);
             match vector.expected.as_str() {

@@ -159,6 +159,7 @@ fn world() -> World {
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     };
     World { app: routes(state), share, store, clock, _dir: dir }
 }

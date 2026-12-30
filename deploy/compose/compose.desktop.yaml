@@ -75,7 +75,7 @@ services:
       canlii-ingress:
         ipv4_address: ${SHARE_NETWORK:-10.197.7}.18
       finance:
-        ipv4_address: ${SHARE_NETWORK:-10.197.7}.42
+        ipv4_address: ${SHARE_NETWORK:-10.197.7}.50
 
   # The staff device. Only the firm's tailnet reaches it. Tailscale also passes each other port
   # of this device to 127.0.0.1, so the stack listens on 127.0.0.2 and serve.json is the only way in.
@@ -212,20 +212,21 @@ services:
     <<: *share
     image: nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     environment:
-      LINCHPIN_ADDRESS: ${SHARE_NETWORK:-10.197.7}.42
-      FINANCE_ADDRESS: ${SHARE_NETWORK:-10.197.7}.43
-      ASSISTANT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.45
+      LINCHPIN_ADDRESS: ${SHARE_NETWORK:-10.197.7}.50
+      FINANCE_ADDRESS: ${SHARE_NETWORK:-10.197.7}.51
+      ASSISTANT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.53
+      TIME_ADDRESS: ${SHARE_NETWORK:-10.197.7}.55
     entrypoint:
       - /bin/sh
       - -c
       - |
-        sed -e "s/LINCHPIN_ADDRESS/$$LINCHPIN_ADDRESS/" -e "s/FINANCE_ADDRESS/$$FINANCE_ADDRESS/" -e "s/ASSISTANT_ADDRESS/$$ASSISTANT_ADDRESS/" /etc/app-gate.conf > /tmp/app-gate.conf
+        sed -e "s/LINCHPIN_ADDRESS/$$LINCHPIN_ADDRESS/" -e "s/FINANCE_ADDRESS/$$FINANCE_ADDRESS/" -e "s/ASSISTANT_ADDRESS/$$ASSISTANT_ADDRESS/" -e "s/TIME_ADDRESS/$$TIME_ADDRESS/" /etc/app-gate.conf > /tmp/app-gate.conf
         exec nginx -c /tmp/app-gate.conf -g "daemon off;"
     mem_limit: 128m
     pids_limit: 64
     healthcheck:
       <<: *health
-      # Not a connection: without Finance, each one would write an error to the log.
+      # Not a connection: without installed apps, each one would write an error to the log.
       test: [CMD-SHELL, 'kill -0 "$$(cat /tmp/nginx.pid)"']
     volumes:
       - ./app-gate.conf:/etc/app-gate.conf:ro
@@ -420,7 +421,7 @@ networks:
       config:
         - subnet: ${SHARE_NETWORK:-10.197.7}.16/29
   # LegalX reserves .24/29 and .32/29 even when its overlay is absent.
-  # Only Linchpin and the apps that a firm downloads separately. The apps have no other network.
+  # Slots after the gateway are staff, Finance, Register, Assistant, its optional relay, and Time.
   # Without the driver option, an app could reach each program of the computer that listens on all addresses.
   finance:
     internal: true
@@ -428,7 +429,7 @@ networks:
       com.docker.network.bridge.gateway_mode_ipv4: isolated
     ipam:
       config:
-        - subnet: ${SHARE_NETWORK:-10.197.7}.40/29
+        - subnet: ${SHARE_NETWORK:-10.197.7}.48/28
   # Only the public device and Share's recipient listener. If this range is already in use,
   # set SHARE_NETWORK in .env to the first three parts of a free one.
   share-recipients:

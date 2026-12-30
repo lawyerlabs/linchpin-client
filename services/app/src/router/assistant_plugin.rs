@@ -846,3 +846,19 @@ async fn select_field(
     .await;
     result.unwrap_or_else(refusal)
 }
+
+#[tokio::test]
+async fn assistant_and_time_keep_independent_placements() {
+    use super::{TIME_TOOL, page};
+    let mut shell = Shell::guest().signed_in("synthetic");
+    shell.time = true;
+    shell.app_tools.push(TIME_TOOL);
+    for (token, present) in [("synthetic", true), ("another-session", false)] {
+        let response = AVAILABLE.scope(session_tag(token), async { page(StatusCode::OK, "Home", "home", &shell, "<h1>Home</h1>") }).await;
+        let body = axum::body::to_bytes(response.into_body(), 128_000).await.unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert_eq!(html.matches(r#"id="tool-assistant""#).count(), usize::from(present));
+        assert_eq!(html.matches(r#"id="tool-time""#).count(), 1);
+        assert!(html.contains(r#"href="/app/time""#));
+    }
+}

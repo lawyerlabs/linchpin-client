@@ -335,10 +335,19 @@ fn the_shell_script_never_submits_a_form() {
     for absent in [".submit(", "requestSubmit", "sendBeacon", "XMLHttpRequest"] {
         assert!(!script.contains(absent), "{absent}");
     }
-    // Only workspace navigation and the host's Research routes may use fetch.
+    // Limit fetch to app tools, Research and workspace navigation.
     let targets: Vec<_> = script.split("fetch(").skip(1).map(|call| call.split_once(',').unwrap().0).collect();
-    assert_eq!(targets, ["'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]);
+    assert_eq!(targets, ["address", "'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]);
     assert!(script.contains("var assisted = '/app/research/assisted';"));
+    assert_eq!(script.matches("'POST'").count(), 4);
+    assert_eq!(script.matches("{method: query ? 'POST' : 'GET', body: query,").count(), 1);
+    assert_eq!(script.matches("if (form) { Object.assign(request, {method: 'POST',").count(), 1);
+    let sends = "fillTool(panel, form.getAttribute('action'), true, form, event.submitter);";
+    let (_, handler) = script.split_once("panel.addEventListener('submit', function (event) {").unwrap();
+    assert!(handler.split_once("\n      });").unwrap().0.contains(sends));
+    // The definition, that call, a link of the tool, and the first reading.
+    assert_eq!(script.matches("fillTool(").count(), 4);
+    assert_eq!(script.matches(sends).count(), 1);
     assert!(!script.contains("/app/plugins"));
 }
 

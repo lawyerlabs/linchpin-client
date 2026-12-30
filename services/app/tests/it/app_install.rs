@@ -1,4 +1,4 @@
-//! The installation of Finance from the staff app: a pretend licensing service on a loopback port, a pretend
+//! The installation of Finance and Time from the staff app: a pretend licensing service on a loopback port, a pretend
 //! installer that reads the folder, and a plugin service that records what arrives.
 use super::plugins::{Directory, Exchange, Seen, send};
 use super::*;
@@ -30,22 +30,27 @@ fn keys() -> &'static [linchpin_app_package::Key] {
     Box::leak(Box::new([("synthetic-app-install", public)]))
 }
 
-fn manifest(revision: u64) -> String {
-    json!({"schema": 2, "type": "app", "id": FINANCE, "version": format!("{revision}.0.0"), "label": "Finance", "app": "finance"}).to_string()
+fn manifest(app: &str, revision: u64) -> String {
+    let label = if app == "time" { "Time" } else { "Finance" };
+    json!({"schema": 2, "type": "app", "id": format!("linchpin.{app}"), "version": format!("{revision}.0.0"), "label": label, "app": app}).to_string()
 }
 
 fn archive(app: &str, revision: u64) -> Vec<u8> {
     format!("{app} image {revision}").into_bytes()
 }
 
+fn register_revision(app: &str) -> u64 {
+    if app == "time" { 2 } else { 1 }
+}
+
 fn envelope(app: &str, revision: u64) -> String {
-    let (archive, finance) = (archive(app, revision), app == "finance");
+    let (archive, served) = (archive(app, revision), app == "finance" || app == "time");
     let package = json!({
         "schema": 1, "id": format!("linchpin.{app}"), "version": format!("{revision}.0.0"), "revision": revision, "state": "active",
-        "host_contract": 1, "module": finance.then_some("finance"),
-        "app": finance.then(|| json!({"manifest": manifest(revision), "signature": "A".repeat(86)})),
-        "requires": if finance { json!([{"id": "linchpin.register", "revision": 1}]) } else { json!([]) },
-        "connections": if finance { json!(["auth", "plugins", "register"]) } else { json!([]) },
+        "host_contract": 1, "module": served.then_some(app),
+        "app": served.then(|| json!({"manifest": manifest(app, revision), "signature": "A".repeat(86)})),
+        "requires": if served { json!([{"id": "linchpin.register", "revision": register_revision(app)}]) } else { json!([]) },
+        "connections": if served { json!(["auth", "plugins", "register"]) } else { json!([]) },
         "service": {"image": format!("sha256:{}", sha256_hex(&archive)), "archive": {"sha256": sha256_hex(&archive), "bytes": archive.len()},
             "command": [format!("/opt/linchpin/bin/linchpin-{app}")], "folders": ["companies"], "memory_mb": 512},
     })
@@ -54,8 +59,9 @@ fn envelope(app: &str, revision: u64) -> String {
     format!(r#"{{"key_id":"synthetic-app-install","package":{package},"signature":"{signature}"}}"#)
 }
 
-/// The plugin service. Finance is not on this server until the installer says so.
+/// The plugin service. The app is not on this server until the installer says so.
 struct Service {
+    app: &'static str,
     folder: PathBuf,
     activation: Mutex<&'static str>,
     refuse_changes: Mutex<bool>,
@@ -72,19 +78,20 @@ impl PluginForward for Service {
             }
             return Ok(Reply { status: 204, body: vec![] });
         }
-        let present = status(&self.folder).and_then(|status| status.installed.last().map(|app| app.revision));
-        let entry = |revision| json!({"package": FINANCE, "digest": sha256_hex(manifest(revision).as_bytes()), "state": "uploaded"});
+        let present = status(&self.folder).and_then(|status| status.installed.iter().find(|app| app.app == self.app).map(|app| app.revision));
+        let package = format!("linchpin.{}", self.app);
+        let entry = |revision| json!({"package": package, "digest": sha256_hex(manifest(self.app, revision).as_bytes()), "state": "uploaded"});
         match request.path.as_str() {
             "/management/v1/packages" => {
-                let app = json!({"package": FINANCE, "activation": *self.activation.lock().unwrap(), "absent": present.is_none()});
+                let app = json!({"package": package, "activation": *self.activation.lock().unwrap(), "absent": present.is_none()});
                 let packages: Vec<_> = present.map(entry).into_iter().collect();
                 reply(200, json!({"activation": "not_activated", "packages": packages, "apps": [app]}))
             }
-            "/management/v1/apps/finance/receipt" => reply(200, json!({})),
+            path if path == format!("/management/v1/apps/{}/receipt", self.app) => reply(200, json!({})),
             path => {
-                let revision = present.filter(|revision| path.ends_with(&sha256_hex(manifest(*revision).as_bytes())));
+                let revision = present.filter(|revision| path.ends_with(&sha256_hex(manifest(self.app, *revision).as_bytes())));
                 let Some(revision) = revision else { return reply(404, json!({"version": 2, "error": {"code": "not_found"}})) };
-                let manifest: Value = serde_json::from_str(&manifest(revision)).unwrap();
+                let manifest: Value = serde_json::from_str(&manifest(self.app, revision)).unwrap();
                 let mut detail = entry(revision);
                 detail["manifest"] = manifest;
                 detail["approval_current"] = json!(false);
@@ -100,6 +107,7 @@ fn status(folder: &Path) -> Option<Status> {
 }
 
 struct Desk {
+    app: &'static str,
     _dir: tempfile::TempDir,
     folder: PathBuf,
     service: Arc<Service>,
@@ -110,6 +118,10 @@ struct Desk {
 
 impl Desk {
     async fn new() -> Self {
+        Self::for_app("finance").await
+    }
+
+    async fn for_app(app: &'static str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().to_owned();
         for name in ["downloads", "status"] {
@@ -121,13 +133,14 @@ impl Desk {
         let expected = credential.b64().to_owned();
         let routes = Router::new()
             .route(
-                "/v1/apps/finance/download",
+                &format!("/v1/apps/{app}/download"),
                 post(move |body: String| async move {
                     calls.fetch_add(1, SeqCst);
                     let body: Value = serde_json::from_str(&body).unwrap();
                     assert_eq!((&body["deployment"], &body["credential"]), (&json!("deployment"), &json!(expected)));
                     let revision = *revision.lock().unwrap();
-                    json!({"packages": [envelope("register", 1), envelope("finance", revision)], "pass": "pass", "expires_at": 1}).to_string()
+                    json!({"packages": [envelope("register", register_revision(app)), envelope(app, revision)], "pass": "pass", "expires_at": 1})
+                        .to_string()
                 }),
             )
             .route(
@@ -135,7 +148,14 @@ impl Desk {
                 get(|UrlPath(digest): UrlPath<String>, headers: HeaderMap| async move {
                     assert_eq!(headers["authorization"], "Bearer pass");
                     assert_eq!(headers["range"], "bytes=0-");
-                    let known = [archive("register", 1), archive("finance", 1), archive("finance", 2)];
+                    let known = [
+                        archive("register", 1),
+                        archive("register", 2),
+                        archive("finance", 1),
+                        archive("finance", 2),
+                        archive("time", 1),
+                        archive("time", 2),
+                    ];
                     (StatusCode::PARTIAL_CONTENT, known.into_iter().find(|bytes| sha256_hex(bytes) == digest).unwrap())
                 }),
             );
@@ -143,6 +163,7 @@ impl Desk {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let service = Arc::new(Service {
+            app,
             folder: folder.clone(),
             activation: Mutex::new("active"),
             refuse_changes: Mutex::new(false),
@@ -160,7 +181,7 @@ impl Desk {
         let installer = Installer::new(folder.join("downloads"), folder.join("status"), origin, "deployment".into(), credential, keys());
         state.licence =
             Some(Arc::new(LicenceState { authority: Arc::new(NoAuthority), fingerprint: "synthetic".into(), installer: Some(Arc::new(installer)) }));
-        let desk = Self { _dir: dir, folder, service, licensing, offered, state };
+        let desk = Self { app, _dir: dir, folder, service, licensing, offered, state };
         desk.report(&Status { seen: linchpin_app::router::now_secs(), ..Status::default() });
         desk
     }
@@ -175,7 +196,14 @@ impl Desk {
 
     async fn post(&self, page: &Seen) -> Seen {
         let fields: Vec<_> = ["digest", "version", "confirm"].iter().map(|name| format!("{name}={}", hidden(&page.body, name))).collect();
-        send(self.state.clone(), "POST", &format!("{APP}/install"), &fields.join("&"), Some(&format!("https://{HOST}"))).await
+        send(
+            self.state.clone(),
+            "POST",
+            &format!("/app/admin/plugins/apps/{}/install", self.app),
+            &fields.join("&"),
+            Some(&format!("https://{HOST}")),
+        )
+        .await
     }
 
     /// The installer takes the next request and answers.
@@ -188,14 +216,15 @@ impl Desk {
         std::fs::remove_file(path).unwrap();
         let revision = *self.offered.lock().unwrap();
         let installed = |app: &str, revision: u64| Installed { app: app.into(), version: format!("{revision}.0.0"), revision };
-        let installed = if state == Phase::Installed { vec![installed("register", 1), installed("finance", revision)] } else { vec![] };
+        let installed =
+            if state == Phase::Installed { vec![installed("register", register_revision(self.app)), installed(self.app, revision)] } else { vec![] };
         self.report(&Status { seen: linchpin_app::router::now_secs(), request: Some(asked.id.clone()), state, reason: reason.into(), installed });
         asked
     }
 
     async fn result(&self) -> Seen {
         for _ in 0..500 {
-            let page = self.get(&format!("{APP}/progress")).await;
+            let page = self.get(&format!("/app/admin/plugins/apps/{}/progress", self.app)).await;
             if !page.headers.contains("\"refresh\"") {
                 return page;
             }
@@ -252,7 +281,7 @@ async fn one_approval_downloads_installs_and_turns_on_finance() {
     let page = desk.result().await;
     assert!(page.body.contains("Finance is ready.") && page.body.contains("Choose who can use Finance"), "{}", page.body);
     // The plugin service gets the approval of this version, and then turns it on.
-    let version = format!("/management/v1/packages/{FINANCE}/{}", sha256_hex(manifest(1).as_bytes()));
+    let version = format!("/management/v1/packages/{FINANCE}/{}", sha256_hex(manifest("finance", 1).as_bytes()));
     assert_eq!(*desk.service.changes.lock().unwrap(), [format!("{version}/approval"), format!("{version}/enable")]);
     // The signed files stay for the installer. The images are in Docker, so the archives go, and the request.
     assert!(!desk.folder.join("downloads/request.json").exists());
@@ -339,4 +368,45 @@ async fn nothing_is_asked_without_a_licence_an_installer_or_the_right_person() {
     }
     assert_eq!(desk.licensing.load(SeqCst), asked);
     assert!(desk.service.changes.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn time_requires_approval_and_installs_its_signed_package() {
+    let desk = Desk::for_app("time").await;
+    let path = "/app/admin/plugins/apps/time";
+    *desk.service.activation.lock().unwrap() = "expired";
+    let refused = desk.get(path).await;
+    assert!(refused.body.contains("The Time licence has expired.") && !refused.body.contains("Approve and install"));
+    assert_eq!(desk.licensing.load(SeqCst), 0);
+    *desk.service.activation.lock().unwrap() = "active";
+    let review = desk.get(path).await;
+    assert_eq!(review.status, StatusCode::OK);
+    assert!(review.body.contains("Time 1.0.0") && review.body.contains("Approve and install"), "{}", review.body);
+    let altered = Seen { body: review.body.replace(&hidden(&review.body, "digest"), &"a".repeat(64)), ..review };
+    assert_eq!(desk.post(&altered).await.status, StatusCode::FORBIDDEN);
+    assert!(!desk.folder.join("downloads/request.json").exists());
+    let review = desk.get(path).await;
+    assert_eq!(desk.post(&review).await.status, StatusCode::SEE_OTHER);
+    let asked = desk.installer(Phase::Installed, "").await;
+    assert_eq!(asked.app, "time");
+    assert_eq!(asked.package, sha256_hex(envelope("time", 1).as_bytes()));
+    let result = desk.result().await;
+    assert!(result.body.contains("Time is ready."), "{}", result.body);
+    let version = format!("/management/v1/packages/linchpin.time/{}", sha256_hex(manifest("time", 1).as_bytes()));
+    assert_eq!(*desk.service.changes.lock().unwrap(), [format!("{version}/approval"), format!("{version}/enable")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_time_install_warns_only_when_finance_must_stop() {
+    let desk = Desk::for_app("time").await;
+    for revision in [1, 2] {
+        let installed = vec![
+            Installed { app: "register".into(), version: format!("{revision}.0.0"), revision },
+            Installed { app: "finance".into(), version: "1.0.0".into(), revision: 1 },
+        ];
+        desk.report(&Status { seen: linchpin_app::router::now_secs(), installed, ..Status::default() });
+        let page = desk.get("/app/admin/plugins/apps/time").await;
+        assert!(page.body.contains("Approve and install"));
+        assert_eq!(page.body.contains("Finance stops while the Register updates."), revision == 1);
+    }
 }

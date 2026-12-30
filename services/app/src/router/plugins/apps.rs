@@ -30,6 +30,7 @@ fn package_of(app: AppPlugin) -> Option<PackageId> {
         AppPlugin::Draft => None,
         AppPlugin::Assistant => Some(PackageId::Assistant),
         AppPlugin::Finance => Some(PackageId::Finance),
+        AppPlugin::Time => Some(PackageId::Time),
     }
 }
 
@@ -147,9 +148,17 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
         .filter_map(|(id, _)| packages.iter().find(|(_, other)| other.id == *id))
         .map(|(_, other)| match other.id {
             PackageId::Register => {
-                format!("<dt>Also installs</dt><dd>The Register {}. It keeps the companies, contacts and matters.</dd>", html_escape(&other.version))
+                let pause = match package.id {
+                    PackageId::Time if status.installed(PackageId::Finance).is_some() => " Finance stops while the Register updates.",
+                    PackageId::Finance if status.installed(PackageId::Time).is_some() => " Time stops while the Register updates.",
+                    _ => "",
+                };
+                format!(
+                    "<dt>Also installs</dt><dd>The Register {}. It keeps the companies, contacts and matters.{pause}</dd>",
+                    html_escape(&other.version)
+                )
             }
-            PackageId::Finance | PackageId::Assistant => String::new(),
+            PackageId::Finance | PackageId::Assistant | PackageId::Time => String::new(),
         })
         .collect();
     let network = network_facts(package.id, &package.connections);
@@ -181,7 +190,7 @@ fn network_facts(id: PackageId, connections: &[Connection]) -> String {
 fn only_assistant_discloses_the_optional_provider_relay() {
     let assistant = network_facts(PackageId::Assistant, &[]);
     assert!(assistant.contains("Off by default") && assistant.contains("approved providers over HTTPS") && !assistant.contains("No access"));
-    for app in [PackageId::Finance, PackageId::Register] {
+    for app in [PackageId::Finance, PackageId::Time, PackageId::Register] {
         let facts = network_facts(app, &[]);
         assert!(facts.contains("No access") && !facts.contains("relay"));
     }

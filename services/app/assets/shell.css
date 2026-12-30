@@ -242,10 +242,24 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 :is(.strip-app-tools:has(li) + .strip-item-tools) { margin-top: 12px; }
 :is(.product-strip, .tool-strip) button { width: 100%; }
 .strip-button { gap: 2px; padding: 4px 0; font: var(--type-caption-size)/1.3 var(--type-family); cursor: pointer; }
+/* The state of a tool that its service draws: its parts are in the column of the button. */
+.strip-button [data-tool-status] { display: contents; }
+/* More about the state. Only the bar of a phone has room for it. */
+.strip-button [data-tool-detail] { display: none; }
 .strip-button[aria-expanded="true"] { background: var(--state-selected); color: var(--text-on-selected); font-weight: 600; }
 .strip-button[data-recording] { border-color: var(--status-bad-fg); color: var(--status-bad-fg); font-weight: 600; }
 :is(.product-strip, .tool-strip)[hidden], .tool-panel[hidden] { display: none; }
 .tool-panel { flex: 0 0 min(var(--size-dock-column), 40vw); align-self: flex-start; position: sticky; top: 0; height: 100dvh; overflow-y: auto; padding: 12px 20px; background: var(--surface-panel); }
+/* The contents that the service of an app draws in its tool: 24px between groups, and less inside a group. */
+.tool-panel [data-tool-body] { margin-top: 8px; }
+[data-tool-body] > * { margin-block: 0; }
+[data-tool-body] > * + * { margin-top: 12px; }
+[data-tool-body] > * + .reveal { margin-top: 8px; }
+[data-tool-body] > .reveal:not([open]) + .reveal { margin-top: 0; }
+[data-tool-body] > :is(h2, h3) { margin-top: 24px; font-size: var(--type-label-size); font-weight: 600; }
+[data-tool-body] > :is(h2, h3) + * { margin-top: 4px; }
+[data-tool-body] > .section-head { margin-top: 24px; }
+[data-tool-status] time { font-variant-numeric: tabular-nums; }
 .tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
 .app-rail .rail-tools { display: none; }
 .tool-panel [data-elapsed] { align-self: center; font-variant-numeric: tabular-nums; }
@@ -255,10 +269,19 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
  .product-strip, .tool-strip :is(.strip-item-tools, .strip-desktop-tool) { display: none; }
  /* Record keeps its slot beside More. Other app-wide tools open from More. */
  .tool-strip { position: fixed; z-index: 5; inset: auto 20vw 0 auto; width: 20vw; height: auto; padding: 4px; border: 0; background: none; }
- .tool-strip:not(:has(.strip-phone-tool)) { display: none; }
+ .tool-strip:not(:has(.strip-phone-tool, [data-tool-status]:not(:empty))) { display: none; }
  .staff-shell:has(.tool-strip:not([hidden]) .strip-phone-tool) .app-rail[data-rail="closed"] .rail-toggle { flex: 0 0 calc(20vw - 4px); margin-inline-start: 20vw; }
  .staff-shell:has(.app-rail[data-rail="open"][data-rail-ready]) .tool-strip { display: none; }
  .tool-strip [data-recording] svg { display: none; }
+ /* While a tool has a state, such as a running timer, its button is a bar above the menu. The page has the same room below it. */
+ .tool-strip:not(:has(.strip-phone-tool)) { padding: 0; }
+ .strip-desktop-tool:has(> [aria-expanded="false"] [data-tool-status]:not(:empty)) { display: block; position: fixed; inset: auto 8px 4.25rem; }
+ .tool-strip .strip-desktop-tool > .strip-button { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px; min-height: var(--size-control-md); padding: 4px 12px; border-color: var(--line-control-edge); background: var(--surface-panel); box-shadow: var(--elevation-shadow); color: var(--text-normal); font-size: var(--type-label-size); }
+ .tool-strip .strip-desktop-tool > .strip-button:hover:not(:disabled) { background: var(--state-hover); }
+ .strip-desktop-tool > .strip-button::after { content: ""; flex: none; display: inline-block; width: .45rem; height: .45rem; margin: 0 4px 2px 0; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+ .strip-desktop-tool [data-tool-status] > * { flex: none; }
+ .strip-desktop-tool [data-tool-status] > :first-child { font-weight: 600; }
+ .strip-desktop-tool [data-tool-status] > [data-tool-detail] { display: block; flex: 1; min-width: 0; overflow: hidden; color: var(--text-muted); text-align: start; text-overflow: ellipsis; white-space: nowrap; }
  .tool-panel { position: fixed; z-index: 3; inset: 0 0 4rem; height: auto; align-self: stretch; border: 0; }
 }
 .product-taskbar-panels { justify-content: flex-end; }
@@ -309,6 +332,7 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
  .app-rail[data-rail="closed"] svg, .tool-strip svg { width: min(1.25rem, 24px); height: min(1.25rem, 24px); }
  .app-rail[data-rail="closed"][data-rail-ready] .rail-extra { display: none; }
  .staff-shell main.product-main { padding-bottom: 4.5rem; }
+ .staff-shell:has(.tool-strip:not([hidden]) .strip-desktop-tool [data-tool-status]:not(:empty)) main.product-main { padding-bottom: 8rem; }
  .share-preview-content { padding: 12px 16px; }
 }
 

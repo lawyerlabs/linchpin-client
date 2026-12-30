@@ -676,15 +676,52 @@ async fn startup_draft_faults_keep_external_plugins_and_make_draft_unavailable()
     let mut config: Value = serde_json::from_slice(&std::fs::read(p("cfg")).unwrap()).unwrap();
     config["receipt_file"] = json!(r);
     config["draft"]["receipt_file"] = json!(dr);
+    w("ok4", &"8".repeat(64));
     config["finance"] = config["draft"].clone();
+    config["time"] = config["draft"].clone();
+    config["time"]["receipt_file"] = json!(p("tr"));
+    config["time"]["access_credential_file"] = json!(p("ok4"));
     for (receipt, credential, expected) in [("fr", "ok2", true), ("dr", "ok2", false), ("fr", "ok", false), ("fr", "ok3", false)] {
         config["finance"]["receipt_file"] = json!(p(receipt));
         config["finance"]["access_credential_file"] = json!(p(credential));
         std::fs::write(p("cfg"), config.to_string()).unwrap();
         let runtime = Runtime::new(Config::read(&PathBuf::from(p("cfg"))).unwrap()).unwrap();
-        assert!(runtime.app(AppPlugin::Assistant).is_none(), "this version does not have it");
+        assert!(runtime.app(AppPlugin::Assistant).is_none(), "Assistant was not configured");
         for app in [AppPlugin::Draft, AppPlugin::Finance] {
             assert_eq!(runtime.app(app).unwrap().available, expected, "{app:?} {receipt} {credential}");
+        }
+        assert!(runtime.app(AppPlugin::Time).unwrap().available, "the fault of two apps does not stop another");
+    }
+    // The last app also finds what it shares with the second one.
+    config["finance"]["access_credential_file"] = json!(p("ok4"));
+    std::fs::write(p("cfg"), config.to_string()).unwrap();
+    let runtime = Runtime::new(Config::read(&PathBuf::from(p("cfg"))).unwrap()).unwrap();
+    assert_eq!([AppPlugin::Draft, AppPlugin::Finance, AppPlugin::Time].map(|app| runtime.app(app).unwrap().available), [true, false, false]);
+
+    // The staff gateway calls Assistant without an access credential, but its Chat receipt must still be separate.
+    config["finance"]["access_credential_file"] = json!(p("ok2"));
+    config["assistant"] = json!({"manifest_file":p("assistant"), "signature_file":p("assistant.sig")});
+    for (receipt, separate) in [("ar", true), ("tr", false)] {
+        config["assistant"]["receipt_file"] = json!(p(receipt));
+        std::fs::write(p("cfg"), config.to_string()).unwrap();
+        let runtime = Runtime::new(Config::read(&PathBuf::from(p("cfg"))).unwrap()).unwrap();
+        for app in [AppPlugin::Draft, AppPlugin::Finance] {
+            assert!(runtime.app(app).unwrap().available);
+        }
+        let assistant = runtime.app(AppPlugin::Assistant).unwrap();
+        let time = runtime.app(AppPlugin::Time).unwrap();
+        assert!(assistant.credential.is_none());
+        assert_eq!((assistant.available, time.available, time.credential.is_some()), (separate, separate, separate));
+        if separate {
+            let chat = lm1_token(&lk, "chat");
+            let time = lm1_token(&lk, "time");
+            assert!(runtime.install_receipt(ModuleId::Time, &chat).is_err());
+            assert!(runtime.install_receipt(ModuleId::Chat, &time).is_err());
+            runtime.install_receipt(ModuleId::Time, &time).unwrap();
+            assert!(runtime.require_active_module(ModuleId::Chat).is_err());
+            runtime.install_receipt(ModuleId::Chat, &chat).unwrap();
+            assert!(runtime.require_active_module(ModuleId::Chat).is_ok());
+            assert!(runtime.require_active_module(ModuleId::Time).is_ok());
         }
     }
 }

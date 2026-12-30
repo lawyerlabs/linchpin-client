@@ -258,11 +258,25 @@ const ASSISTANT: Words = Words {
     unavailable: " Staff cannot use Assistant.",
 };
 
+const TIME: Words = Words {
+    name: "Time",
+    purpose: "record the time that they work on matters",
+    work: "their time records",
+    kept: "The time records",
+    own: "their time records",
+    stays: "The time records stay",
+    about: "<h3>What Time does</h3><p>Staff use Time to record the time that they work on matters. Each person sees only their own time. The records are saved on your firm's Linchpin server. After you permit a person here, give them access to a company in Time.</p>",
+    expired: " Staff with access can still view and export their time, and stop a timer. They cannot add or change time.",
+    not_activated: " Staff cannot open their time records.",
+    unavailable: " Staff cannot open their time records.",
+};
+
 fn words(app: AppPlugin) -> &'static Words {
     match app {
         AppPlugin::Draft => &DRAFT,
         AppPlugin::Finance => &FINANCE,
         AppPlugin::Assistant => &ASSISTANT,
+        AppPlugin::Time => &TIME,
     }
 }
 
@@ -282,6 +296,8 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/plugins/finance/receipt", post(fetch_finance).layer(small()))
         .route("/app/admin/plugins/assistant/activate", post(activate_assistant).layer(small()))
         .route("/app/admin/plugins/assistant/receipt", post(fetch_assistant).layer(small()))
+        .route("/app/admin/plugins/time/activate", post(activate_time).layer(small()))
+        .route("/app/admin/plugins/time/receipt", post(fetch_time).layer(small()))
         .route(AVAILABLE, get(available))
         .route(AUDIT, get(audit))
         .route(UPLOAD, get(upload_form).post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -1081,7 +1097,8 @@ async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, 
         first += &activation_controls(configured, Module::ExternalPlugins, true);
     }
     for app in AppPlugin::ALL {
-        let (Some(licence), Some(module)) = (inventory.app(app), app_module(app)) else { continue };
+        let Some(licence) = inventory.app(app) else { continue };
+        let module = app_module(app);
         let installed = opens.iter().find(|(known, _)| *known == app).map(|(_, opens)| *opens);
         first += &app_notice(app, licence, installed.is_some(), installed.unwrap_or(false));
         // Without a licence connection, the message for External Plugins is also true for an app.
@@ -1101,18 +1118,18 @@ async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, 
     ))
 }
 
-/// `None`: this version of Linchpin does not have the app, so the plugin service does not list it.
-fn app_module(app: AppPlugin) -> Option<Module> {
+fn app_module(app: AppPlugin) -> Module {
     match app {
-        AppPlugin::Draft => Some(Module::Draft),
-        AppPlugin::Finance => Some(Module::Finance),
-        AppPlugin::Assistant => Some(Module::Chat),
+        AppPlugin::Draft => Module::Draft,
+        AppPlugin::Finance => Module::Finance,
+        AppPlugin::Assistant => Module::Chat,
+        AppPlugin::Time => Module::Time,
     }
 }
 
-/// The app of a licence. `None`: External Plugins.
+/// External Plugins has no first-party app.
 fn module_app(module: Module) -> Option<AppPlugin> {
-    AppPlugin::ALL.into_iter().find(|app| app_module(*app) == Some(module))
+    AppPlugin::ALL.into_iter().find(|app| app_module(*app) == module)
 }
 
 fn module_name(module: Module) -> &'static str {
@@ -1190,6 +1207,14 @@ async fn activate_assistant(State(s): State<AppState>, headers: HeaderMap, form:
 
 async fn fetch_assistant(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
     module_action(s, headers, form, Module::Chat, true).await
+}
+
+async fn activate_time(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Time, false).await
+}
+
+async fn fetch_time(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Time, true).await
 }
 
 async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec<(String, String)>>, module: Module, fetch: bool) -> Page {

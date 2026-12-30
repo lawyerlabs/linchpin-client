@@ -19,8 +19,8 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
     {"type": "bind", "source": "@STACK@/draft-config", "target": "/instance/config", "read_only": true},
     {"type": "bind", "source": "@STACK@/draft-state", "target": "/instance/state"}]},
   "canlii": {"image": "@CANLII@", "volumes": [{"type": "volume", "source": "canlii-key", "target": "/run/plugin-keys", "read_only": true}]},
-  "app-gate": {"image": "nginx@DIGEST@", "environment": {"ASSISTANT_ADDRESS": "10.197.7.29"}}
-}, "networks": {"finance": {"name": "test-stack_finance", "internal": true, "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}, "ipam": {"config": [{"subnet": "10.197.7.24/29"}]}}},
+  "app-gate": {"image": "nginx@DIGEST@", "environment": {"ASSISTANT_ADDRESS": "10.197.7.53", "TIME_ADDRESS": "10.197.7.55"}}
+}, "networks": {"finance": {"name": "test-stack_finance", "internal": true, "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}, "ipam": {"config": [{"subnet": "10.197.7.48/28"}]}}},
   "x-auth": {"image": "@AUTH@"}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
   "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
@@ -297,6 +297,12 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     ] {
         fixture.write("plugins-config/plugins.json", &KEYS.replace(from, to));
         refused(&fixture, Error::Stack(reason), true);
+    }
+    for app in ["finance", "time", "assistant"] {
+        let mut settings: serde_json::Value = serde_json::from_str(KEYS).unwrap();
+        settings[app] = serde_json::json!({"receipt_file": "/instance/vault-key/receipt.lm1"});
+        fixture.write("plugins-config/plugins.json", &settings.to_string());
+        refused(&fixture, Error::Stack("a plugin receipt is not in the data that an update copies"), true);
     }
     fixture.write("plugins-config/plugins.json", KEYS);
     fs::create_dir(fixture.path("plugins-state/vault")).unwrap();

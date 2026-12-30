@@ -63,6 +63,7 @@ use std::sync::Arc;
 use ui::{Button, Message, field};
 
 mod ai;
+mod app_service;
 mod assistant_admin;
 mod assistant_plugin;
 mod capture;
@@ -74,7 +75,6 @@ pub use assistant_plugin::AssistantGateway;
 mod confirm;
 mod convert;
 mod draft;
-mod finance;
 pub(crate) mod firm_details;
 pub(crate) mod icons;
 mod menu;
@@ -209,7 +209,9 @@ pub struct AppState {
     /// `None` when Convert is off.
     pub convert: Option<Arc<crate::convert::Convert>>,
     /// `None` when Finance is not configured.
-    pub finance: Option<Arc<crate::finance::FinanceState>>,
+    pub finance: Option<Arc<crate::app_service::AppService>>,
+    /// `None` when Time is not configured.
+    pub time: Option<Arc<crate::app_service::AppService>>,
 }
 
 pub use plugins::PluginState;
@@ -390,7 +392,7 @@ pub fn routes_with_assistant_admin(
         .merge(plugin_pages::routes())
         .merge(research::routes(assistant.clone()))
         .merge(draft::routes())
-        .merge(finance::routes());
+        .merge(app_service::routes());
     let app = if assistant.is_none() {
         app.route("/app/assistant/api/preflight", post(crate::assistant::preflight).layer(DefaultBodyLimit::max(65536)))
             .route("/app/assistant/api/runs", post(crate::assistant::runs).layer(DefaultBodyLimit::max(65536)))
@@ -1204,9 +1206,10 @@ struct Shell {
     /// Sign keeps saved drafts, and filed records, on this server.
     drafts: bool,
     records: bool,
-    /// This person can use Draft, and Finance.
+    /// This person can use Draft, Finance, and Time.
     draft: bool,
     finance: bool,
+    time: bool,
     capture: bool,
     /// In-process first-party tools the staff admission layer has made available.
     app_tools: Vec<AppTool>,
@@ -1228,6 +1231,7 @@ impl Shell {
             records: false,
             draft: false,
             finance: false,
+            time: false,
             capture: false,
             app_tools: Vec::new(),
             app_destinations: Vec::new(),
@@ -1246,8 +1250,9 @@ impl Shell {
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
             draft: menu::shown().draft,
             finance: menu::shown().finance,
+            time: menu::shown().time,
             capture: s.capture.is_some(),
-            app_tools: Vec::new(),
+            app_tools: if menu::shown().time { vec![TIME_TOOL] } else { Vec::new() },
             app_destinations: Vec::new(),
             convert: s.convert.is_some(),
             tag: None,
@@ -1902,6 +1907,18 @@ enum FirmName {
     Unavailable,
 }
 
+impl FirmName {
+    /// What the rail of each page shows, also the one that an app plugin draws.
+    fn label(&self) -> Option<&str> {
+        match self {
+            Self::NotConfigured => None,
+            Self::Unset => Some("Firm name not set"),
+            Self::Set(name) => Some(name),
+            Self::Unavailable => Some("Firm name unavailable"),
+        }
+    }
+}
+
 /// Hostname and IDs that support asks for. Nobody changes them on this page.
 fn firm_info_section_html(s: &AppState) -> String {
     let auth_id = html_escape(&s.auth_installation_id);
@@ -2362,6 +2379,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "draft" => r#"<path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/>"#,
             "finance" => r#"<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2zM9 8h6M9 12h6"/>"#,
+            "time" => r#"<path d="M4 6h16v14H4zM4 10.5h16M8 3.5V8M16 3.5V8"/>"#,
             "convert" => r#"<path d="M11 3H4v18h11v-5M11 3l4 4v2M11 3v4h4M9 12.5h12m-3.5-3.5 3.5 3.5-3.5 3.5"/>"#,
             "capture" => r#"<path d="M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1"/>"#,
             "first-party-app" | "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
@@ -2373,22 +2391,19 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <span class=\"rail-label\">{label}</span></a>{places}</li>"
         )
     };
-    let firm_label = match &shell.firm {
-        FirmName::NotConfigured => String::new(),
-        FirmName::Unset => "<p class=\"firm-name\">Firm name not set</p>".to_owned(),
-        FirmName::Set(name) => format!("<p class=\"firm-name\">{}</p>", html_escape(name)),
-        FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
-    };
+    let firm_label = shell.firm.label().map(|text| format!("<p class=\"firm-name\">{}</p>", html_escape(text))).unwrap_or_default();
     let tag = shell.tag.as_ref().map(|tag| format!(" data-session-tag=\"{tag}\"")).unwrap_or_default();
     let app_destinations: String = shell
         .draft
         .then_some(&DRAFT_DESTINATION)
         .into_iter()
         .chain(shell.finance.then_some(&FINANCE_DESTINATION))
+        .chain(shell.time.then_some(&TIME_DESTINATION))
         .chain(shell.app_destinations.iter().filter(|_| shell.tag.is_some()))
         .map(|app| link(app.id, app.href, &html_escape(app.label), ""))
         .collect();
-    let app_tools = if shell.tag.is_some() { shell.app_tools.as_slice() } else { &[] };
+    // The Draft editor has no session tag, but its page also has a signed-in person.
+    let app_tools = if shell.tag.is_some() || current == "draft-item" { shell.app_tools.as_slice() } else { &[] };
     let mut more_tools = String::new();
     if !app_tools.is_empty() {
         let buttons: String = app_tools.iter().map(AppTool::more_button).collect();
@@ -2396,8 +2411,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     }
     let tools = match current {
         _ if shell.tag.is_some() => tool_strip(shell.capture, app_tools),
-        // The Draft editor loads as its own page, so it has only the tools of the document.
-        "draft-item" => tool_strip(false, &[]),
+        // The Draft editor loads as its own page, which would end a recording, so it has no Record.
+        "draft-item" => tool_strip(false, app_tools),
         _ => String::new(),
     };
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
@@ -2452,9 +2467,11 @@ struct AppDestination {
 
 const DRAFT_DESTINATION: AppDestination = AppDestination { id: "draft", href: "/app/draft", label: "Draft" };
 const FINANCE_DESTINATION: AppDestination = AppDestination { id: "finance", href: "/app/finance", label: "Finance" };
+const TIME_DESTINATION: AppDestination = AppDestination { id: "time", href: "/app/time", label: "Timesheet" };
 
 /// App tools are compiled into the host. Never fill these fields from a manifest or an
 /// upstream response. The owning route must independently check access on every request.
+/// A panel with `data-tool-source` is empty: `shell.js` gets its contents from the service of the app.
 #[derive(Clone)]
 struct AppTool {
     id: &'static str,
@@ -2481,6 +2498,15 @@ const RECORD_TOOL: AppTool = AppTool {
     panel: include_str!("../assets/record-tool.html"),
     status: "",
     phone_bar: true,
+};
+
+const TIME_TOOL: AppTool = AppTool {
+    id: "time",
+    label: "Time",
+    glyph: r#"<path d="M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2"/>"#,
+    panel: include_str!("../assets/time-tool.html"),
+    status: "<span data-tool-status></span>",
+    phone_bar: false,
 };
 
 impl AppTool {

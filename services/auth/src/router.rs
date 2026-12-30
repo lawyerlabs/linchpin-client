@@ -357,8 +357,10 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         admission_check(browser, headers, body).await
     } else if path == "/internal/v1/draft/linked-owners" {
         draft_linked_owners(browser, headers, body).await
-    } else if path == "/internal/v1/finance/people" {
-        finance_people(browser, headers, body).await
+    } else if let Some(audience) =
+        path.strip_prefix("/internal/v1/").and_then(|rest| rest.strip_suffix("/people")).and_then(crate::store::admission::app_audience)
+    {
+        app_people(browser, headers, body, audience).await
     } else if path == "/internal/v1/session/delegate" {
         session_delegate_handler(browser, headers, body).await
     } else if path == "/internal/v1/tls/mode" {
@@ -1138,9 +1140,9 @@ async fn draft_linked_owners(browser: &Browser, headers: &HeaderMap, body: Body)
     }
 }
 
-/// `POST /internal/v1/finance/people`: the names of the staff, for the Finance service.
+/// `POST /internal/v1/{app}/people`: the names of the staff, for the service of an app.
 /// Read-only; grants no access.
-async fn finance_people(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
+async fn app_people(browser: &Browser, headers: &HeaderMap, body: Body, audience: &'static str) -> Response {
     if !browser.admission {
         return api_error(&AuthError::AdmissionUnavailable);
     }
@@ -1152,7 +1154,7 @@ async fn finance_people(browser: &Browser, headers: &HeaderMap, body: Body) -> R
         product_installation_id: String,
     }
     let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return api_error(&AuthError::InvalidRequest) };
-    match browser.store(move |s| s.finance_people(&service, &request.product_installation_id)).await {
+    match browser.store(move |s| s.app_people(audience, &service, &request.product_installation_id)).await {
         Ok(people) => {
             let people: Vec<_> =
                 people.into_iter().map(|(id, name, active)| serde_json::json!({ "user_id": id, "display_name": name, "active": active })).collect();

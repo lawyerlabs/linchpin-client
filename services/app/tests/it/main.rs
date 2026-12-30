@@ -80,6 +80,7 @@ fn make_staff_state() -> AppState {
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 
@@ -106,6 +107,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 
@@ -132,6 +134,7 @@ fn make_state(accept: bool) -> AppState {
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 
@@ -158,6 +161,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 
@@ -970,6 +974,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 
@@ -1010,6 +1015,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 #[tokio::test]
@@ -1264,6 +1270,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     };
     (state, up)
 }
@@ -1859,6 +1866,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 
@@ -2077,6 +2085,7 @@ mod firm_name {
             draft: None,
             convert: None,
             finance: None,
+            time: None,
         }
     }
 
@@ -2569,6 +2578,7 @@ mod sign_relay {
             draft: None,
             convert: None,
             finance: None,
+            time: None,
         };
         (app, auth, firm)
     }
@@ -3187,6 +3197,7 @@ mod destination_shell {
             draft: None,
             convert: None,
             finance: None,
+            time: None,
         }
     }
 

@@ -351,7 +351,7 @@ fn serve() -> ExitCode {
         Ok(convert) => convert.map(Arc::new),
         Err(message) => return fail(&message),
     };
-    let (draft, finance) = match build_apps(&config, &server, &auth_trust) {
+    let (draft, finance, time) = match build_apps(&config, &server, &auth_trust) {
         Ok(apps) => apps,
         Err(e) => return fail(&e),
     };
@@ -393,6 +393,7 @@ fn serve() -> ExitCode {
         draft,
         convert,
         finance,
+        time,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -517,31 +518,36 @@ fn build_draft(
     draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
 }
 
-type Apps = (Option<Arc<linchpin_app::draft::DraftState>>, Option<Arc<linchpin_app::finance::FinanceState>>);
+use linchpin_app::app_service::{AppService, FINANCE, ServedApp, TIME};
+
+type Apps = (Option<Arc<linchpin_app::draft::DraftState>>, Option<Arc<AppService>>, Option<Arc<AppService>>);
 
 /// The app plugins that the settings name.
 fn build_apps(config: &Config, server: &Server, trust: &Trust) -> Result<Apps, String> {
     let installation = &config.auth_installation_id;
     let draft = config.draft.as_ref().map(|dc| build_draft(dc, server, installation, trust)).transpose()?;
-    let finance = config.finance.as_ref().map(|fc| build_finance(fc, server, installation, trust)).transpose()?;
-    Ok((draft, finance))
+    let finance = build_app_service(&FINANCE, "finance", config.finance.as_ref(), server, installation, trust)?;
+    let time = build_app_service(&TIME, "time", config.time.as_ref(), server, installation, trust)?;
+    Ok((draft, finance, time))
 }
 
-/// Validates the `finance` block.
-fn build_finance(
-    fc: &linchpin_app::config::FinanceConfig,
+/// Validates the settings of an app that draws its own pages. `name` is their name.
+fn build_app_service(
+    app: &'static ServedApp,
+    name: &str,
+    settings: Option<&linchpin_app::config::AppServiceConfig>,
     server: &Server,
     installation: &str,
     trust: &Trust,
-) -> Result<Arc<linchpin_app::finance::FinanceState>, String> {
-    use linchpin_app::{finance, share};
-    if !share::is_loopback_origin(&fc.origin) {
-        return Err("finance.origin must be an http:// loopback IP address and port".to_owned());
+) -> Result<Option<Arc<AppService>>, String> {
+    let Some(settings) = settings else { return Ok(None) };
+    if !linchpin_app::share::is_loopback_origin(&settings.origin) {
+        return Err(format!("{name}.origin must be an http:// loopback IP address and port"));
     }
-    let cred = read_cred(&fc.credential_file).map_err(|e| format!("cannot read finance.credential_file: {e}"))?;
-    let bridge = SessionBridge::new(server.clone(), trust, cred, finance::AUDIENCE, installation)
-        .map_err(|_| "cannot build finance session bridge".to_owned())?;
-    Ok(Arc::new(finance::FinanceState::new(Arc::new(bridge), &fc.origin)))
+    let cred = read_cred(&settings.credential_file).map_err(|e| format!("cannot read {name}.credential_file: {e}"))?;
+    let bridge =
+        SessionBridge::new(server.clone(), trust, cred, app.audience, installation).map_err(|_| format!("cannot build {name} session bridge"))?;
+    Ok(Some(Arc::new(AppService::new(app, Arc::new(bridge), &settings.origin))))
 }
 
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.

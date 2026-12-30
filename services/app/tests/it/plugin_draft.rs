@@ -32,9 +32,11 @@ fn draft_manifest(version: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({"schema": 2, "type": "app", "id": "linchpin.draft", "version": version, "label": "Draft <i>", "app": "draft"}))
         .unwrap()
 }
+fn served_manifest(app: AppPlugin, label: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({"schema": 2, "type": "app", "id": app.package_id(), "version": "1.0.0", "label": label, "app": app.name()})).unwrap()
+}
 fn finance_manifest() -> Vec<u8> {
-    serde_json::to_vec(&json!({"schema": 2, "type": "app", "id": "linchpin.finance", "version": "1.0.0", "label": "Finance", "app": "finance"}))
-        .unwrap()
+    served_manifest(AppPlugin::Finance, "Finance")
 }
 fn digest(version: &str) -> String {
     sha256_hex(&draft_manifest(version))
@@ -48,14 +50,14 @@ struct DraftFirm {
     draft: ReceiptFile,
     /// The version in this release; `None` when this server does not have Draft.
     shipped: Option<&'static str>,
-    /// `None` when this server does not have Finance.
-    finance: Option<ReceiptFile>,
+    /// Finance or Time, when this server has it.
+    served: Option<(AppPlugin, ReceiptFile)>,
 }
 impl DraftFirm {
     fn receipts(&self, module: ModuleId) -> &ReceiptFile {
         match module {
             ModuleId::Draft => &self.draft,
-            ModuleId::Finance => self.finance.as_ref().unwrap(),
+            ModuleId::Finance | ModuleId::Time => &self.served.as_ref().unwrap().1,
             _ => &self.external,
         }
     }
@@ -86,7 +88,10 @@ impl Boundary for DraftFirm {
     fn app(&self, app: AppPlugin) -> Option<ServiceApp> {
         let (raw, file) = match app {
             AppPlugin::Draft => (draft_manifest(self.shipped?), &self.draft),
-            AppPlugin::Finance => (finance_manifest(), self.finance.as_ref()?),
+            AppPlugin::Finance | AppPlugin::Time => {
+                let (_, file) = self.served.as_ref().filter(|(served, _)| *served == app)?;
+                (served_manifest(app, if app == AppPlugin::Time { "Time" } else { "Finance" }), file)
+            }
             AppPlugin::Assistant => return None,
         };
         let signature = key().sign(&[b"linchpin-app-plugin-v1\0", raw.as_slice()].concat()).as_ref().try_into().unwrap();
@@ -148,22 +153,22 @@ impl Office {
     fn new(shipped: Option<&'static str>) -> Self {
         Self::open(tempfile::tempdir().unwrap(), shipped, false)
     }
-    /// A server with Finance and without Draft.
-    fn finance() -> Self {
-        Self::with(tempfile::tempdir().unwrap(), None, true, false)
+    /// A server with Finance or Time, and without Draft.
+    fn served(app: AppPlugin) -> Self {
+        Self::with(tempfile::tempdir().unwrap(), None, Some(app), false)
     }
     /// Starts the service on this folder, as a release update does.
     fn open(dir: tempfile::TempDir, shipped: Option<&'static str>, old_service: bool) -> Self {
-        Self::with(dir, shipped, false, old_service)
+        Self::with(dir, shipped, None, old_service)
     }
-    fn with(dir: tempfile::TempDir, shipped: Option<&'static str>, finance: bool, old_service: bool) -> Self {
+    fn with(dir: tempfile::TempDir, shipped: Option<&'static str>, served: Option<AppPlugin>, old_service: bool) -> Self {
         let file =
             |name: &str, module| ReceiptFile::with_module(dir.path().join(name), DEPLOYMENT.into(), [("lm1-test".into(), public())].into(), module);
         let firm = DraftFirm {
             external: file("external", ModuleId::ExternalPlugins),
             draft: file("draft", ModuleId::Draft),
             shipped,
-            finance: finance.then(|| file("finance", ModuleId::Finance)),
+            served: served.map(|app| (app, file(app.name(), if app == AppPlugin::Time { ModuleId::Time } else { ModuleId::Finance }))),
         };
         let service = linchpin_plugins_service::Service::open_with_app_keys(&dir.path().join("plugins.sqlite"), firm, vec![public()]).unwrap();
         let service = InProcess(linchpin_plugins_service::routes(Arc::new(service)), tokio::runtime::Handle::current());
@@ -600,7 +605,7 @@ async fn an_older_service_or_a_firm_without_draft_has_no_draft_part() {
 /// Finance has the same pages as Draft, with its own licence and its own words.
 #[tokio::test]
 async fn finance_is_activated_approved_and_given_to_staff_like_draft() {
-    let f = Office::finance();
+    let f = Office::served(AppPlugin::Finance);
     let package = "/app/admin/plugins/packages/linchpin.finance";
     let version = format!("{package}/versions/{}", sha256_hex(&finance_manifest()));
     let home = f.get(HOME).await;
@@ -650,4 +655,25 @@ async fn finance_is_activated_approved_and_given_to_staff_like_draft() {
     let none = Office::new(None);
     assert_eq!(none.post(&format!("{HOME}/finance/activate"), &format!("code={CODE}")).await.status, StatusCode::NOT_FOUND);
     assert_eq!(none.get(package).await.status, StatusCode::NOT_FOUND);
+}
+
+/// Time has its own licence, and staff can still finish a timer after its last day.
+#[tokio::test]
+async fn time_is_activated_approved_and_given_to_staff() {
+    let f = Office::served(AppPlugin::Time);
+    let package = "/app/admin/plugins/packages/linchpin.time";
+    let version = format!("{package}/versions/{}", sha256_hex(&served_manifest(AppPlugin::Time, "Time")));
+    *f.licensing.1.lock().unwrap() = Ok(receipt("time", 1, 300));
+    f.ok(&format!("{HOME}/time/activate"), &format!("code={CODE}")).await;
+    contains_all(main(&f.post(&format!("{HOME}/time/receipt"), "").await), &["Time is active."]);
+    assert_eq!(*f.licensing.0.lock().unwrap(), [(Module::Time, true), (Module::Time, false)]);
+    let review = f.get(&version).await;
+    contains_all(main(&review), &["Each person sees only their own time.", "give them access to a company in Time."]);
+    f.ok(&format!("{version}/install"), &approve_form(&review.body)).await;
+    f.ok(&format!("{package}/access"), &format!("staff={ADA}&allow=true")).await;
+    f.licence("time", 2, -1);
+    contains_all(
+        main(&f.get(package).await),
+        &["The Time licence has expired. Staff with access can still view and export their time, and stop a timer."],
+    );
 }

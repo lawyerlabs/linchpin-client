@@ -108,11 +108,22 @@ If the power loss was during the first installation, `recover` restores the data
 
 ## Apps
 
-Finance, the Register and Assistant are separate apps. The signed release does not have them. A firm with a licence downloads them separately, and the tool installs them. Each app is its own Compose project, so an installation restarts no Linchpin service.
+Finance and Time share the Register. Assistant uses a Chat licence and installs independently. The signed release does not include these apps. A firm with a licence downloads them separately, and the tool installs them. Each app is its own Compose project, so an installation restarts no Linchpin service.
 
 You need a stack of the [guided setup](DESKTOP.md) with an installed and healthy release, and a licence that includes the app. If an older version of setup made the stack, run setup again first. Run the tool as the owner of the stack folder.
 
-There are two ways to install an app: with a button in the staff app, or with commands.
+Install an app in the staff app or with commands. The examples use Finance. For Time, choose **Time** in the staff app or use `time` in commands and approve the exact title from `app-show`. Give each staff member access to the app and then to their companies in Time. A Finance grant gives no Time access.
+
+### Upgrade an earlier app network
+
+The private network named `finance` grows from `.40/29` to `.48/28` to give Time its own address. Existing stacks can still run Finance and Assistant on the old network. Before installing Time, schedule downtime and back up the stack and each app separately.
+
+1. Keep the current stack files and settings. With the stack healthy, [update](#update) to a signed release that supports Time. Run `linchpin-stack check <stack folder>`. If the update fails or rolls back, stop here. The old Auth image cannot prepare credentials for Time. Use the matching Auth, staff, plugin and Draft images from the same signed release. Mixing versions can make Draft unavailable.
+2. Run `linchpin-stack stop <stack folder>` with the new tool while the old stack files are still in place. In that folder run `docker compose down` to release the old network. Keep the data folders and volumes.
+3. Save the old stack files and settings. Install the matching `compose.desktop.yaml`, `desktop-setup.py` and `app-gate.conf`. Keep the release image settings in `.env`. Run `docker compose run --rm init` to prepare the app settings and credentials.
+4. Run `linchpin-stack start <stack folder>` and `linchpin-stack check <stack folder>`. The tool refreshes the installed app gates for the new addresses. Check that staff can open the existing apps before installing Time.
+
+If setup or startup fails, keep Time uninstalled. Stop the affected stack, retain its data and restore the saved stack files and settings together. Check the restored stack before allowing staff back in. Never point older services at the new settings or bypass the release downgrade check.
 
 ### Install an app with the button
 
@@ -165,9 +176,11 @@ If the computer stops during an installation, the installer runs `recover` when 
 
 4. In the staff app, an administrator approves and enables Finance in **Settings** > **Manage plugins**.
 
-The Register installs with Finance, because Finance needs it. To update an app, do the same steps.
+The installer adds or updates the Register when needed. Time needs Register revision 2 or later. To update an app, do the same steps.
 
-> **Warning:** The app stops during an update. If you update the Register, Finance stops too.
+When reinstalling Time over saved records, keep the last verified backup until you have checked a new snapshot. The first snapshot can run before the installer publishes the signed manifest. The Register refuses that request, and Time retries after an hour. After installation, use the Time maintenance commands to make and check a snapshot if you need one sooner. Keep the Register running and leave the manifest checks enabled.
+
+> **Warning:** The app stops during an update. If you update the Register, both Finance and Time stop during the update.
 
 The tool checks the signature of the package and the digest of the image. It copies the data of the app, and starts the new version. If the new version is not healthy, the tool restores the data and starts the previous version. It refuses a package that is older than the last accepted one, a withdrawn package, and a package for another Linchpin release.
 
@@ -178,7 +191,7 @@ The tool checks the signature of the package and the digest of the image. It cop
 
 The commands `check`, `start`, `stop`, `update` and `recover` include the installed apps. A release update is refused if an installed app does not support the new release.
 
-Apps have no direct internet access. Each app reaches the Linchpin services named in its package through its own gate. The app network has no address for the host computer.
+Apps have no direct internet access. Finance and Time reach Auth, the plugin service and the Register through their own gates. Assistant cannot reach these services. The app network has no address for the host computer.
 
 Assistant has an optional [provider relay](DESKTOP.md#assistant-provider-relay). It is off by default. If the operator enables it, Assistant can send questions and excerpts over HTTPS to the configured providers on port 443. The relay restricts TLS hostnames and destination addresses. It cannot inspect the encrypted request. Review the providers and their data policies before enabling the relay. Installation does not verify model availability.
 

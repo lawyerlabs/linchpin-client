@@ -27,7 +27,7 @@ mod linux {
   linchpin-stack install STACK_FOLDER RELEASE.json --approve RELEASE_NAME
   linchpin-stack update  STACK_FOLDER RELEASE.json --approve RELEASE_NAME
   linchpin-stack check|start|stop|recover STACK_FOLDER
-Apps (finance or register):
+Apps (finance, time, assistant or register):
   linchpin-stack app-download STACK_FOLDER DOWNLOAD_FOLDER APP
   linchpin-stack app-show     DOWNLOAD_FOLDER APP
   linchpin-stack app-install  STACK_FOLDER DOWNLOAD_FOLDER --approve \"PACKAGE VERSION\"

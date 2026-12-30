@@ -116,6 +116,7 @@ fn module_name(module: ModuleId) -> &'static str {
         ModuleId::ExternalPlugins => "external_plugins",
         ModuleId::Draft => "draft",
         ModuleId::Finance => "finance",
+        ModuleId::Time => "time",
     }
 }
 
@@ -131,6 +132,7 @@ fn module_from_name(name: &str) -> Option<ModuleId> {
         "external_plugins" => ModuleId::ExternalPlugins,
         "draft" => ModuleId::Draft,
         "finance" => ModuleId::Finance,
+        "time" => ModuleId::Time,
         _ => return None,
     })
 }
