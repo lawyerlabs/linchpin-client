@@ -86,6 +86,16 @@ pub struct AssistantPluginConfig {
     /// Enable the saved copies controls when the private runtime has its archive configured.
     #[serde(default)]
     pub saved_copies: bool,
+    #[serde(default)]
+    pub admin: Option<AssistantPluginAdminConfig>,
+}
+
+/// Optional administrator access to the same private Assistant runtime.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantPluginAdminConfig {
+    pub credential_file: PathBuf,
+    pub management: AiManagement,
 }
 
 impl Config {

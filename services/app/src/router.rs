@@ -63,11 +63,13 @@ use std::sync::Arc;
 use ui::{Button, Message, field};
 
 mod ai;
+mod assistant_admin;
 mod assistant_plugin;
 mod capture;
 #[cfg(any(test, feature = "catalog"))]
 pub mod catalog;
 mod chat;
+pub use assistant_admin::AssistantAdminGateway;
 pub use assistant_plugin::AssistantGateway;
 mod confirm;
 mod convert;
@@ -296,6 +298,16 @@ pub fn routes_with_chat_pilot(state: AppState, enabled: bool) -> Router {
 }
 
 pub fn routes_with_assistant_gateway(state: AppState, pilot: bool, assistant: Option<Arc<AssistantGateway>>) -> Router {
+    routes_with_assistant_admin(state, pilot, assistant, None)
+}
+
+pub fn routes_with_assistant_admin(
+    state: AppState,
+    pilot: bool,
+    assistant: Option<Arc<AssistantGateway>>,
+    assistant_admin: Option<Arc<AssistantAdminGateway>>,
+) -> Router {
+    let admin_integration = assistant.as_ref().map(|_| assistant_admin::Integration(assistant_admin));
     let app = Router::new()
         .route("/", get(root))
         .route("/health", get(health))
@@ -382,10 +394,15 @@ pub fn routes_with_assistant_gateway(state: AppState, pilot: bool, assistant: Op
         None if pilot => app.merge(chat::routes(&state)).layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu)),
         None => app,
     };
-    app.merge(convert::routes())
+    let app = app
+        .merge(convert::routes())
         .route("/app/{*path}", get(not_found))
         .layer(axum::middleware::from_fn_with_state(state.clone(), draft::menu))
-        .with_state(state)
+        .with_state(state);
+    match admin_integration {
+        Some(integration) => app.layer(axum::Extension(integration)),
+        None => app,
+    }
 }
 
 // ── host and origin guards ───────────────────────────────────────────────────
