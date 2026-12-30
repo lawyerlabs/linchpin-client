@@ -26,6 +26,7 @@
   --status-info-fg: #0e5a96; /* linchpin-theme.json light status.info.fg */
   /* Sizes copied from crates/linchpin-theme/assets/linchpin-sizes.json, expressed in rem. */
   /* Browser fields have softer corners than compact controls such as checkboxes. */
+  --radius-message: 1rem;
   --radius-field: 0.5rem;
   --stroke-focus: 0.1875rem; /* linchpin-sizes.json stroke.focus (3px) */
   --surface-field: var(--surface-canvas);

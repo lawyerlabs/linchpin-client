@@ -4,6 +4,12 @@ use super::html_escape;
 use super::icons::{Icon, icon};
 use std::fmt;
 
+/// Only the host supplies the speaker. The shared renderer escapes both values and preserves line breaks.
+pub(super) fn chat_message(speaker: &str, text: &str) -> String {
+    let class = if speaker == "You" { "assistant-message assistant-self" } else { "assistant-message" };
+    format!(r#"<div class="{class}">{}</div>"#, linchpin_html::conversation::utterance(speaker, text))
+}
+
 /// A button. The kind sets the look: one `main` button for each screen, `soft` for other actions, `quiet` for the
 /// least prominent ones, `danger` for one that removes something, and `icon` for a common action with no room for words.
 /// It sends no form unless `submit` says so. Text and values are plain text; this type escapes them.

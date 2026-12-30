@@ -221,8 +221,8 @@ fn parts() -> Vec<Part> {
             "Assistant conversation",
             "Group each speaker with their message. Keep source links beside the answer and the question within reach.",
             &["assistant-citation", "assistant-compose", "assistant-conversation", "assistant-frame", "assistant-message", "assistant-self", "assistant-transcript"],
-            super::assistant_plugin::message("You", "How much notice is required?")
-                + &super::assistant_plugin::message("Assistant", "Give 30 days’ written notice. [1]")
+            super::ui::chat_message("You", "How much notice is required?")
+                + &super::ui::chat_message("Assistant", "Give 30 days’ written notice. [1]")
                 + r#"<a class="assistant-citation" href="chat-cited#passage">[1] Agreement · page 2</a>"#,
         ),
         part("Messages", "About the page or the last action. An empty message takes no room.", &["message"], messages()),

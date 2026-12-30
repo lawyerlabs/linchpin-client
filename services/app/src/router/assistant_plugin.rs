@@ -1,4 +1,5 @@
 //! Staff gateway for the optional, first-party Assistant right panel.
+use super::ui::chat_message;
 use super::{AppState, AppTool, Button, Shell, exact_origin, host_ok, html, html_escape, identity, plugins, session_tag};
 use crate::{
     config::AssistantPluginConfig,
@@ -13,7 +14,7 @@ use axum::{
     routing::get,
 };
 use linchpin_auth_client::Secret;
-use linchpin_html::conversation::{composer, utterance};
+use linchpin_html::conversation::composer;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod assistant_copies;
 mod context;
@@ -710,14 +711,9 @@ fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::chat::sample_options()
 }
 
-pub(super) fn message(speaker: &str, text: &str) -> String {
-    let class = if speaker == "You" { "assistant-message assistant-self" } else { "assistant-message" };
-    format!(r#"<div class="{class}">{}</div>"#, utterance(speaker, text))
-}
-
 // Only the host's numbered excerpts can supply a link. Keep all model text inert.
 fn cited_answer(answer: &str, passages: &[(&str, &str)]) -> String {
-    let mut html = message("Assistant", answer);
+    let mut html = chat_message("Assistant", answer);
     for (index, (label, _)) in passages.iter().enumerate() {
         let number = index + 1;
         if answer.contains(&format!("[{number}]")) {
@@ -744,7 +740,7 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
         .unwrap_or_default();
     let mut turns = String::new();
     for (index, (question, answer)) in thread.turns.iter().enumerate() {
-        turns.push_str(&message("You", question));
+        turns.push_str(&chat_message("You", question));
         let response = cited_answer(answer, passages);
         if notice == ANSWER_READY && index + 1 == thread.turns.len() {
             turns.push_str(&format!(r#"<div id="assistant-latest" tabindex="-1">{response}</div>"#));

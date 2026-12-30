@@ -271,10 +271,14 @@ main:has(> .assistant-conversation) { padding: 0; }
 .assistant-conversation summary { min-height: var(--size-button); padding-block: .625rem; cursor: pointer; }
 .assistant-conversation :is(#assistant-latest, dt) { scroll-margin-block: 6px; }
 .assistant-compose [data-chat="composer"] textarea { display: block; min-height: 3rem; resize: vertical; }
-.assistant-message { margin-block: .75rem; overflow-wrap: anywhere; }
+.assistant-message { margin-block: 1.125rem; line-height: 1.55; overflow-wrap: anywhere; }
+@media screen and (forced-colors: none) {
+  .assistant-message [data-chat="speaker"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+.assistant-message:has(+ .assistant-citation) { margin-bottom: 0; }
 .assistant-message [data-chat] { margin: 0; }
-.assistant-self { margin-inline-start: 1rem; padding: .5rem .75rem; background: var(--soft); border-radius: var(--radius-control); }
-.assistant-citation { display: flex; align-items: center; min-height: var(--size-button); overflow-wrap: anywhere; }
+.assistant-self { width: fit-content; max-width: 86%; margin-inline-start: auto; padding: .5625rem .875rem; background: var(--soft); border-radius: var(--radius-message); }
+.assistant-citation { font-size: var(--type-caption-size); display: flex; align-items: center; min-height: var(--size-button); overflow-wrap: anywhere; }
 .tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
 .app-rail .rail-tools { display: none; }
 .tool-panel [data-elapsed] { align-self: center; font-variant-numeric: tabular-nums; }

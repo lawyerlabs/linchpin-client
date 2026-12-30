@@ -16,11 +16,12 @@ mod samples;
 mod saved;
 #[cfg(test)]
 mod tools;
+use super::ui::chat_message;
 use linchpin_assistant::Skill;
 use linchpin_auth_client::Secret;
 use linchpin_chat::{Attempt, Outcome as RunOutcome, Phase, Session, Stop, TokenBudget, Turn};
 use linchpin_guard::Pipeline;
-use linchpin_html::conversation::{artifact, composer, generation, utterance};
+use linchpin_html::conversation::{artifact, composer, generation};
 use samples::{AGREEMENT, SAMPLES, Sample};
 use saved::{Action, Archive, Outcome};
 use std::{
@@ -651,8 +652,8 @@ impl Thread {
         let mut turns = String::new();
         let mut compared = false;
         for (position, turn) in self.history.turns().enumerate() {
-            turns.push_str(&utterance("You", &turn.question));
-            let answer = utterance("Assistant", &turn.answer);
+            turns.push_str(&chat_message("You", &turn.question));
+            let answer = chat_message("Assistant", &turn.answer);
             match Skill::from_question(&turn.question) {
                 Ok(Skill::Compare) => {
                     compared = true;
@@ -685,7 +686,7 @@ impl Thread {
             turns.push_str(&table("comparison", &[Column::Name(first), Column::Detail(second)], [vec![html_escape(before), html_escape(after)]]));
         }
         if let Some(active) = &self.active {
-            turns.push_str(&utterance("You", &active.question));
+            turns.push_str(&chat_message("You", &active.question));
         }
         let status = match self.status {
             Status::Empty if self.sample.id == AGREEMENT.id => Message::info("Try asking “How much notice is required?”").to_string(),
