@@ -179,14 +179,14 @@ impl Policy {
             let missing = if stale { r#"<option value="" selected disabled>Choose a replacement</option>"# } else { "" };
             let help = if label == "Research" { "<div>Local only</div>" } else { "" };
             let picker =
-                format!(r#"<select aria-label="{label} default" name="{name}" required>{missing}<option value="off">Off</option>{options}</select>"#);
+                format!(r#"<select data-combobox aria-label="{label} default" name="{name}" required>{missing}<option value="off">Off</option>{options}</select>"#);
             let error = rule.error();
             let open = if error.is_some() { " open" } else { "" };
             let choices = if overrides.is_empty() {
                 "No eligible model".into()
             } else {
                 format!(
-                    r#"<details class="reveal"{open}><summary aria-label="{label} alternatives">Alternatives ({})</summary><fieldset><legend>{label} alternatives</legend>{overrides}</fieldset></details>"#,
+                    r#"<details class="reveal" data-choices{open}><summary aria-label="{label} alternatives">Alternatives (<span data-count>{}</span>)</summary><fieldset><legend>{label} alternatives</legend>{overrides}</fieldset></details>"#,
                     rule.alternatives.len()
                 )
             };

@@ -233,7 +233,9 @@ impl Local {
         let selected = self.selected_alias()?;
         let options =
             self.models.iter().map(|s| format!("<option{}>{s}</option>", if s.as_str() == selected { " selected" } else { "" })).collect::<String>();
-        let model = format!(r#"<div><label for="local-model">Local model</label><select id="local-model" name="model">{options}</select></div>"#);
+        let model = format!(
+            r#"<div><label for="local-model">Local model</label><select data-combobox id="local-model" name="model">{options}</select></div>"#
+        );
         Some(form("select_model", &format!(r#"<input type="hidden" name="current" value="{selected}">{model}"#), Button::soft("Save model")))
     }
 }
@@ -414,7 +416,7 @@ impl Summary {
             } else {
                 "The test sends fixed text to the saved model. Changing models ends active conversations."
             };
-            body.push_str(&format!(r#"<div class="product-actions">{status}{selector}{}</div><p>{help}</p>"#, test_form(self.tasks.is_none())));
+            body.push_str(&format!(r#"<div class="property-row">{status}{selector}{}</div><p>{help}</p>"#, test_form(self.tasks.is_none())));
         } else {
             body.push_str(&state_html("No local model is configured", Icon::Info, Tone::Plain));
         }
@@ -477,7 +479,7 @@ impl Cloud {
             };
             let cap = |id, label, name, value| {
                 format!(
-                    r#"<div><label for="{id}">{label}</label><input id="{id}" required name="{name}" inputmode="decimal" value="{}"></div>"#,
+                    r#"<div><label for="{id}">{label}</label><input id="{id}" required name="{name}" size="12" inputmode="decimal" value="{}"></div>"#,
                     dollars(value)
                 )
             };

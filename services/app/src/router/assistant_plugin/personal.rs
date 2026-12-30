@@ -330,7 +330,7 @@ fn saved_connections(o: &Options) -> String {
         actions += &form(&fields, "review_remove_profile", Button::danger("Remove").named(&format!("Remove {label}")));
         let editor = if selected && p.endpoint_id == "openrouter" && o.openrouter_models.iter().any(|m| m != &p.model) {
             let alternatives: String = o.openrouter_models.iter().filter(|m| *m != &p.model).map(|m| choice(m)).collect();
-            let controls = format!(r#"<label>New OpenRouter model <select name="model" required><option value="" selected disabled>Choose a model</option>{alternatives}</select></label>"#);
+            let controls = format!(r#"<div><label>New OpenRouter model <select data-combobox name="model" required><option value="" selected disabled>Choose a model</option>{alternatives}</select></label></div>"#);
             let fields = form(&controls, "openrouter_start", Button::soft("Change model"));
             Some(Editor {name: html_escape(&label), fields, open: false})
         } else { None };
@@ -359,7 +359,7 @@ fn connection_controls(models: &[String], endpoint: &str, provider: &str, key: &
     format!(
         r#"<form id="{refresh_id}" method="post" action="{PAGE}" hidden>{fields}<input type="hidden" name="action" value="discover_models"></form>
         <form class="list-filter" method="post" action="{PAGE}">{target}<input type="hidden" name="action" value="{action}">
-        <label>Model <select aria-label="Model for {}" name="model">{models}</select></label>{key}
+        <div><label>Model <select data-combobox aria-label="Model for {}" name="model">{models}</select></label></div>{key}
         <div class="product-actions">{}{refresh}</div></form>"#,
         html_escape(provider),
         submit.submit()
@@ -389,10 +389,10 @@ fn spending(u: &Usage) -> String {
     let amounts = table("usage", &[Column::Name("Measure"), Column::Fact("Value")], rows.map(|(label, value)| vec![label.into(), value]));
     let save = limit_form(&u.limit_nusd.map(super::super::ai::dollars).unwrap_or_default());
     format!(
-        r#"<div class="compact-facts">{amounts}</div><p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
+        r#"<div class="compact-facts">{amounts}<div><p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
         <details class="reveal"><summary>How spending is calculated</summary>
         <p>Usage is cumulative across your connections. Settled amounts use provider-reported token counts and policy prices.
-        Reserved amounts are maximums for requests without verified usage. Provider charges can differ.</p></details>"#
+        Reserved amounts are maximums for requests without verified usage. Provider charges can differ.</p></details></div></div>"#
     )
 }
 

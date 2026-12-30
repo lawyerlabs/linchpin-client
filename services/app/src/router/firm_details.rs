@@ -226,7 +226,7 @@ fn form(values: &Values, errors: &Errors, from: From) -> String {
     let open = if values.adds() { " open" } else { "" };
     format!(
         "<form method=\"post\" action=\"/app/admin/firm/save\" data-guard>{from}<input type=\"hidden\" name=\"lawyers\" value=\"{ids}\">\
-         {name}{address}<h3 id=\"h-lawyers\">Lawyers</h3>{lawyers}\
+         <div class=\"field-row\">{name}{address}</div><h3 id=\"h-lawyers\">Lawyers</h3>{lawyers}\
          <details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add a lawyer</summary>{new}</details>\
          <p>{save}</p></form>",
         from = from.field(),

@@ -101,6 +101,7 @@
   document.querySelectorAll('details[data-choices]').forEach(function (details) {
     const boxes = Array.from(details.querySelectorAll('input[type=checkbox]'));
     const count = details.querySelector('summary [data-count]');
+    count.setAttribute("aria-live", "polite");
     const search = document.createElement('input');
     function update() {
       count.textContent = boxes.filter(box => box.checked).length;
