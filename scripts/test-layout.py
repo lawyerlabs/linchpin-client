@@ -157,3 +157,43 @@ checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "
 if not checks or not all(checks.values()):
     raise SystemExit(f"record controls: {checks}")
 print("record controls passed")
+
+# A plugin cannot opt its actions into a background POST by copying a marker.
+requests = r"""(async () => {
+  const frame = document.createElement('iframe');
+  frame.src = '/app/shell.css';
+  await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+  const doc = frame.contentDocument;
+  const base = '/app/finance/c/' + 'a'.repeat(32);
+  const allowed = base + '/invoices/new';
+  const sent = [];
+  frame.contentWindow.fetch = async (url, options) => {
+    sent.push([new URL(url).pathname, options.body.get('test')]);
+    throw Error('offline');
+  };
+  const forms = [allowed, '/app/plugins/run', base + '/invoices/1/issue', base + '/payments/new', 'https://example.invalid' + allowed];
+  for (const [index, path] of forms.entries()) {
+    const form = doc.createElement('form');
+    form.action = new URL(path, location.href);
+    form.method = 'post';
+    form.dataset.autosave = '';
+    form.dataset.guard = '';
+    form.innerHTML = '<input name="key" value="test"><input name="draft_scope" value="test"><input name="revision"><input name="test">';
+    form.elements.test.value = String(index);
+    doc.body.append(form);
+  }
+  const script = doc.createElement('script');
+  script.src = location.origin + '/app/shell.js';
+  await new Promise((resolve, reject) => {
+    script.onload = resolve;
+    script.onerror = reject;
+    doc.body.append(script);
+  });
+  for (const form of doc.forms) form.elements.test.dispatchEvent(new Event('input', {bubbles:true}));
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  return {onlyDraft:sent.length === 1 && sent[0][0] === allowed && sent[0][1] === '0'};
+})()"""
+checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", requests]))
+if not checks or not all(checks.values()):
+    raise SystemExit(f"background requests: {checks}")
+print("background requests passed")

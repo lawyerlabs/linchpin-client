@@ -328,25 +328,37 @@ async fn opening_and_typing_send_nothing_to_the_backend() {
     assert_eq!(desk.backend.requests(), [json!({"version": 2, "operation": "demo.find", "inputs": {"query": PRIVATE}}).to_string()]);
 }
 
-/// The shell script must not send a form by itself.
+/// Generic plugin actions must still require a native, explicit submission.
 #[test]
-fn the_shell_script_never_submits_a_form() {
+fn the_shell_script_never_submits_a_plugin_action() {
     let script = include_str!("../../assets/shell.js");
     for absent in [".submit(", "requestSubmit", "sendBeacon", "XMLHttpRequest"] {
         assert!(!script.contains(absent), "{absent}");
     }
-    // Limit fetch to app tools, Research and workspace navigation.
+    // Keep the complete list of requests. Only scoped records, lists and drafts may use the new handlers.
     let targets: Vec<_> = script.split("fetch(").skip(1).map(|call| call.split_once(',').unwrap().0).collect();
-    assert_eq!(targets, ["address", "'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]);
+    assert_eq!(
+        targets,
+        ["url", "listURL", "draftURL", "address", "'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]
+    );
     assert!(script.contains("var assisted = '/app/research/assisted';"));
-    assert_eq!(script.matches("'POST'").count(), 4);
+    assert_eq!(script.matches("'POST'").count(), 7);
+    for guard in [
+        "options ? url !== path",
+        "listURL.origin !== location.origin",
+        "draftURL.origin !== location.origin",
+        "next?.[1] !== route[1]",
+        "!form.elements.draft_scope?.value",
+    ] {
+        assert!(script.contains(guard), "{guard}");
+    }
     assert_eq!(script.matches("{method: query ? 'POST' : 'GET', body: query,").count(), 1);
     assert_eq!(script.matches("if (form) { Object.assign(request, {method: 'POST',").count(), 1);
     let sends = "fillTool(panel, form.getAttribute('action'), true, form, event.submitter);";
     let (_, handler) = script.split_once("panel.addEventListener('submit', function (event) {").unwrap();
     assert!(handler.split_once("\n      });").unwrap().0.contains(sends));
-    // The definition, that call, a link of the tool, and the first reading.
-    assert_eq!(script.matches("fillTool(").count(), 4);
+    // The definition, that call, a link of the tool, the first reading and an activity refresh.
+    assert_eq!(script.matches("fillTool(").count(), 5);
     assert_eq!(script.matches(sends).count(), 1);
     assert!(!script.contains("/app/plugins"));
 }

@@ -18,6 +18,12 @@
   // The editor and the originating task each decide what the current user may see.
   function offerCreation(select, input, status) {
     const source = select.form;
+    const company = /^\/app\/finance\/c\/([a-f0-9]{32})\/$/.exec(source.dataset.register)?.[1];
+    if (!company || source.method !== 'post') return;
+    const finance = location.origin + source.dataset.register;
+    const time = location.origin + '/app/time/' + company;
+    const action = new URL(source.getAttribute('action'), location.href);
+    if (action.origin !== location.origin || !(action.href.startsWith(finance) || action.href.startsWith(time + '/'))) return;
     const matter = select.name === 'matter';
     const base = source.dataset.register + (matter ? 'matters/' : 'contacts/');
     const path = base + 'new';
@@ -25,7 +31,8 @@
     const button = makeButton('quiet-button', label);
     let pending = false;
     async function read(url, options) {
-      if (new URL(url, location.href).origin !== location.origin) throw Error();
+      const target = new URL(url, location.href);
+      if (options ? url !== path : !(target.href.startsWith(finance) || target.href === time + '?new=1')) throw Error();
       const response = await fetch(url, {cache:'no-store', mode:'same-origin', ...options});
       if (!response.ok && response.status !== 422) throw Error();
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -192,6 +199,9 @@
   function liveLists(root) {
     const form = root.querySelector('[data-list-scope]');
     if (!form) return;
+    const listURL = new URL(form.action);
+    if (listURL.origin !== location.origin || form.method !== 'post' || listURL.search ||
+        !/^\/app\/(sign\/(drafts|records)|finance\/c\/[a-f0-9]{32}\/(invoices|bills|credit-notes|supplier-credits|contacts|matters|journal|payments|banking\/\d+))$/.test(listURL.pathname)) return;
     const scope = form.dataset.listScope || form.closest('[data-session-tag]')?.dataset.sessionTag;
     if (!scope) return;
     const results = form.parentElement.querySelector('[data-list-results]');
@@ -238,7 +248,7 @@
       const request = pending = new AbortController();
       const body = new URLSearchParams(new FormData(form));
       try {
-        const reply = await fetch(form.action, { method:'POST', body, cache:'no-store', redirect:'error',
+        const reply = await fetch(listURL, { method:'POST', mode:'same-origin', body, cache:'no-store', redirect:'error',
           signal:request.signal, headers:{'X-Linchpin-Navigation':'1'} });
         const view = new DOMParser().parseFromString(await reply.text(), 'text/html');
         if (pending !== request || !form.isConnected) return;
@@ -303,6 +313,11 @@
   };
   // The server returns the edit URL, new revision and next request key together.
   document.querySelectorAll('form[data-autosave]').forEach(form => {
+    let draftURL = new URL(form.action);
+    const draftRoute = /^(\/app\/finance\/c\/[a-f0-9]{32}\/(?:invoices|bills|credit-notes|supplier-credits)\/)(new|\d+\/edit)$/;
+    const route = draftRoute.exec(draftURL.pathname);
+    if (!route || draftURL.origin !== location.origin || draftURL.search || form.method !== 'post' ||
+        !form.elements.draft_scope?.value || !form.elements.key?.value || !form.elements.revision) return;
     const status = document.createElement('span');
     status.setAttribute('role', 'status');
     const retry = makeButton('quiet-button', 'Retry');
@@ -335,7 +350,7 @@
       retry.hidden = true;
       status.textContent = 'Saving…';
       try {
-        const response = await fetch(form.action, {method:'POST', body:pending.body, mode:'same-origin', redirect:'error'});
+        const response = await fetch(draftURL, {method:'POST', body:pending.body, mode:'same-origin', redirect:'error'});
         if (!response.ok) {
           if (response.status === 422) pending = null;
           throw Error();
@@ -345,7 +360,10 @@
         const key = page.querySelector('input[name=key]')?.value;
         if (!receipt?.dataset.saved || !key || !form.isConnected) throw Error();
         const edit = new URL(receipt.dataset.edit, location.href);
-        if (edit.origin !== location.origin || !edit.pathname.startsWith(form.action.replace(location.origin, '').replace(/(new|[0-9]+\/edit)$/, ''))) throw Error();
+        const next = draftRoute.exec(edit.pathname);
+        if (edit.origin !== location.origin || edit.search || next?.[1] !== route[1] || next[2] === 'new' ||
+            (!draftURL.pathname.endsWith('/new') && edit.pathname !== draftURL.pathname)) throw Error();
+        draftURL = edit;
         form.action = edit.href;
         form.elements.revision.value = receipt.dataset.saved;
         form.elements.key.value = key;
