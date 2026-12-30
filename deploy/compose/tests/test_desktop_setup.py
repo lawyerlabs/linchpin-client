@@ -1,7 +1,9 @@
 import http.server
 import importlib.util
+import ipaddress
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -13,6 +15,21 @@ _SPEC = importlib.util.spec_from_file_location(
     "desktop_setup", Path(__file__).resolve().parent.parent / "desktop-setup.py")
 desktop_setup = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(desktop_setup)
+
+
+class DesktopNetworkTests(unittest.TestCase):
+    def test_optional_legalx_networks_fit_beside_the_desktop_networks(self):
+        root = Path(__file__).resolve().parent.parent
+        pools = []
+        for filename in ("compose.desktop.yaml", "compose.legalx.yaml"):
+            text = (root / filename).read_text()
+            ranges = re.findall(r"subnet: \$\{SHARE_NETWORK:[^}]+\}\.([0-9]+/[0-9]+)", text)
+            self.assertTrue(ranges, filename)
+            for suffix in ranges:
+                pool = ipaddress.ip_network(f"10.197.7.{suffix}")
+                for other in pools:
+                    self.assertFalse(pool.overlaps(other), f"{pool} overlaps {other}")
+                pools.append(pool)
 
 
 class PrepareTlsGuardTests(unittest.TestCase):
