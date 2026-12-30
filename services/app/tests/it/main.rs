@@ -4644,6 +4644,42 @@ mod people {
     }
 
     #[tokio::test]
+    async fn solo_setup_requires_an_explicit_current_admin_choice() {
+        const SOLO: &str = "/app/admin/people/solo";
+        const YES: &str = "choice=solo&from=onboarding";
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.path().join("firm")).unwrap());
+        let fake = Arc::new(Fake { caller: Mutex::new(true), inactive: Mutex::new(true), ..Default::default() });
+        let app = || AppState { firm_settings: Some(store.clone()), ..state(true, &fake) };
+        let get = async |path: &str| send(app(), call("GET", path, "", None)).await.1;
+        let post = async |body: &'static str| routes(app()).oneshot(call("POST", SOLO, body, None)).await.unwrap();
+        assert!(get("/app/admin/people").await.contains("I work alone"));
+        assert!(get("/app/").await.contains("Setup: 0 of 4"));
+        assert_eq!(send(state(false, &fake), call("POST", SOLO, YES, None)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(send(app(), call("POST", SOLO, YES, Some("https://bad.invalid"))).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(post("choice=other").await.status(), StatusCode::BAD_REQUEST);
+        *fake.inactive.lock().unwrap() = false;
+        assert_eq!(post(YES).await.status(), StatusCode::CONFLICT);
+        assert!(!get("/app/admin/people").await.contains(SOLO));
+        *fake.inactive.lock().unwrap() = true;
+        *fake.list_fails.lock().unwrap() = true;
+        assert_eq!(post(YES).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        *fake.list_fails.lock().unwrap() = false;
+        assert!(store.read().unwrap().solo_setup.is_none());
+        assert_eq!(post(YES).await.headers()[header::LOCATION], "/app/admin/onboarding?done=solo");
+        assert!(get("/app/admin/onboarding?done=solo").await.contains("Solo setup confirmed."));
+        assert!(get("/app/admin/onboarding").await.contains("1 of 4 steps done"));
+        assert!(get("/app/").await.contains("Setup: 1 of 4"));
+        assert!(get("/app/admin/people").await.contains("Set up a team"));
+        assert_eq!(post("choice=team&from=evil").await.headers()[header::LOCATION], "/app/admin/people?done=team");
+        assert!(get("/app/admin/onboarding").await.contains("0 of 4 steps done"));
+        let file = dir.path().join("firm/firm-settings.bin");
+        std::fs::write(&file, b"broken").unwrap();
+        assert_eq!(post(YES).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(std::fs::read(file).unwrap(), b"broken");
+    }
+
+    #[tokio::test]
     async fn setup_links_return_to_the_selected_step_and_ignore_external_origins() {
         let fake = Arc::new(Fake::default());
         let share = Arc::new(FakeShare { no_sender: Mutex::new(true), ..Default::default() });

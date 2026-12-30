@@ -113,6 +113,9 @@ pub struct FirmSettings {
     /// Opaque user ids of the members who opened the app. They have no entry in `member_invites`.
     #[serde(default)]
     pub members_opened: Vec<String>,
+    /// The administrator and roster size when they chose solo setup. Auth retains disabled members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solo_setup: Option<(String, usize)>,
 }
 
 /// Maximum number of lawyers on the roster.

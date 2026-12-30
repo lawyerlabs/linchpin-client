@@ -82,18 +82,6 @@ impl Progress {
     }
 }
 
-async fn firm_status(s: &AppState) -> Status {
-    let Some(store) = s.firm_settings.clone() else { return Status::NotSetUp };
-    match tokio::task::spawn_blocking(move || store.read()).await {
-        Ok(Ok(firm)) => match (firm.firm_name, firm.firm_address) {
-            (Some(_), Some(_)) => Status::Done,
-            (None, None) => Status::NotSetUp,
-            _ => Status::Attention,
-        },
-        _ => Status::Unknown,
-    }
-}
-
 fn email_status(mail_on: bool, mail: Option<&MailStatus>) -> Status {
     if !mail_on {
         return Status::NotSetUp;
@@ -107,15 +95,34 @@ fn email_status(mail_on: bool, mail: Option<&MailStatus>) -> Status {
 }
 
 async fn progress(s: &AppState, token: &str) -> Progress {
-    let (mail, roster) = tokio::join!(read_mail_status(s), people::members(s, token));
+    let (mail, roster, settings) = tokio::join!(read_mail_status(s), people::members(s, token), super::read_firm_settings(s));
+    let firm = match &settings {
+        Ok(firm) => match (firm.firm_name.is_some(), firm.firm_address.is_some()) {
+            (true, true) => Status::Done,
+            (false, false) => Status::NotSetUp,
+            _ => Status::Attention,
+        },
+        Err(super::FirmReadError::NotConfigured) => Status::NotSetUp,
+        Err(super::FirmReadError::Unavailable) => Status::Unknown,
+    };
     let members = roster.as_deref();
-    let people = members.map_or(Status::Unknown, |list| Status::set(list.iter().filter(|m| m.active).count() > 1));
+    let people = members.map_or(Status::Unknown, |list| {
+        if list.iter().filter(|m| m.active).count() > 1 {
+            Status::Done
+        } else {
+            match &settings {
+                Ok(settings) => Status::set(people::solo_confirmed(list, settings)),
+                Err(super::FirmReadError::Unavailable) => Status::Unknown,
+                Err(_) => Status::NotSetUp,
+            }
+        }
+    });
     let sharing = match members {
         _ if s.share_management.is_none() => Status::NotSetUp,
         Some(list) => people::has_sender(s, token, list).await.map_or(Status::Unknown, Status::set),
         None => Status::Unknown,
     };
-    Progress { firm: firm_status(s).await, email: email_status(s.mail_on(), mail.as_ref()), people, sharing }
+    Progress { firm, email: email_status(s.mail_on(), mail.as_ref()), people, sharing }
 }
 
 pub(super) async fn next(s: &AppState, token: &str) -> String {
@@ -167,9 +174,9 @@ async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<
                 "/app/admin/people?from=onboarding",
                 "Manage people",
                 if progress.people == Status::Unknown {
-                    "Linchpin cannot read the list of people. Try again later."
+                    "Linchpin cannot check your team setup. Try again later."
                 } else {
-                    "Add the people who work at your firm."
+                    "Add your team or confirm that you work alone."
                 },
             ),
         },

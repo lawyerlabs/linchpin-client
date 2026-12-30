@@ -20,7 +20,7 @@ use linchpin_auth_client::{
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::firm_settings::MemberInvite;
+use crate::firm_settings::{FirmSettings, MemberInvite};
 use crate::firm_sign::valid_hex32 as valid_id;
 use crate::member_invite::MemberInvitation;
 use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
@@ -282,6 +282,8 @@ fn unavailable_page(shell: &Shell) -> Response {
 fn done_message(key: &str) -> Option<&'static str> {
     match key {
         "role_saved" => Some("Role saved."),
+        "solo" => Some("Solo setup confirmed."),
+        "team" => Some("Solo setup cleared. Add your team when ready."),
         "member_added" => Some("Member added."),
         "member_invited" => Some("Member added and invited."),
         "invite_sent" => Some("Invitation sent."),
@@ -305,7 +307,7 @@ pub(super) fn added_message(key: &str) -> Option<Message> {
             Some(Message::warn("Member added, but the invitation was not sent. Check email, then open the member and send it again."))
         }
         "invite_failed" => Some(Message::warn("The invitation was not sent. Check email, then send it again.")),
-        "member_added" | "member_invited" | "invite_sent" => done_message(key).map(Message::good),
+        "solo" | "team" | "member_added" | "member_invited" | "invite_sent" => done_message(key).map(Message::good),
         _ => None,
     }
 }
@@ -395,9 +397,84 @@ pub struct DoneQuery {
     done: Option<String>,
 }
 
+fn sole_admin(members: &[Member]) -> Option<&str> {
+    let mut active = members.iter().filter(|m| m.active);
+    let first = active.next()?;
+    (first.is_admin && active.next().is_none()).then_some(first.id.as_str())
+}
+
+pub(super) fn solo_confirmed(members: &[Member], settings: &FirmSettings) -> bool {
+    settings.solo_setup.as_ref().is_some_and(|(id, size)| *size == members.len() && sole_admin(members) == Some(id.as_str()))
+}
+
+fn solo_form(confirmed: bool, from: From) -> String {
+    let (action, description, label) = if confirmed {
+        ("team", "You confirmed that you work alone.", "Set up a team")
+    } else {
+        ("solo", "Only you are active. Complete People without adding anyone.", "I work alone")
+    };
+    format!(
+        r#"<form method="post" action="/app/admin/people/solo">{}<input type="hidden" name="choice" value="{action}"><p>{description} {}</p></form>"#,
+        from.field(),
+        Button::soft(label).submit()
+    )
+}
+
+#[derive(Deserialize)]
+struct SoloForm {
+    choice: String,
+    from: Option<String>,
+}
+
+async fn solo(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<SoloForm>) -> Response {
+    let (token, admin) = match admin_post_by(&s, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await.signed_in(&token);
+    let error = |status, message| {
+        page(
+            status,
+            "People",
+            "/app/admin/people",
+            &shell,
+            &format!(r#"<h1>People</h1>{}<p><a href="/app/admin/people">Back to People</a></p>"#, Message::warn(message)),
+        )
+    };
+    let enabled = match form.choice.as_str() {
+        "solo" => true,
+        "team" => false,
+        _ => return error(StatusCode::BAD_REQUEST, "Choose a setup option."),
+    };
+    let Some(list) = members(&s, &token).await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Cannot check active members. Try again later.");
+    };
+    if sole_admin(&list) != Some(admin.as_str()) {
+        return error(StatusCode::CONFLICT, "The list of active members changed. Review People and try again.");
+    }
+    let failed = || error(StatusCode::SERVICE_UNAVAILABLE, "Cannot save the setup choice. Try again later.");
+    let Some(store) = s.firm_settings.clone() else { return failed() };
+    let choice = enabled.then_some((admin, list.len()));
+    if !matches!(
+        tokio::task::spawn_blocking(move || store.update(|mut settings| {
+            settings.solo_setup = choice;
+            settings
+        }))
+        .await,
+        Ok(Ok(_))
+    ) {
+        return failed();
+    }
+    let owner = match From::read(form.from.as_deref()) {
+        From::Page => "people",
+        From::Onboarding => "onboarding",
+    };
+    redirect(&format!("/app/admin/{owner}?done={}", form.choice))
+}
+
 pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query<DoneQuery>) -> Response {
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
+    let (token, admin) = match admin_gate(&s, &headers).await {
+        Ok(pair) => pair,
         Err(r) => return *r,
     };
     let shell = admin_shell(&s).await.signed_in(&token);
@@ -425,13 +502,22 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
 
     let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
-    let members = member_table("h-people", &members, &invites(&s).await);
+    let settings = super::read_firm_settings(&s).await;
+    let solo = if sole_admin(&members) == Some(&admin) {
+        match &settings {
+            Ok(settings) => solo_form(solo_confirmed(&members, settings), from),
+            Err(_) => Message::warn("Solo setup is unavailable. Check the firm settings.").to_string(),
+        }
+    } else {
+        String::new()
+    };
+    let members = member_table("h-people", &members, &settings.map(|s| s.member_invites).unwrap_or_default());
 
     let body = format!(
         "<h1 id=\"h-people\">People</h1>\
          {status_msg}{email_warning}\
          <section class=\"card\">\
-         {members}\
+         {members}{solo}\
          </section>\
          <div class=\"card\">{add}</div>\
          <section class=\"card\" aria-labelledby=\"h-policy\">\
@@ -516,11 +602,6 @@ pub async fn set_policy(State(s): State<AppState>, headers: HeaderMap, Form(form
 pub(super) async fn members(s: &AppState, token: &str) -> Option<Vec<Member>> {
     let (m, session) = (s.members.clone()?, Secret::from_string(token.to_owned()));
     auth_call(move || m.list(&session)).await.ok()
-}
-
-async fn invites(s: &AppState) -> Vec<MemberInvite> {
-    let Some(store) = s.firm_settings.clone() else { return Vec::new() };
-    tokio::task::spawn_blocking(move || store.read()).await.ok().and_then(Result::ok).map(|settings| settings.member_invites).unwrap_or_default()
 }
 
 fn member_state(member: &Member, invites: &[MemberInvite]) -> String {
@@ -669,7 +750,7 @@ async fn invite_section(s: &AppState, token: &str, admin: &str, member: &Member,
     if !member.active {
         return String::new();
     }
-    let invites = invites(s).await;
+    let invites = super::read_firm_settings(s).await.map(|s| s.member_invites).unwrap_or_default();
     let waits = invites.iter().any(|invite| invite.user_id == member.id);
     let state = if waits { format!("<p>{}</p>", member_state(member, &invites)) } else { String::new() };
     let send = if s.mail_on() {
@@ -1778,6 +1859,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/app/admin/people", get(list))
         .route("/app/admin/people/{user_id}/invite", post(send_invite).layer(DefaultBodyLimit::max(1024)))
+        .route("/app/admin/people/solo", post(solo).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/add", post(add).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/policy/confirm", get(policy_confirm))
         .route("/app/admin/people/policy", post(set_policy).layer(DefaultBodyLimit::max(4096)))

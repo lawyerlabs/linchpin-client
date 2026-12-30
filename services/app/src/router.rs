@@ -1352,7 +1352,7 @@ async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Respons
     };
     let shell = Shell::read(&s).await.signed_in(&token);
     let (destination, destination_checked_at) = read_destination(&s, &headers).await;
-    let invite = read_invite_settings(&s).await;
+    let invite = read_firm_settings(&s).await;
     let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
     let main = format!("<h1>Signing</h1>{body}");
     navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), &headers, &session_tag(&token))
@@ -1851,7 +1851,7 @@ async fn invite_write(
 /// Re-renders the invitation form with an error. Used for 409/422/503.
 /// shortcut: the error page omits the plan results; reconsider if UX needs them.
 async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str)>, why: &str) -> Response {
-    let settings = read_invite_settings(s).await;
+    let settings = read_firm_settings(s).await;
     let firm = read_firm_name(s).await;
     let body = format!("<h1>Signing</h1><section class=\"card\">{}</section>", invite_html(&settings, typed, Some(why)));
     page(status, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
@@ -1859,7 +1859,7 @@ async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str
 
 /// Success page after a saved invitation change, shown with the current invitation section.
 async fn invite_saved(s: &AppState) -> Response {
-    let settings = read_invite_settings(s).await;
+    let settings = read_firm_settings(s).await;
     let firm = read_firm_name(s).await;
     let body = format!(
         "<h1>Signing</h1>{message}\
@@ -1870,16 +1870,16 @@ async fn invite_saved(s: &AppState) -> Response {
     page(StatusCode::OK, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
 }
 
-/// Reads the firm invitation settings off the async thread.
+/// Reads the firm settings off the async thread.
 /// `Err` when the store is absent or unreadable; the caller must not show the built-in preview then.
-async fn read_invite_settings(s: &AppState) -> Result<crate::firm_settings::FirmSettings, InviteReadError> {
-    let store = s.firm_settings.clone().ok_or(InviteReadError::NotConfigured)?;
-    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| InviteReadError::Unavailable)?.map_err(|_| InviteReadError::Unavailable)
+async fn read_firm_settings(s: &AppState) -> Result<crate::firm_settings::FirmSettings, FirmReadError> {
+    let store = s.firm_settings.clone().ok_or(FirmReadError::NotConfigured)?;
+    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| FirmReadError::Unavailable)?.map_err(|_| FirmReadError::Unavailable)
 }
 
-/// Why the invitation settings could not be read. Never confused with the built-in default.
+/// Why the firm settings could not be read. Never confused with the built-in default.
 #[derive(Debug)]
-enum InviteReadError {
+enum FirmReadError {
     NotConfigured,
     Unavailable,
 }
@@ -1926,7 +1926,7 @@ fn sign_section_html(
     s: &AppState,
     destination: &DestinationStatus,
     checked_at: Option<u64>,
-    invite: &Result<crate::firm_settings::FirmSettings, InviteReadError>,
+    invite: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
 ) -> String {
     let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
@@ -1953,7 +1953,7 @@ fn sign_section_html(
 
 /// Invitation form with a synthetic preview of the saved text. After a refusal,
 /// `typed` is what the admin typed and `error` is the reason; the preview still shows the saved text.
-fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
+fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
     use crate::invite_template::{DEFAULT_MESSAGE, DEFAULT_SUBJECT, Fields, MESSAGE_MAX_CHARS, SUBJECT_MAX_CHARS, fill};
     let error_html = error.map_or(String::new(), |why| Message::bad(&html_escape(why)).id("invite-error").to_string());
     let aria = if error.is_some() { " aria-describedby=\"invite-error invite-fields\"" } else { " aria-describedby=\"invite-fields\"" };
@@ -1962,8 +1962,8 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
         // No saved preview over an unreadable or unset store. Show the operation error and any typed values only.
         Err(e) => {
             let status = match e {
-                InviteReadError::NotConfigured => "Invitation text is not available: the firm settings store is not configured.",
-                InviteReadError::Unavailable => "Invitation text is unavailable. Try again later; it is not reset.",
+                FirmReadError::NotConfigured => "Invitation text is not available: the firm settings store is not configured.",
+                FirmReadError::Unavailable => "Invitation text is unavailable. Try again later; it is not reset.",
             };
             // Kept values are read-only: this store cannot save, so they must not look editable.
             let describedby = if error.is_some() { "invite-error invite-status" } else { "invite-status" };
