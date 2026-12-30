@@ -4,7 +4,7 @@ use linchpin_draft_service::records::{DraftMeta, MAX_META_BYTES, meta_bytes};
 use linchpin_sealed_store::{self as sealed, Cipher};
 
 fn cipher(state: &Path) -> Cipher {
-    let key: [u8; 32] = std::fs::read(state.join("key")).unwrap().try_into().unwrap();
+    let key = draft_key(state);
     Cipher::new(&key)
 }
 

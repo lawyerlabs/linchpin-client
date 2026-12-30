@@ -6,14 +6,14 @@ use linchpin_sealed_store::{self as sealed, Cipher};
 use std::io::Read;
 
 fn draft_meta(dir: &Path, id: &Id) -> DraftMeta {
-    let key: [u8; 32] = std::fs::read(dir.join("key")).unwrap().try_into().unwrap();
+    let key = draft_key(dir);
     let bytes = std::fs::read(dir.join("drafts").join(format!("{id}.meta"))).unwrap();
     let plain = Cipher::new(&key).open(&bytes, format!("draft:{id}").as_bytes()).unwrap();
     serde_json::from_slice(&plain).unwrap()
 }
 
 fn replace_meta(dir: &Path, meta: &DraftMeta) {
-    let key: [u8; 32] = std::fs::read(dir.join("key")).unwrap().try_into().unwrap();
+    let key = draft_key(dir);
     let bytes = Cipher::new(&key).seal(&serde_json::to_vec(meta).unwrap(), format!("draft:{}", meta.id).as_bytes()).unwrap();
     sealed::atomic_write(&dir.join("drafts"), &dir.join("drafts").join(format!("{}.meta", meta.id)), &bytes).unwrap();
 }
@@ -114,7 +114,9 @@ fn wrong_key_is_per_record_damage_and_lists_report_it() {
     drop(store);
     let path = tmp.path().join("state");
     let old_key = std::fs::read(path.join("key")).unwrap();
-    std::fs::write(path.join("key"), [7u8; 32]).unwrap();
+    let mut wrong = old_key.clone();
+    wrong[1..].fill(7);
+    std::fs::write(path.join("key"), wrong).unwrap();
     let store = Store::open(&path).unwrap();
     assert!(matches!(store.read_draft(&pid(PERSON), &id), Err(Error::Damaged)));
     assert_eq!(store.list_drafts(&pid(PERSON), &pid(OWNER)).unwrap().damaged, vec![id]);

@@ -17,7 +17,7 @@ fn draft(store: &mut Store) -> (Id, Id) {
     (proceeding, id)
 }
 fn cipher(state: &Path) -> Cipher {
-    let key: [u8; 32] = std::fs::read(state.join("key")).unwrap().try_into().unwrap();
+    let key = draft_key(state);
     Cipher::new(&key)
 }
 fn draft_count(store: &Store) -> usize {
