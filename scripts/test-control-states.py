@@ -72,9 +72,23 @@ reveal = """(() => {
         && css(summary, '::after').content !== 'none';
     return { toggle: toggled && restored, singleArrow, fits: document.documentElement.scrollWidth <= innerWidth };
 })()"""
+plugin = """(() => {
+    const key = document.querySelector("main input[type=password]");
+    if (!key) return { found: false };
+    key.closest("details").open = true;
+    key.focus();
+    const box = key.getBoundingClientRect();
+    const parent = key.parentElement.getBoundingClientRect();
+    return {
+        named: [...key.labels].some(label => label.textContent.trim()),
+        private: !key.value && key.autocomplete === "off",
+        focus: document.activeElement === key && getComputedStyle(key).outlineStyle === "solid",
+        fits: box.left >= parent.left - 1 && box.right <= Math.min(parent.right, innerWidth) + 1,
+    };
+})()"""
 for scheme in ("light", "dark"):
     for width in (390, 1440):
-        for screen, probe in (("parts", check), ("firm-ai", reveal)):
+        for screen, probe in (("parts", check), ("firm-ai", reveal), ("plugin", plugin)):
             url = f"{args.origin}/view/{scheme}/{screen}"
             output = subprocess.check_output([args.blood, "eval", "--width", str(width), url, "--script", probe])
             states = json.loads(output)
