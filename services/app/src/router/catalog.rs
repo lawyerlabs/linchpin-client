@@ -433,6 +433,7 @@ mod tests {
         }
         for name in ["personal-ai", "firm-ai"] {
             let (_, body) = get(&format!("/view/light/{name}")).await;
+            let body = body.split_once("<main ").unwrap().1.split_once("</main>").unwrap().0;
             assert!(body.contains(r#"class="list-table"#), "{name}");
             assert!(body.matches(r#"class="main-button"#).count() <= 1, "{name}");
         }

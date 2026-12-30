@@ -354,14 +354,21 @@ fn review_removal(o: &Options, id: &str) -> Result<String, Code> {
     ))
 }
 
-fn connection_controls(models: &[String], endpoint: &str, key: &str, action: &str, submit: Button) -> String {
+fn connection_controls(models: &[String], endpoint: &str, provider: &str, key: &str, action: &str, submit: Button) -> String {
     let models: String = models.iter().map(|m| choice(m)).collect();
     let fields = format!(r#"<input type="hidden" name="endpoint_id" value="{}">"#, html_escape(endpoint));
-    let refresh = form(&fields, "discover_models", Button::quiet("Refresh approved models"));
+    let refresh_id = format!("refresh-{endpoint}");
+    let refresh = Button::quiet("Refresh models").named(&format!("Refresh models for {provider}")).submit().attr("form", &refresh_id);
     // The OpenRouter start request accepts only the model. Refresh never sends a personal key.
     let target = if endpoint == "openrouter" { "" } else { fields.as_str() };
-    let inputs = format!(r#"{target}<label>Model <select name="model">{models}</select></label>{key}"#);
-    format!(r#"<div class="list-filter">{}{refresh}</div>"#, form(&inputs, action, submit))
+    format!(
+        r#"<form id="{refresh_id}" method="post" action="{PAGE}" hidden>{fields}<input type="hidden" name="action" value="discover_models"></form>
+        <form class="list-filter" method="post" action="{PAGE}">{target}<input type="hidden" name="action" value="{action}">
+        <label>Model <select aria-label="Model for {}" name="model">{models}</select></label>{key}
+        <div class="product-actions">{}{refresh}</div></form>"#,
+        html_escape(provider),
+        submit.submit()
+    )
 }
 
 fn spending(u: &Usage) -> String {
@@ -396,7 +403,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
         } else {
             "Sign in with OpenRouter"
         };
-        let controls = connection_controls(&o.openrouter_models, "openrouter", "", "openrouter_start", Button::main(label));
+        let controls = connection_controls(&o.openrouter_models, "openrouter", "OpenRouter", "", "openrouter_start", Button::main(label));
         choices.push_str(&format!("<section><h3>OpenRouter</h3>{controls}</section>"));
     }
     for e in &o.endpoints {
@@ -405,7 +412,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
         } else {
             ""
         };
-        let controls = connection_controls(&e.models, &e.id, key, "connect_custom", Button::soft("Add connection"));
+        let controls = connection_controls(&e.models, &e.id, &e.name, key, "connect_custom", Button::soft("Add connection"));
         choices.push_str(&format!(r#"<details class="reveal"><summary>Custom endpoint · {}</summary>{controls}</details>"#, html_escape(&e.name)));
     }
     if choices.is_empty() {
@@ -809,6 +816,7 @@ mod tests {
         assert_eq!(html.matches(r#"value="review_remove_profile""#).count(), 2);
         assert!(!html.contains(r#"value="remove_profile""#));
         assert!(html.contains("USD 1.20"));
+        assert!(html.contains(r#"form="refresh-firm""#) && html.contains(r#"id="refresh-firm""#));
         for form in html.split("<form ").skip(1) {
             let (fields, _) = form.split_once("</form>").unwrap();
             if fields.contains(r#"value="discover_models""#) {
