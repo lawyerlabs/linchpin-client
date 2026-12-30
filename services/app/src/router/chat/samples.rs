@@ -1,4 +1,4 @@
-//! Invented excerpts for the isolated pilot. No live module is queried.
+//! Invented excerpts for the opt-in pilot. No live module is queried.
 use linchpin_assistant::{Skill, Source};
 use linchpin_chat::Evidence;
 
