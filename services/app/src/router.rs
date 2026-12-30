@@ -681,7 +681,7 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let recordings = format!("{}{}", capture::settings_section(&s, user_id).await, assistant_plugin::personal_settings_link(&token));
+    let recordings = capture::settings_section(&s, user_id).await;
     // Admins get the same Settings directory here (rendered, not redirected:
     // shell navigation fetches with redirect:error). Staff keep the ordinary
     // placeholder and gain no administrator access.
@@ -691,6 +691,7 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
         return render_admin_directory(&s, &headers, token, "/app/settings", &recordings).await;
     }
     let shell = Shell::read(&s).await.signed_in(&token);
+    let recordings = assistant_plugin::personal_settings_link(&token) + &recordings;
     let personal = if recordings.is_empty() { "<p>Workspace settings are not available yet.</p>" } else { &recordings };
     let response = page(StatusCode::OK, "Settings", "settings", &shell, &format!("<h1>Settings</h1>{personal}"));
     navigation(response, &headers, &session_tag(&token))
@@ -1145,7 +1146,8 @@ type Observation = Result<PlanSnapshot, PlanBridgeError>;
 /// that URL, so `/app/settings` and `/app/admin` never mark each other's link.
 async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str, personal: &str) -> Response {
     let firm = read_firm_name(s).await;
-    let main = format!("<h1>Settings</h1>{personal}{}", settings_directory(s, &firm));
+    let connections = assistant_plugin::personal_settings_link(&token);
+    let main = format!("<h1>Settings</h1>{connections}{personal}{}", settings_directory(s, &firm));
     navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm).signed_in(&token), &main), headers, &session_tag(&token))
 }
 
@@ -1338,7 +1340,7 @@ const ADMIN_PLACES: [(&str, &[(&str, &str)]); 3] = [
             ("/app/admin/recording", "Recording"),
             ("/app/admin/email", "Email"),
             ("/app/admin/plugins", "Manage plugins"),
-            ("/app/admin/ai", "AI"),
+            ("/app/admin/ai", "Firm AI"),
         ],
     ),
     ("Plan", &[("/app/admin/plan", "Plan and usage"), ("/app/admin/system", "System")]),
@@ -2129,7 +2131,7 @@ fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
         ),
         recording: ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
         email: ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
-        ai: ("/app/admin/ai", "AI", "Local model settings"),
+        ai: ("/app/admin/ai", "Firm AI", "Local model and cloud tests"),
         plugins: ("/app/admin/plugins", "Manage plugins", pick(s.plugins.is_some(), "Open to see status", "Not configured")),
         // Plan reads without a licence show a placeholder, so both are necessary.
         plan: ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some() && s.licence.is_some(), "Plan configured", "Plan not configured")),

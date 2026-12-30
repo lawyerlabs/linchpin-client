@@ -565,10 +565,10 @@ async fn personal_ai_connections() {
     assert!(settings.contains("AI connections"));
     let (status, page) = ask(&app, "/app/settings/ai", "", &origin).await;
     assert_eq!(status, 200);
-    assert!(page.contains("<h1>AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
+    assert!(page.contains("<h1>My AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
     assert!(page.find("OpenRouter").unwrap() < page.find("Custom endpoint").unwrap());
     assert_eq!(page.matches("type=\"password\"").count(), 1);
-    assert!(page.contains("Usage and spending") && page.contains("$1.200000000") && page.contains("Firm limit"));
+    assert!(page.contains("Usage and spending") && page.contains("USD 1.20") && !page.contains("1.200000000") && page.contains("Firm limit"));
     assert_eq!(ask(&app, "/app/settings/ai", "action=set_limit&limit=1.25", &origin).await.0, 303);
     assert_eq!(calls.lock().unwrap().iter().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 200);
@@ -577,6 +577,7 @@ async fn personal_ai_connections() {
     bad_models.store(false, Ordering::SeqCst);
     assert!(!page.contains("http://127.0.0.1") && !page.contains("d".repeat(64).as_str()));
     let (_, chat) = ask(&app, PANEL, "", &origin).await;
+    assert!(chat.contains("My AI connections"));
     let question = submit(&chat, "agreement-v1-p2", "synthetic+question", "send");
     assert!(ask(&app, PANEL, &question, &origin).await.1.contains("synthetic old answer [1]"));
     assert_eq!(
@@ -626,6 +627,11 @@ async fn personal_ai_connections() {
     assert_eq!(turns.lock().unwrap().last().unwrap()["profile_id"], "1".repeat(32));
     assert_eq!(ask(&app, "/app/assistant/panel/copies", "", &origin).await.0, 200);
     assert_eq!(calls.lock().unwrap().iter().rev().find(|v| v["action"]["kind"] == "browse").unwrap()["profile_id"], "1".repeat(32));
+    assert!(profiles_page.contains("cell-actions") && profiles_page.contains("review_remove_profile"));
+    let (status, review) = ask(&app, "/app/settings/ai", &format!("action=review_remove_profile&profile_id={}", "1".repeat(32)), &origin).await;
+    assert_eq!(status, 200);
+    assert!(review.contains("remove_profile") && review.contains("Cancel"));
+    assert!(!calls.lock().unwrap().iter().any(|v| v["action"]["kind"] == "remove_profile"));
     assert_eq!(ask(&app, "/app/settings/ai", &format!("action=remove_profile&profile_id={}", "1".repeat(32)), &origin).await.0, 303);
 
     async fn request(app: &Router, method: &str, path: &str, cookie: &str, body: &str, origin: &str) -> (StatusCode, HeaderMap, String) {
