@@ -105,13 +105,25 @@ impl Boundary for Firm {
         if self.0.active.load(SeqCst) { Ok(()) } else { Err(Failure::Inactive) }
     }
     fn destination(&self, package: &str) -> Option<&str> {
-        if package == PACKAGE { *self.0.destination.lock().unwrap() } else { None }
+        match package {
+            PACKAGE | "firm.canlii" | "firm.legalx" => *self.0.destination.lock().unwrap(),
+            _ => None,
+        }
     }
     fn healthy(&self, _: &str) -> Outcome<()> {
         Ok(())
     }
-    fn post(&self, _: &str, body: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+    fn post(&self, package: &str, body: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         self.0.requests.lock().unwrap().push(String::from_utf8(body.to_vec()).unwrap());
+        if matches!(package, "firm.canlii" | "firm.legalx") {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let mut answer = super::draft::research_card();
+            let card = &mut answer["result"];
+            card["source"]["operation"] = request["operation"].clone();
+            card["sections"][0]["items"][0]["url"] = json!("https://www.canlii.org/en/synthetic");
+            card["sections"][1]["truncated"] = json!(true);
+            return Ok((200, answer.to_string().into_bytes()));
+        }
         self.0.reply.lock().unwrap().clone().map(|(status, body)| (status, body.into_bytes())).ok_or(Failure::Unavailable)
     }
 }
@@ -165,13 +177,18 @@ impl Desk {
 
     pub(super) async fn ready_with(manifest: &Value) -> Self {
         let desk = Self::empty();
-        desk.install(manifest).await;
-        assert_eq!(desk.admin(&format!("{ADMIN}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
-        assert_eq!(desk.admin(&format!("{ADMIN}/access"), &format!("staff={ADA}&allow=true")).await.status, StatusCode::OK);
+        desk.enable(PACKAGE, &manifest.to_string()).await;
         desk
     }
 
-    fn empty() -> Self {
+    pub(super) async fn enable(&self, package: &str, raw: &str) {
+        let admin = format!("/app/admin/plugins/packages/{package}");
+        self.install_raw(&admin, raw).await;
+        assert_eq!(self.admin(&format!("{admin}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
+        assert_eq!(self.admin(&format!("{admin}/access"), &format!("staff={ADA}&allow=true")).await.status, StatusCode::OK);
+    }
+
+    pub(super) fn empty() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
@@ -198,9 +215,12 @@ impl Desk {
     }
 
     async fn install(&self, manifest: &Value) {
-        let raw = manifest.to_string();
-        let version = format!("{ADMIN}/versions/{}", sha256_hex(raw.as_bytes()));
-        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.status, StatusCode::SEE_OTHER);
+        self.install_raw(ADMIN, &manifest.to_string()).await;
+    }
+
+    async fn install_raw(&self, admin: &str, raw: &str) {
+        let version = format!("{admin}/versions/{}", sha256_hex(raw.as_bytes()));
+        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(raw))).await.status, StatusCode::SEE_OTHER);
         let review = send(self.state(make_state(true)), "GET", &version, "", None).await.body;
         let form = format!("confirm={}&destination={}", encode(&hidden(&review, "confirm")), encode(DESTINATION));
         assert_eq!(self.admin(&format!("{version}/install"), &form).await.status, StatusCode::OK);
@@ -915,3 +935,40 @@ mod draft;
 
 #[path = "plugin_full_run.rs"]
 mod full_run;
+
+#[tokio::test]
+async fn shared_research_requires_the_approved_bytes_and_only_visible_fields() {
+    let desk = Desk::empty();
+    let state = desk.state(make_staff_state());
+    let request = |path: &'static str, body: String| {
+        let req = Request::builder()
+            .method(if body.is_empty() { "GET" } else { "POST" })
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, format!("https://{HOST}"))
+            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+            .header("x-linchpin-session-tag", sha256_hex(SESSION.as_bytes()))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        super::send(state.clone(), req)
+    };
+    let path = "/app/research";
+    assert_eq!(request(path, String::new()).await.0, StatusCode::NO_CONTENT);
+    let raw = linchpin_canlii_plugin::MANIFEST;
+    desk.enable("firm.canlii", &raw.replace("0.4.1", "0.4.0")).await;
+    assert_eq!(request(path, String::new()).await.0, StatusCode::NO_CONTENT);
+    desk.enable("firm.canlii", raw).await;
+    let (code, html) = request(path, String::new()).await;
+    assert_eq!(code, StatusCode::OK, "{html}");
+    assert!(html.contains("f:database_id,f:case_id") && html.contains(DESTINATION));
+    let revision = html.split_once("data-revision=\"").unwrap().1.split('"').next().unwrap();
+    let mut search = json!({"package":"firm.canlii","action":"research_case","revision":revision,
+    "values":{"f:database_id":"onsc","f:case_id":"example","f:statute_id":"hidden"}});
+    assert!(request(path, search.to_string()).await.1.contains("Nothing was sent"));
+    assert!(desk.backend.requests().is_empty());
+    search["values"].as_object_mut().unwrap().remove("f:statute_id");
+    let (_, reply) = request(path, search.to_string()).await;
+    assert!(reply.contains("Retrieved, not verified") && !reply.contains("Insert citation"), "{reply}");
+    assert_eq!(desk.backend.requests().len(), 1);
+}

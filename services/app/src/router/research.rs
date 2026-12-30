@@ -44,7 +44,20 @@ pub(super) enum Scope {
 impl Scope {
     fn allows(self, view: &View) -> bool {
         match self {
-            Self::Panel => approved(view.manifest.id(), &view.digest),
+            Self::Panel => {
+                approved(view.manifest.id(), &view.digest)
+                    && view.manifest.apps().contains(&App::Draft)
+                    && searches(&view.manifest).all(|(_, action)| {
+                        matches!(
+                            (view.manifest.id(), action.operation()),
+                            ("firm.canlii", "canlii.research_case" | "canlii.graph_case" | "canlii.research_statute")
+                                | (
+                                    "firm.legalx",
+                                    "legalx.search_cases" | "legalx.case_brief" | "legalx.search_legislation" | "legalx.read_provision"
+                                )
+                        )
+                    })
+            }
             Self::Draft => view.manifest.apps().contains(&App::Draft),
         }
     }
@@ -187,7 +200,10 @@ pub(super) fn response(result: Result<WireResult, Notice>, beside: impl Fn(&Wire
 
 const TAG: &str = "x-linchpin-session-tag";
 // A provider must opt in with a reviewed manifest. Older services omit the digest.
-const PROVIDERS: &[(&str, &str)] = &[];
+const PROVIDERS: &[(&str, &str)] = &[
+    ("firm.canlii", "8378ed18dd451ecaefa993101ab178239d1feaa1233870e378517e53794c6b66"),
+    ("firm.legalx", "4fc91c7e0239729f910cfc6c94c2b2d8a948484ac9c9985944caafb445a66312"),
+];
 pub(super) fn approved(package: &str, digest: &str) -> bool {
     PROVIDERS.contains(&(package, digest))
 }

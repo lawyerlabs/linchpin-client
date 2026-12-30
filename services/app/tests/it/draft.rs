@@ -1013,7 +1013,7 @@ fn research_manifest() -> Value {
     manifest
 }
 
-fn research_card() -> Value {
+pub(super) fn research_card() -> Value {
     json!({"version": 2, "result": {
         "type": "card/v1", "title": "Synthetic One v. \"Two\"", "fields": [{"label": "Citation", "value": "2099 ONSC 1 (CanLII)"}],
         "sections": [
@@ -1273,10 +1273,22 @@ async fn serve_the_browser_test() {
         public_origin: "https://share.firm.example".into(),
         files: Arc::new(module_files(show)),
     };
-    let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
-    plugin.backend.answer(200, &research_card());
+    let sign_dir = sign_drafts::Dir::new();
+    let (plugin, sign) = if let Some(path) = std::env::var_os("DRAFT_BROWSER_LEGALX_MANIFEST") {
+        let plugin = super::plugin_pages::Desk::empty();
+        plugin.enable("firm.canlii", linchpin_canlii_plugin::MANIFEST).await;
+        plugin.enable("firm.legalx", &std::fs::read_to_string(path).unwrap()).await;
+        let (mut app, _, _) = sign_relay::mount(Err(linchpin_app::firm_sign::FirmError::Unknown), &sign_dir);
+        let sign = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
+        sign.files = Arc::new(module_files("export default () => { document.getElementById('sign-workspace').hidden = false; };"));
+        (plugin, app.sign)
+    } else {
+        let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
+        plugin.backend.answer(200, &research_card());
+        (plugin, None)
+    };
     let bridge = Arc::new(Fake(desk.world.clone()));
-    let mut state = AppState { bridge, draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..plugin.state(make_staff_state()) };
+    let mut state = AppState { bridge, draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), sign, ..plugin.state(make_staff_state()) };
     if let Ok(host) = std::env::var("DRAFT_BROWSER_HOST") {
         state.expected_hostname = host.into();
     }
@@ -1301,7 +1313,18 @@ async fn serve_the_browser_test() {
         }
         StatusCode::OK
     };
-    let app = axum::Router::new().route("/browser-test/{change}", axum::routing::post(change)).fallback_service(routes(state));
+    let plugin = Arc::new(plugin);
+    let evidence = move || async move {
+        let audit = super::plugins::send(plugin.state(make_state(true)), "GET", "/app/admin/plugins/audit", "", None).await;
+        assert_eq!(audit.status, StatusCode::OK);
+        assert!(!audit.body.contains(super::plugins::KEY));
+        let audit: Value = serde_json::from_str(&audit.body).unwrap();
+        axum::Json(json!({"requests": plugin.backend.requests(), "audit": audit, "staff": ADA}))
+    };
+    let app = axum::Router::new()
+        .route("/browser-test/{change}", axum::routing::post(change))
+        .route("/browser-test/research", axum::routing::get(evidence))
+        .fallback_service(routes(state));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", set("DRAFT_BROWSER_PORT").parse::<u16>().unwrap())).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
