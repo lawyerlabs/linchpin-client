@@ -3,6 +3,7 @@
 mod apply;
 mod build;
 mod export;
+mod firm;
 mod shipped;
 
 use std::collections::BTreeSet;

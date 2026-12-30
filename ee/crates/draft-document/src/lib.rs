@@ -7,6 +7,7 @@
 mod apply;
 mod build;
 mod export;
+pub mod firm;
 mod layout;
 
 use std::collections::BTreeSet;

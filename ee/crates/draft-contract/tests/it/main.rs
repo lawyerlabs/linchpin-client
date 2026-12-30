@@ -2,6 +2,8 @@
 //! wrote the digests in the template fixtures, so an approved fixture proves that both sides compute
 //! the same digest.
 
+mod firm;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
