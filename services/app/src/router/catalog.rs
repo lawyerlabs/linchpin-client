@@ -223,6 +223,7 @@ fn parts() -> Vec<Part> {
         part("Messages", "About the page or the last action. An empty message takes no room.", &["message"], messages()),
         part("Empty list and help text", "An empty list says so in words.", &["empty", "muted"], empty("No lawyers yet.") + "<p class=\"muted\">Help text.</p>"),
         part("Form fields", "The label is above the control. Help or an error is below it.", &["field", "field-row", "error", "sign-error"], fields()),
+        part("Responsive rows", "Give related fields room according to their contents. Keep actions beside the value.", &["property-row"], layout::example()),
         part("Status labels", "An icon and a word. The colour only repeats them.", &["state"], states()),
         part(
             "Lists",

@@ -21,9 +21,9 @@ pub(super) fn example() -> String {
     let date = field("invoice-date", "Invoice date", date_control, "");
     format!(
         r##"<h1>Editable rows</h1><h2>Invoice</h2>
-        <form method="post"><div class="field-row">{client}{reference}{date}</div></form>
+        <form method="post"><div class="field-row" data-mixed>{client}{reference}{date}</div></form>
         <h2>Settings</h2>
-        <ul class="settings-list"><li><a href="#permissions">Permissions</a><span class="status">3 available</span></li></ul>
+        <div class="property-row"><strong>Access</strong><span>3 permissions available</span><a href="#permissions">Review</a></div>
         <fieldset id="permissions"><legend>Permissions</legend>
         <p><label><input type="checkbox" name="role" value="read" checked> Read</label></p>
         <p><label><input type="checkbox" name="role" value="edit"> Edit</label></p>

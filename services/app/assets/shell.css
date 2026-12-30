@@ -719,6 +719,13 @@ button.workspace-item:hover { background: var(--state-hover); }
 /* Short fields that belong together. They go one below the other when the space is narrow. */
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); column-gap: 16px; }
 .field-row > * { min-width: 0; }
+.field-row[data-mixed] { display: flex; flex-wrap: wrap; }
+.field-row[data-mixed] > * { flex: 1 1 13rem; }
+.field-row[data-mixed] > :has(select) { flex-grow: 2; }
+.field-row[data-mixed] > :has(input:is([type=date], [type=number])) { flex: 0 1 12rem; }
+.property-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; overflow-wrap: anywhere; }
+.property-row > * { min-width: 0; max-width: 100%; }
+.property-row > :first-child { margin-inline-end: auto; }
 .draft-list > p { margin: 4px 0; }
 .draft-list { margin: 0 0 16px; }
 .draft-list > h4 { margin: 0 0 4px; font-size: inherit; font-weight: 500; }
