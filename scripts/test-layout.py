@@ -204,7 +204,27 @@ requests = r"""(async () => {
   });
   for (const form of doc.forms) form.elements.test.dispatchEvent(new Event('input', {bubbles:true}));
   await new Promise(resolve => setTimeout(resolve, 1500));
-  return {onlyDraft:sent.length === 1 && sent[0][0] === allowed && sent[0][1] === '0'};
+  const form = doc.forms[0];
+  const retry = form.querySelector('button');
+  const status = form.querySelector('[role=status]');
+  const guarded = () => {
+    const event = new frame.contentWindow.Event('beforeunload', {cancelable:true});
+    frame.contentWindow.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const onlyDraft = sent.length === 1 && sent[0][0] === allowed && sent[0][1] === '0';
+  const offline = guarded() && !retry.hidden && status.textContent.startsWith('Unable to save');
+  const wait = () => new Promise(resolve => setTimeout(resolve, 60));
+  frame.contentWindow.fetch = async () => new Response('', {status:403});
+  retry.click();
+  await wait();
+  const denied = guarded() && status.textContent.includes('account') && !retry.hidden;
+  frame.contentWindow.fetch = async () => new Response('<main><h1>Request refused</h1><p>Draft changed elsewhere.</p></main>', {status:422});
+  retry.click();
+  await wait();
+  const conflict = guarded() && status.textContent.includes('Draft changed elsewhere.') &&
+    form.elements.test.value === '0' && !form.elements.revision.value && !retry.hidden;
+  return {onlyDraft, offline, denied, conflict};
 })()"""
 checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", requests]))
 if not checks or not all(checks.values()):

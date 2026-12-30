@@ -376,10 +376,25 @@
       status.textContent = 'Saving…';
       try {
         const response = await fetch(draftURL, {method:'POST', body:pending.body, mode:'same-origin', redirect:'error'});
-        if (!response.ok) {
-          if (response.status === 422) pending = null;
-          throw Error();
+        if (response.status === 422) {
+          // Finance refused this revision. A newer edit can be submitted with the same key.
+          const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+          const reason = page.querySelector('main > h1 + p')?.textContent.trim();
+          const changed = edits !== pending.edits;
+          pending = null;
+          if (changed) schedule();
+          else {
+            status.textContent = 'Unable to save. ' + (reason || 'Check the draft before retrying.');
+            retry.hidden = false;
+          }
+          return;
         }
+        if (response.status === 401 || response.status === 403) {
+          status.textContent = 'Unable to save. Check your account and access. Your edits are still in this tab.';
+          retry.hidden = false;
+          return;
+        }
+        if (!response.ok) throw Error();
         const page = new DOMParser().parseFromString(await response.text(), 'text/html');
         const receipt = page.querySelector('output[data-saved][data-edit]');
         const key = page.querySelector('input[name=key]')?.value;
