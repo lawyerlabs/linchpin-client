@@ -82,6 +82,7 @@ mod onboarding;
 mod people;
 mod plugin_pages;
 mod plugins;
+mod research;
 mod search;
 mod share_sent;
 pub(crate) mod sign;

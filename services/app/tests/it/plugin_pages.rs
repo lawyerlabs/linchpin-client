@@ -70,7 +70,7 @@ pub(super) struct Backend {
     /// Auth accepts the administrator for changes, not only for reads.
     manage: AtomicBool,
     active: AtomicBool,
-    destination: AtomicBool,
+    pub(super) destination: Mutex<Option<&'static str>>,
     /// `None` is a lost answer.
     reply: Mutex<Option<(u16, String)>>,
     requests: Mutex<Vec<String>>,
@@ -105,7 +105,7 @@ impl Boundary for Firm {
         if self.0.active.load(SeqCst) { Ok(()) } else { Err(Failure::Inactive) }
     }
     fn destination(&self, package: &str) -> Option<&str> {
-        (package == PACKAGE && self.0.destination.load(SeqCst)).then_some(DESTINATION)
+        if package == PACKAGE { *self.0.destination.lock().unwrap() } else { None }
     }
     fn healthy(&self, _: &str) -> Outcome<()> {
         Ok(())
@@ -126,12 +126,13 @@ impl PluginExchange for StaffExchange {
 
 /// What happens to an action's reply between the service and the app.
 type Tamper = fn(Reply) -> Result<Reply, ForwardError>;
+type ReplyHook = Box<dyn Fn(Reply) -> Result<Reply, ForwardError> + Send>;
 
 /// Records the app's requests to the service, and can change a reply to a POST below `/actions/`.
 pub(super) struct Wire {
     service: InProcess,
     calls: Mutex<Vec<(Method, String)>>,
-    tamper: Mutex<Option<Tamper>>,
+    tamper: Mutex<Option<ReplyHook>>,
     /// The page's manifest request gets this old answer.
     old_view: Mutex<Option<Vec<u8>>>,
 }
@@ -143,7 +144,7 @@ impl PluginForward for Wire {
             return Ok(Reply { status: 200, body });
         }
         let reply = self.service.forward(request)?;
-        match *self.tamper.lock().unwrap() {
+        match self.tamper.lock().unwrap().as_ref() {
             Some(tamper) if action => tamper(reply),
             _ => Ok(reply),
         }
@@ -175,7 +176,7 @@ impl Desk {
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
             manage: AtomicBool::new(true),
-            destination: AtomicBool::new(true),
+            destination: Mutex::new(Some(DESTINATION)),
             reply: Mutex::new(Some((200, card().to_string()))),
             requests: Mutex::default(),
         });
@@ -223,8 +224,12 @@ impl Desk {
         self.post(&form(&[&[("revision", revision.as_str())], fields].concat())).await
     }
 
-    fn tamper(&self, tamper: Tamper) {
-        *self.wire.tamper.lock().unwrap() = Some(tamper);
+    pub(super) fn action_count(&self) -> usize {
+        self.wire.calls.lock().unwrap().iter().filter(|(_, path)| path.contains("/actions/")).count()
+    }
+
+    pub(super) fn tamper(&self, tamper: impl Fn(Reply) -> Result<Reply, ForwardError> + Send + 'static) {
+        *self.wire.tamper.lock().unwrap() = Some(Box::new(tamper));
     }
 }
 
@@ -653,7 +658,7 @@ async fn staff_see_the_specific_state() {
         assert!(seen.body.contains("Plugins are paused. Contact your administrator."), "{}", seen.body);
     }
     desk.backend.active.store(true, SeqCst);
-    desk.backend.destination.store(false, SeqCst);
+    *desk.backend.destination.lock().unwrap() = None;
     assert!(desk.get("/app/plugins").await.body.contains("You cannot use any plugins yet."));
     assert_eq!(desk.get(PAGE).await.status, StatusCode::FORBIDDEN);
     assert!(desk.backend.requests().is_empty());

@@ -5,6 +5,7 @@
 //! in to the same browser gets nothing from an open tab.
 
 use super::super::plugin_pages::Client;
+use super::super::research::{self as shared, Scope};
 use super::super::ui::{Button, ENTER};
 use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_escape, media_type_is, misdirected, page, session_cookie};
 use super::case::{self, CaseForm, CaseTab, Reach};
@@ -546,18 +547,31 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
 /// Reads the research plugins, or sends the typed words to one of them.
 async fn research_call(caller: &Call, run: bool, body: &Bytes) -> Response {
     let Some(plugins) = &caller.plugins else { return api_error(StatusCode::NOT_FOUND, "not_found") };
-    // Only the Draft service knows who has access and if the licence is active.
-    match access(&caller.draft, &caller.token, &caller.person).await {
-        Ok(access) if access.licence_active => {}
-        Ok(_) => return answer(StatusCode::FORBIDDEN, &json!({"error": "licence_inactive", "message": EXPIRED})),
-        Err(fail) => return failed(&caller.draft, None, &fail),
+    if let Err(response) = research_access(caller).await {
+        return response;
     }
     if !run {
-        return answer(StatusCode::OK, &json!({"html": research::pane(plugins).await}));
+        return answer(StatusCode::OK, &json!({"html": shared::pane(plugins, Scope::Draft).await}));
     }
-    match serde_json::from_slice(body) {
-        Ok(search) => answer(StatusCode::OK, &research::search(plugins, &search).await),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_input"),
+    let Ok(search) = serde_json::from_slice(body) else { return api_error(StatusCode::BAD_REQUEST, "invalid_input") };
+    let result = shared::lookup(plugins, Scope::Draft, &search).await;
+    if result.is_ok()
+        && let Err(response) = research_access(caller).await
+    {
+        return response;
+    }
+    let reply = shared::response(result, |card, section, item| {
+        research::citation(card, section, item).map_or_else(String::new, |citation| citation.button())
+    });
+    answer(StatusCode::OK, &reply)
+}
+
+async fn research_access(caller: &Call) -> Result<(), Response> {
+    // Only the Draft service knows who has access and if the licence is active.
+    match access(&caller.draft, &caller.token, &caller.person).await {
+        Ok(access) if access.licence_active => Ok(()),
+        Ok(_) => Err(answer(StatusCode::FORBIDDEN, &json!({"error": "licence_inactive", "message": EXPIRED}))),
+        Err(fail) => Err(failed(&caller.draft, None, &fail)),
     }
 }
 

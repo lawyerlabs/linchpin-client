@@ -1106,6 +1106,72 @@ async fn research_sends_only_the_typed_words_and_offers_citations_with_approved_
     desk.post("/app/draft/open", &[("id", data(&page, "id"))]).await.says(200, "id=\"draft-editor\"");
 }
 
+async fn open_research() -> (Desk, super::plugin_pages::Desk, String, Value) {
+    let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
+    plugin.backend.answer(200, &research_card());
+    let desk = Desk { plugins: plugin.state(make_staff_state()).plugins, ..Desk::new(true) };
+    let tag = data(&desk.document(ADA).await, "person").to_owned();
+    let pane = desk.api("research", &tag, JSON, "{}".to_owned()).await.json();
+    let revision = after(pane["html"].as_str().unwrap(), "data-revision=\"").split('"').next().unwrap();
+    let search = json!({"package": "firm.demo", "revision": revision, "action": "find", "values": {"f:query": "typed words"}});
+    (desk, plugin, tag, search)
+}
+
+#[tokio::test]
+async fn research_refuses_stale_unknown_and_revoked_searches_before_dispatch() {
+    let (desk, plugin, tag, search) = open_research().await;
+    let refused = async |body: &Value| {
+        let reply = desk.api("research_run", &tag, JSON, body.to_string()).await;
+        reply.says(200, "Nothing was sent.");
+        assert_eq!(reply.json()["changed"], true);
+        assert_eq!(plugin.action_count(), 0);
+        assert!(plugin.backend.requests().is_empty());
+    };
+    let mut unknown = search.clone();
+    unknown["action"] = json!("unknown");
+    refused(&unknown).await;
+    let mut stale = search.clone();
+    stale["revision"] = json!("0".repeat(64));
+    refused(&stale).await;
+
+    let access = format!("{}/access", super::plugin_pages::ADMIN);
+    assert_eq!(plugin.admin(&access, &format!("staff={ADA}&allow=false")).await.status, StatusCode::OK);
+    refused(&search).await;
+}
+
+#[tokio::test]
+async fn research_hides_a_returned_card_if_draft_access_was_revoked() {
+    let (desk, plugin, tag, search) = open_research().await;
+    let world = desk.world.clone();
+    plugin.tamper(move |reply| {
+        world.lock().unwrap().plugin = NO_ACCESS;
+        Ok(reply)
+    });
+    let reply = desk.api("research_run", &tag, JSON, search.to_string()).await;
+    reply.says(403, "not_authorized");
+    assert!(!reply.text().contains("Demo source"));
+    assert_eq!(plugin.backend.requests().len(), 1);
+    desk.api("research_run", &tag, JSON, search.to_string()).await.says(403, "not_authorized");
+    assert_eq!(plugin.action_count(), 1);
+}
+
+#[tokio::test]
+async fn research_hides_a_returned_card_and_stops_new_searches_if_the_destination_changes() {
+    let (desk, plugin, tag, search) = open_research().await;
+    let backend = plugin.backend.clone();
+    plugin.tamper(move |reply| {
+        *backend.destination.lock().unwrap() = Some("https://changed.internal.example/v1/action");
+        Ok(reply)
+    });
+    let reply = desk.api("research_run", &tag, JSON, search.to_string()).await;
+    assert_eq!(reply.json()["changed"], true);
+    assert!(!reply.text().contains("Demo source") && !reply.text().contains("data-research-insert"));
+    assert_eq!(plugin.backend.requests().len(), 1);
+    desk.api("research_run", &tag, JSON, search.to_string()).await.says(200, "Nothing was sent.");
+    assert_eq!(plugin.action_count(), 1);
+    assert_eq!(plugin.backend.requests().len(), 1);
+}
+
 /// Answers each request like a plugin service of a firm that has only the Draft licence.
 struct DraftOnly;
 impl PluginForward for DraftOnly {
