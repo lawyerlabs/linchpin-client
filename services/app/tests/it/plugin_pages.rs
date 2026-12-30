@@ -936,39 +936,78 @@ mod draft;
 #[path = "plugin_full_run.rs"]
 mod full_run;
 
+async fn shared_research(desk: &Desk, search: Option<&Value>) -> (StatusCode, String) {
+    let req = Request::builder()
+        .method(if search.is_none() { "GET" } else { "POST" })
+        .uri("/app/research")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, format!("https://{HOST}"))
+        .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+        .header("x-linchpin-session-tag", sha256_hex(SESSION.as_bytes()))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(search.map(Value::to_string).unwrap_or_default()))
+        .unwrap();
+    super::send(desk.state(make_staff_state()), req).await
+}
+
 #[tokio::test]
 async fn shared_research_requires_the_approved_bytes_and_only_visible_fields() {
     let desk = Desk::empty();
-    let state = desk.state(make_staff_state());
-    let request = |path: &'static str, body: String| {
-        let req = Request::builder()
-            .method(if body.is_empty() { "GET" } else { "POST" })
-            .uri(path)
-            .header(header::HOST, HOST)
-            .header(header::ORIGIN, format!("https://{HOST}"))
-            .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
-            .header("x-linchpin-session-tag", sha256_hex(SESSION.as_bytes()))
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body))
-            .unwrap();
-        super::send(state.clone(), req)
-    };
-    let path = "/app/research";
-    assert_eq!(request(path, String::new()).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::NO_CONTENT);
     let raw = linchpin_canlii_plugin::MANIFEST;
     desk.enable("firm.canlii", &raw.replace("0.4.1", "0.4.0")).await;
-    assert_eq!(request(path, String::new()).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::NO_CONTENT);
     desk.enable("firm.canlii", raw).await;
-    let (code, html) = request(path, String::new()).await;
+    let (code, html) = shared_research(&desk, None).await;
     assert_eq!(code, StatusCode::OK, "{html}");
     assert!(html.contains("f:database_id,f:case_id") && html.contains(DESTINATION));
     let revision = html.split_once("data-revision=\"").unwrap().1.split('"').next().unwrap();
     let mut search = json!({"package":"firm.canlii","action":"research_case","revision":revision,
     "values":{"f:database_id":"onsc","f:case_id":"example","f:statute_id":"hidden"}});
-    assert!(request(path, search.to_string()).await.1.contains("Nothing was sent"));
+    assert!(shared_research(&desk, Some(&search)).await.1.contains("Nothing was sent"));
     assert!(desk.backend.requests().is_empty());
     search["values"].as_object_mut().unwrap().remove("f:statute_id");
-    let (_, reply) = request(path, search.to_string()).await;
+    let (_, reply) = shared_research(&desk, Some(&search)).await;
     assert!(reply.contains("Retrieved, not verified") && !reply.contains("Insert citation"), "{reply}");
     assert_eq!(desk.backend.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn shared_research_rechecks_access_and_distinguishes_no_match_from_unavailable() {
+    let desk = Desk::empty();
+    let admin = "/app/admin/plugins/packages/firm.canlii";
+    desk.install_raw(admin, linchpin_canlii_plugin::MANIFEST).await;
+    let grant = async |allow| desk.admin(&format!("{admin}/access"), &format!("staff={ADA}&allow={allow}")).await.status;
+    assert_eq!(grant(true).await, StatusCode::OK);
+    let (_, html) = shared_research(&desk, None).await;
+    assert!(html.contains("Key missing.") && html.contains(" disabled>"), "{html}");
+    let revision = html.split_once("data-revision=\"").unwrap().1.split('"').next().unwrap();
+    let mut search = json!({"package":"firm.canlii","action":"research_case","revision":revision,
+        "values":{"f:database_id":"onsc","f:case_id":"example"}});
+    let refused = async |body: &Value| {
+        let (status, reply) = shared_research(&desk, Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(reply.contains("Nothing was sent"), "{reply}");
+        assert_eq!(desk.action_count(), 0);
+        assert!(desk.backend.requests().is_empty());
+    };
+    refused(&search).await;
+    assert_eq!(desk.admin(&format!("{admin}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
+    search["action"] = json!("unknown");
+    refused(&search).await;
+    search["action"] = json!("research_case");
+    desk.backend.active.store(false, SeqCst);
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    refused(&search).await;
+    desk.backend.active.store(true, SeqCst);
+    assert_eq!(grant(false).await, StatusCode::OK);
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::NO_CONTENT);
+    refused(&search).await;
+    assert_eq!(grant(true).await, StatusCode::OK);
+    for (status, code, message) in [(404, "not_found", "Nothing was found for these values."), (503, "unavailable", "No result.")] {
+        desk.tamper(move |_| Ok(Reply { status, body: json!({"version":2,"error":{"code":code}}).to_string().into_bytes() }));
+        let (_, reply) = shared_research(&desk, Some(&search)).await;
+        assert!(reply.contains(message) && !reply.contains("Demo source"), "{reply}");
+    }
+    assert_eq!(desk.backend.requests().len(), 2);
 }
