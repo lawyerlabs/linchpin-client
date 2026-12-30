@@ -8,7 +8,7 @@ parser.add_argument("--blood", default="blood-browser")
 parser.add_argument("--origin", default="http://127.0.0.1:4173")
 args = parser.parse_args()
 
-layout = """(() => {
+layout = """(async () => {
   const select = document.querySelector('#client');
   const client = document.querySelector('[role=combobox]');
   const date = document.querySelector('input[type=date]');
@@ -54,10 +54,31 @@ layout = """(() => {
   const roles = new FormData(details.closest("form")).getAll("role");
   document.querySelector('[data-selections] [aria-label="Remove Read"]').click();
   const removed = !document.querySelector('[value=read]').checked;
+  const retained = rows.length === 1 && roles.join() === "read,edit" && details.querySelector("[data-count]").textContent === "1";
+  const chips = details.previousElementSibling;
+  filter.value = "";
+  filter.dispatchEvent(new Event("input"));
+  for (const box of [...details.querySelectorAll('[type=checkbox]')].slice(2,6)) box.click();
+  details.open = false;
+  await new Promise(resolve => details.addEventListener('toggle', resolve, {once:true}));
+  const more = chips.lastElementChild;
+  const compact = chips.childElementCount === 4 && more.textContent === '+2 more';
+  more.click();
+  await new Promise(resolve => details.addEventListener('toggle', resolve, {once:true}));
+  const review = chips.childElementCount === 5 && document.activeElement === details.querySelector('summary');
+  chips.children[2].focus();
+  document.activeElement.click();
+  const next = document.activeElement.getAttribute('aria-label') === 'Remove Publish' &&
+    new FormData(details.closest('form')).getAll('role').join() === 'edit,approve,publish,export';
+  chips.lastElementChild.click();
+  const previous = document.activeElement.getAttribute('aria-label') === 'Remove Publish';
+  for (let i = 0; i < 3; i++) chips.lastElementChild.click();
+  const empty = chips.hidden && document.activeElement === details.querySelector('summary');
   return {
+    compact, review, next, previous, empty,
     single, removed, clearedOptional: !one.value && matter.checkValidity(),
     summaryFits: innerWidth < 900 || details.querySelector("summary span").offsetHeight < 32,
-    retained: rows.length === 1 && roles.join() === "read,edit" && details.querySelector("[data-count]").textContent === "1",
+    retained,
     pointer, filtered, chosen, cleared, closed: client.getAttribute("aria-expanded") === "false",
     contained: boxes.every(b => b.left >= row.left - 1 && b.right <= row.right + 1),
     separate: boxes.every((a,i) => boxes.slice(i+1).every(b => !overlap(a,b))),

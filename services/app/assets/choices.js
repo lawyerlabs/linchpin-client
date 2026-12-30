@@ -134,8 +134,10 @@ function enhanceChoices(root, makeButton, offerCreation) {
         const chip = selectionChip(makeButton, label);
         chip.disabled = box.disabled;
         chip.onclick = () => {
+          const index = Array.from(chips.querySelectorAll('button:enabled')).indexOf(chip);
           box.click();
-          (chips.querySelector('button:enabled') || details.querySelector('summary')).focus();
+          const remaining = chips.querySelectorAll('button:enabled');
+          (remaining[Math.min(index, remaining.length - 1)] || details.querySelector('summary')).focus();
         };
         chips.append(chip);
       }
