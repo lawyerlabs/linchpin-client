@@ -107,7 +107,7 @@ async fn draft_works_without_external_plugins_and_staff_routes_hide_it() {
     assert_eq!(f.call("GET", &format!("{DISCOVER}/{DRAFT}"), STAFF_TOKEN, "").await.0, 403);
     // Access endpoint.
     let ok = f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await;
-    assert_eq!(ok.1, json!({"access": true, "licence": "active", "templates": false}));
+    assert_eq!(ok.1, json!({"access": true, "licence": "active"}));
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": OTHER}).to_string()).await.1["access"], false);
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF, "extra": 1}).to_string()).await.0, 400);
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", ADMIN, &json!({"staff": STAFF}).to_string()).await.0, 403);
@@ -116,7 +116,7 @@ async fn draft_works_without_external_plugins_and_staff_routes_hide_it() {
     f.flags.draft_receipt_mode.store(2, SeqCst);
     assert_eq!(
         f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await.1,
-        json!({"access": true, "licence": "expired", "templates": false})
+        json!({"access": true, "licence": "expired"})
     );
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/disable"), ADMIN, "").await.0, 204);
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/uninstall"), ADMIN, "").await.0, 204);
