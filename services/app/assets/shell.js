@@ -39,6 +39,113 @@
     });
   }
   rowActions(document);
+  // Keep POST search private. Restore only this list, in this tab, for this viewer.
+  function liveLists(root) {
+    const form = root.querySelector('[data-list-scope]');
+    if (!form) return;
+    const scope = form.dataset.listScope || form.closest('[data-session-tag]')?.dataset.sessionTag;
+    if (!scope) return;
+    const results = form.parentElement.querySelector('[data-list-results]');
+    const key = 'list:' + scope + ':' + form.action;
+    const heading = form.closest('.product-preview')?.querySelector('.product-taskbar h1');
+    function alignCount() {
+      const status = results.querySelector('[role=status]');
+      if (!heading || !status) return;
+      heading.nextElementSibling?.matches('[role=status]') && heading.nextElementSibling.remove();
+      heading.after(status);
+    }
+    alignCount();
+    const chips = document.createElement('div');
+    chips.dataset.selections = '';
+    const notice = document.createElement('span');
+    notice.setAttribute('role', 'status');
+    form.after(chips, notice);
+    const fields = Array.from(form.elements).filter(el => ['q','sort','from','to','party'].includes(el.name));
+    const defaults = new Map(fields.map(el => [el, el.options ? el.options[0].value : '']));
+    let pending, timer;
+    function render() {
+      chips.replaceChildren();
+      const active = fields.filter(el => el.value !== defaults.get(el));
+      chips.hidden = !active.length;
+      function remove(label, targets) {
+        const button = makeButton('quiet-button', label);
+        button.onclick = () => {
+          for (const field of targets) {
+            field.value = defaults.get(field);
+            if (field.hidden) field.dispatchEvent(new Event('change'));
+          }
+          form.elements.q.focus();
+          schedule();
+        };
+        chips.append(button);
+      }
+      for (const el of active) {
+        const label = el.closest('.field')?.querySelector('label')?.textContent || el.labels[0]?.textContent.trim() || el.name;
+        remove(label + ' ' + (el.selectedOptions?.[0]?.label || el.value) + ' ×', [el]);
+      }
+      if (active.length) remove('Clear all', fields);
+    }
+    async function refresh() {
+      const request = pending = new AbortController();
+      const body = new URLSearchParams(new FormData(form));
+      try {
+        const reply = await fetch(form.action, { method:'POST', body, cache:'no-store', redirect:'error',
+          signal:request.signal, headers:{'X-Linchpin-Navigation':'1'} });
+        const view = new DOMParser().parseFromString(await reply.text(), 'text/html');
+        if (pending !== request || !form.isConnected) return;
+        const next = view.querySelector('[data-list-results]');
+        const tag = view.querySelector('[data-list-scope]')?.dataset.listScope || reply.headers.get('X-Linchpin-Session-Tag');
+        if (!reply.ok || !next || tag !== scope) {
+          results.replaceChildren();
+          throw new Error();
+        }
+        results.replaceChildren(...next.childNodes);
+        const count = view.querySelector('.list-head [role=status]');
+        if (count) form.parentElement.querySelector('.list-head [role=status]')?.replaceWith(count);
+        alignCount();
+        localTimes(results);
+        rowActions(results);
+        notice.textContent = '';
+        try { sessionStorage.setItem(key, body.toString()); } catch (_) {}
+      } catch (_) {
+        if (pending === request) notice.textContent = 'Could not refresh results. Retry or reload the page.';
+      } finally {
+        if (pending === request) results.removeAttribute('aria-busy');
+      }
+    }
+    function schedule() {
+      clearTimeout(timer);
+      pending?.abort();
+      pending = null;
+      render();
+      results.removeAttribute('aria-busy');
+      if (!form.checkValidity()) {
+        notice.textContent = 'Choose a result or clear the field.';
+        return;
+      }
+      results.setAttribute('aria-busy','true');
+      timer = setTimeout(refresh, 240);
+    }
+    form.addEventListener('input', schedule);
+    form.addEventListener('change', schedule);
+    form.addEventListener('submit', event => { event.preventDefault(); schedule(); });
+    let saved;
+    try {
+      saved = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+    } catch (_) {}
+    if (saved && (performance.getEntriesByType('navigation')[0]?.type === 'back_forward' || root !== document)) {
+      const params = new URLSearchParams(saved);
+      for (const el of fields) {
+        el.value = params.get(el.name) || defaults.get(el);
+        if (el.hidden) el.dispatchEvent(new Event('change'));
+        if (el.value && el.closest('details')) el.closest('details').open = true;
+      }
+      schedule();
+    } else render();
+  }
+  liveLists(document);
+
   var dirty = new Set();
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
@@ -1547,7 +1654,7 @@
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { dataTables(main); productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
+        if (!saved) { enhanceChoices(main, makeButton); rowActions(main); liveLists(main); dataTables(main); productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
         transcripts(main);
         swapped = true;
         current = path;

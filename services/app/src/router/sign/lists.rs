@@ -224,12 +224,12 @@ fn list_html(list: &List, mut rows: Vec<Row>, filter: &Filter) -> String {
     let selected = if by_title { " selected" } else { "" };
     format!(
         "{head}\
-         <form method=\"post\" action=\"{path}\" class=\"list-filter\" role=\"search\" aria-label=\"Find {items}\">\
+         <form method=\"post\" action=\"{path}\" class=\"list-filter\" role=\"search\" data-list-scope aria-label=\"Find {items}\">\
          <label for=\"list-q\" class=\"visually-hidden\">Find by title</label>\
          <span class=\"search-box\">{find}<input type=\"search\" id=\"list-q\" name=\"q\" maxlength=\"255\" autocomplete=\"off\" placeholder=\"Find by title\" value=\"{value}\"></span>\
          {find_2}\
          <p class=\"list-sort\"><label for=\"list-sort\">Sort by</label> <select id=\"list-sort\" name=\"sort\"><option value=\"newest\">Newest first</option><option value=\"title\"{selected}>Title</option></select></p></form>\
-         {table}",
+         <div data-list-results>{table}</div>",
         head = counted_heading(list.heading, &shown, &spoken),
         find = icon(Icon::Find),
         path = list.path,

@@ -817,3 +817,9 @@ select[data-combobox][hidden] { display: none; }
 [data-overflow][open] { display: block; }
 [data-overflow] .action-label { position: static; width: auto; height: auto; clip-path: none; white-space: normal; }
 [data-overflow] > :not(summary) { display: flex; white-space: normal; }
+.list-filter[data-list-scope] > .field { flex: 1 1 14rem; min-width: 0; max-width: 24rem; margin: 0; }
+.list-filter[data-list-scope] .reveal { max-width: 100%; }
+.list-filter[data-list-scope] .field-row { grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); }
+.list-filter[data-list-scope] .field-row .field { margin: 0; }
+.list-filter[data-list-scope] + [data-selections]:not([hidden]) { margin-block: 8px; }
+[data-list-results][aria-busy=true] { cursor: progress; }
