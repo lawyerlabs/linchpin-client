@@ -126,18 +126,25 @@ impl AssistantGateway {
 }
 
 pub(super) fn credential(path: &Path) -> Option<Secret> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let entry = std::fs::symlink_metadata(path).ok()?;
+    if !entry.is_file() {
+        return None;
+    }
     if !meta.is_file() {
         return None;
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        if meta.permissions().mode() & 0o077 != 0 {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        if meta.dev() != entry.dev() || meta.ino() != entry.ino() || meta.permissions().mode() & 0o077 != 0 {
             return None;
         }
     }
-    let bytes = linchpin_sealed_store::read_capped(path, 65).ok()?;
+    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(66));
+    file.take(66).read_to_end(&mut bytes).ok()?;
     let value = std::str::from_utf8(&bytes).ok()?;
     let value = value.strip_suffix('\n').unwrap_or(value);
     (value.len() == 64 && value.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))).then(|| Secret::from_string(value.into()))
@@ -576,4 +583,19 @@ fn frame(status: StatusCode, content: &str) -> Response {
         HeaderValue::from_static("default-src 'self'; script-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"),
     );
     response
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn credentials_require_private_regular_files() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    std::fs::write(file.path(), "a".repeat(64)).unwrap();
+    assert!(credential(file.path()).is_some());
+    let link = dir.path().join("link");
+    symlink(file.path(), &link).unwrap();
+    assert!(credential(&link).is_none());
+    file.as_file().set_permissions(std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(credential(file.path()).is_none());
 }
