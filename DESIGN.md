@@ -68,7 +68,7 @@ that is not in the catalog, and for a look that is not approved.
 
 - **Background separates regions.** The rail, the panels and the workspace have no line between them.
 - **A line separates only table rows and tabs.** Do not put a border around a group of text. Use a heading and space.
-- **A control has an edge, a group does not.** Inputs keep their edge, because people must see where to type.
+- **Make editable controls identifiable.** Use a fill, a chevron or an edge appropriate to the control.
 - Spacing is 4, 8, 12, 16, 24 or 32 px. Use 24 px or more between groups and 8 px or less inside a group.
 
 ### Buttons
@@ -87,6 +87,18 @@ that is not in the catalog, and for a look that is not approved.
   in a phone header.
 - A settings page with several forms has one main button at most. The other forms use a soft button.
 - An extra form stays hidden until the person asks for it, for example with **Add recipient**.
+
+### Quiet controls and active states
+
+Quiet at rest, clear on interaction. Keep dropdowns inline with a visible value and chevron.
+Use a subtle filled surface for editable text, amounts and textareas, including empty fields.
+Keep a visible label and a clear cue to where typing starts. Show read-only values as plain text.
+
+Use the shared catalogue tokens for surfaces, corners and interaction states. Give hover a subtle tint
+and focus a distinct ring. Preserve error text and the invalid edge during focus. Keep disabled controls
+distinct from editable ones. Reserve persistent borders for validation, accessibility and controls whose
+bounds would otherwise be unclear. Every action must remain discoverable without hover, in both themes,
+with keyboard, touch and forced colours.
 
 ### Forms
 
