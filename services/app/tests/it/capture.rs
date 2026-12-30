@@ -105,7 +105,9 @@ async fn an_administrators_own_setting_is_above_the_firms() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = capture_state(dir.path());
     state.bridge = Arc::new(Stub(true));
-    let settings = app_page(&routes(state), "/app/settings").await;
+    let app = routes(state);
+    let settings = app_page(&app, "/app/settings").await;
+    assert_eq!(settings, app_page(&app, "/app/admin").await);
     assert!(settings.find("My recordings").unwrap() < settings.find("id=\"h-settings-firm\"").unwrap());
 }
 

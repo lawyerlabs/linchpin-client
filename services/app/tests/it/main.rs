@@ -435,13 +435,13 @@ async fn admin_link_is_under_profile_not_the_rail() {
 }
 
 #[tokio::test]
-async fn admin_profile_plan_link_shown_only_for_admin() {
+async fn admin_profile_uses_the_shared_settings_address() {
     let cookie = format!("__Host-auth-session={SESSION}");
     // Admin gets link.
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_state(true)).oneshot(request).await.unwrap();
     let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap();
-    assert!(body.contains("href=\"/app/admin\">Settings"), "admin profile must link to admin");
+    assert!(body.contains("href=\"/app/settings\">Settings"), "profile must open the shared directory");
     // Staff does not get link.
     let request = Request::builder().uri("/app/profile").header(header::HOST, HOST).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
     let response = routes(make_staff_state()).oneshot(request).await.unwrap();
@@ -814,10 +814,10 @@ async fn admin_settings_directory_groups_all_destinations() {
     // Links grouped under their headings, in order.
     assert_eq!(text.matches("href=\"/app/admin/onboarding\" data-settings-destination").count(), 1);
     let groups: [(&str, &[&str]); 3] = [
-        ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people"]),
+        ("<h2 id=\"h-settings-firm\">Firm and access</h2>", &["/app/admin/firm", "/app/admin/people", "/app/admin/email"]),
         (
             "<h2 id=\"h-settings-tools\">Tools and integrations</h2>",
-            &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/email", "/app/admin/plugins", "/app/admin/ai"],
+            &["/app/admin/signing", "/app/admin/sharing", "/app/admin/recording", "/app/admin/plugins", "/app/admin/ai"],
         ),
         ("<h2 id=\"h-settings-plan\">Plan and operations</h2>", &["/app/admin/plan", "/app/admin/system"]),
     ];
@@ -856,7 +856,7 @@ async fn admin_settings_directory_groups_all_destinations() {
     assert!(plan.contains("<h1>Plan and usage</h1>"));
     assert!(plan.contains("href=\"/app/admin/plan\" aria-current=\"page\""));
     // /app/settings renders the same directory for admins under shell navigation
-    // (fetch redirect:error), with the session-tag header; staff stay placeholder.
+    // (fetch redirect:error), with the session-tag header; staff see only personal settings.
     let (status, headers, settings) = get(routes(make_state(true)), "/app/settings", true, cookie()).await;
     assert_eq!(status, StatusCode::OK);
     assert!(settings.contains("<h1>Settings</h1>") && settings.contains("Firm and access"));

@@ -12,7 +12,7 @@
 //! | `GET /app/` | session | Home |
 //! | `GET /app/profile` | session | Signed-in profile |
 //! | `GET /app/admin` | admin | Settings directory only (no forms) |
-//! | `GET /app/settings` | session | Admin: same Settings directory; staff: placeholder |
+//! | `GET /app/settings` | session | Personal settings and, for administrators, firm settings |
 //! | `GET /app/admin/firm` | admin | Firm details (firm-name form) |
 //! | `GET /app/admin/plan` | admin | Plan and usage + licence controls |
 //! | `GET /app/admin/onboarding` | admin | Setup guidance |
@@ -672,7 +672,7 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
         &format!(
             "<h1>Profile</h1><p>You are signed in.</p>\
              <p><a href=\"/\">Manage your account, passkeys and sign out</a></p>{}",
-            if is_admin { "<p><a href=\"/app/admin\">Settings</a></p>" } else { "" }
+            if is_admin { "<p><a href=\"/app/settings\">Settings</a></p>" } else { "" }
         ),
     );
     navigation(response, &headers, &session_tag(&token))
@@ -683,20 +683,31 @@ async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let recordings = capture::settings_section(&s, user_id).await;
-    // Admins get the same Settings directory here (rendered, not redirected:
-    // shell navigation fetches with redirect:error). Staff keep the ordinary
-    // placeholder and gain no administrator access.
+    render_settings(&s, &headers, token, user_id, is_admin).await
+}
+
+// Shell navigation rejects redirects. Keep the old address behind its admin gate.
+async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let (token, user_id) = match admin_gate(&s, &headers).await {
+        Ok(identity) => identity,
+        Err(r) => return *r,
+    };
+    render_settings(&s, &headers, token, user_id, true).await
+}
+
+async fn render_settings(s: &AppState, headers: &HeaderMap, token: String, user_id: String, is_admin: bool) -> Response {
+    let firm = read_firm_name(s).await;
+    let mut body = assistant_plugin::personal_settings_link(&token);
+    body += &capture::settings_section(s, user_id).await;
     if is_admin {
-        // Already gated above with the verified is_admin flag; render directly
-        // so the session exchange runs exactly once.
-        return render_admin_directory(&s, &headers, token, "/app/settings", &recordings).await;
+        body += &settings_directory(s, &firm);
+    } else if body.is_empty() {
+        body += "<p>Workspace settings are not available yet.</p>";
     }
-    let shell = Shell::read(&s).await.signed_in(&token);
-    let recordings = assistant_plugin::personal_settings_link(&token) + &recordings;
-    let personal = if recordings.is_empty() { "<p>Workspace settings are not available yet.</p>" } else { &recordings };
-    let response = page(StatusCode::OK, "Settings", "settings", &shell, &format!("<h1>Settings</h1>{personal}"));
-    navigation(response, &headers, &session_tag(&token))
+    let current = if is_admin { "/app/settings" } else { "settings" };
+    let shell = Shell::new(s, firm).signed_in(&token);
+    let main = format!("<h1>Settings</h1>{body}");
+    navigation(page(StatusCode::OK, "Settings", current, &shell, &main), headers, &session_tag(&token))
 }
 
 const SIGN_UNAVAILABLE: &str = "<h1>Sign</h1><p>Sign is not available yet. It is not set up on this server.</p>";
@@ -1141,30 +1152,6 @@ fn slug(p: PlanProduct) -> &'static str {
 
 type Observation = Result<PlanSnapshot, PlanBridgeError>;
 
-/// Settings directory only: no editable forms and no downstream service
-/// fanout beyond the local firm-name read.
-/// Render the Settings directory after auth has already been resolved.
-/// `current` is the request path. The rail marks exactly one link current for
-/// that URL, so `/app/settings` and `/app/admin` never mark each other's link.
-async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str, personal: &str) -> Response {
-    let firm = read_firm_name(s).await;
-    let connections = assistant_plugin::personal_settings_link(&token);
-    let main = format!("<h1>Settings</h1>{connections}{personal}{}", settings_directory(s, &firm));
-    navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm).signed_in(&token), &main), headers, &session_tag(&token))
-}
-
-async fn admin_directory(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match admin_gate(&s, &headers).await {
-        Ok(t) => t,
-        Err(r) => return *r,
-    };
-    render_admin_directory(&s, &headers, token, "/app/admin", "").await
-}
-
-async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    admin_directory(State(s), headers).await
-}
-
 async fn admin_plan(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -1336,14 +1323,21 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
 const ADMIN_PLACES: [(&str, &[(&str, &str)]); 3] = [
-    ("Firm", &[("/app/admin/onboarding", "Get started"), ("/app/admin/firm", "Firm details"), ("/app/admin/people", "People")]),
+    (
+        "Firm",
+        &[
+            ("/app/admin/onboarding", "Get started"),
+            ("/app/admin/firm", "Firm details"),
+            ("/app/admin/people", "People"),
+            ("/app/admin/email", "Email"),
+        ],
+    ),
     (
         "Tools",
         &[
             ("/app/admin/signing", "Signing"),
             ("/app/admin/sharing", "Sharing"),
             ("/app/admin/recording", "Recording"),
-            ("/app/admin/email", "Email"),
             ("/app/admin/plugins", "Manage plugins"),
             ("/app/admin/ai", "Firm AI"),
         ],
@@ -2167,7 +2161,7 @@ fn settings_list(items: &[SettingsItem]) -> String {
     format!("<ul class=\"settings-list\">{rows}</ul>")
 }
 
-/// Grouped Settings directory for `/app/admin`. Every link stays usable regardless of status.
+/// Administrator sections of Settings. Every link stays usable regardless of status.
 fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     let items = settings_items(s, firm);
     let list = settings_list;
@@ -2176,8 +2170,8 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
          <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2>{}</section>\
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2>{}</section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2>{}</section>",
-        list(&[items.firm, items.people]),
-        list(&[items.signing, items.sharing, items.recording, items.email, items.plugins, items.ai]),
+        list(&[items.firm, items.people, items.email]),
+        list(&[items.signing, items.sharing, items.recording, items.plugins, items.ai]),
         list(&[items.plan, items.system]),
     )
 }
