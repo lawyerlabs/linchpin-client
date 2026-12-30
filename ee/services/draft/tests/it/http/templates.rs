@@ -349,6 +349,17 @@ fn assistant_uses_the_seen_revision_and_only_deletes_after_a_verified_import() {
     assert_eq!(site.templates().len(), 1);
     assert!(site.templates()[0]["published_at"].is_null());
 
+    let template = text(&first["id"]);
+    site.good(PERSON, "templates/publish", json!({"caller": PERSON, "id": template}));
+    host.calls.lock().unwrap().clear();
+    site.world().plugin = ACTIVE;
+    let id = text(&site.good(PERSON, "documents/create", create_body(&template))["id"]);
+    let applied = json!({"id": id, "revision": 1, "linked_proceeding": null, "details": values("Synthetic private value"), "kept": []});
+    site.good(PERSON, "documents/apply", applied);
+    let exported = site.good(PERSON, "documents/export", json!({"id": id, "revision": 2, "format": "word"}));
+    assert!(text_of(&exported["docx"]).contains("Synthetic private value"));
+    assert!(host.calls.lock().unwrap().is_empty());
+
     let (refused, host) = assistant_site(false);
     refused.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
     refused
