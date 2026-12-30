@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 use super::{COPY, Container, DISCARD, Data, Error, HEALTH, Place, Project, RESTORE, SAVE, START, Stack, image, replace};
 use crate::{prepare::PullError, release::VerifiedRelease};
 
+mod egress;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -40,6 +41,8 @@ const RECORDS: &str = "apps";
 const INSTALLED: &str = "installed.json";
 const COMPOSE: &str = "compose.json";
 const GATE: &str = "gate.conf";
+const EGRESS_GATE: &str = "egress.conf";
+const EGRESS_HOSTS: &str = "egress-hosts";
 /// The highest revision that this computer accepted. It stays after a removal.
 const REVISION: &str = "revision";
 /// It exists only while a change is not complete.
@@ -166,8 +169,11 @@ impl Stack {
     pub fn install_app(&self, folder: &Path, app: PackageId, approved: Approved<'_>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let (release, host) = self.app_host()?;
-        if app == PackageId::Assistant && !host.assistant_relay {
-            return Err(Error::Package("the stack files have no Assistant relay. Run the guided setup with the new release first"));
+        if app == PackageId::Assistant {
+            if !host.assistant_relay {
+                return Err(Error::Package("the stack files have no Assistant relay. Run the guided setup with the new release first"));
+            }
+            egress::Egress::read(&self.directory)?;
         }
         let (envelope, package) = self.accept(folder, app)?;
         if !match approved {
@@ -248,8 +254,12 @@ impl Stack {
     }
 
     /// Start the installed apps, after Linchpin.
-    pub(super) fn start_apps(&self) -> Result<(), Error> {
+    pub(super) fn start_apps(&self, release: &VerifiedRelease) -> Result<(), Error> {
         for package in self.apps()? {
+            if package.id == PackageId::Assistant {
+                let host = self.find_host(&self.project(release)?)?;
+                self.write_project(&host, &package)?;
+            }
             self.start_app(&package).map_err(|_| Error::AppUnhealthy)?;
         }
         Ok(())
@@ -471,7 +481,7 @@ impl Stack {
         self.remove_manifest(app)?;
         self.compose_app(app, &["down", "--remove-orphans"], START).map_err(|_| Error::Stack("Docker could not stop an app"))?;
         let folder = self.app_folder(app);
-        for name in [COMPOSE, GATE, INSTALLED] {
+        for name in [COMPOSE, GATE, EGRESS_GATE, EGRESS_HOSTS, INSTALLED] {
             remove(&folder.join(name))?;
         }
         if let Some(image) = image.filter(|image| *image != host.gate) {
@@ -494,7 +504,12 @@ impl Stack {
     }
 
     fn start_app(&self, package: &Package) -> Result<(), PullError> {
-        self.compose_app(package.id, &["up", "--detach", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "180"], START)?;
+        let mut arguments = vec!["up", "--detach", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "180"];
+        if package.id == PackageId::Assistant {
+            // Disabling egress removes the previous relay from the generated project.
+            arguments.push("--remove-orphans");
+        }
+        self.compose_app(package.id, &arguments, START)?;
         if self.app_is_healthy(package)? { Ok(()) } else { Err(PullError) }
     }
 
@@ -549,7 +564,7 @@ impl Stack {
             Ok::<_, Error>(json!({"type": "bind", "source": source, "target": target, "read_only": read_only, "bind": {"create_host_path": false}}))
         };
         let own = self.directory.join(FOLDERS).join(package.id.name());
-        let project = json!({
+        let mut project = json!({
             "name": format!("{}-{}", host.project, package.id.name()),
             "services": {
                 // It holds the network, so that the gate and the app can restart separately.
@@ -572,6 +587,40 @@ impl Stack {
             },
             "networks": {"linchpin": {"external": true, "name": host.network}},
         });
+        if package.id == PackageId::Assistant {
+            let egress = egress::Egress::read(&self.directory)?;
+            if egress.enabled() {
+                if !host.assistant_relay {
+                    return Err(Error::Package("Assistant egress needs the isolated Assistant network"));
+                }
+                let nginx = egress.nginx(host);
+                let hosts = egress.hosts(host);
+                let revision = linchpin_app_package::sha256_hex(nginx.as_bytes());
+                project["networks"]["provider"] = json!({"driver": "bridge"});
+                project["services"]["provider-relay"] = with(json!({
+                    "image": host.gate, "entrypoint": ["nginx", "-c", "/etc/egress.conf", "-g", "daemon off;"],
+                    "mem_limit": "64m", "pids_limit": 32,
+                    "networks": {
+                        "linchpin": {"ipv4_address": host.address(egress::RELAY_PLACE).to_string()},
+                        "provider": {},
+                    },
+                    "labels": {"linchpin.assistant.egress": revision},
+                    "volumes": [mount(folder.join(EGRESS_GATE), "/etc/egress.conf", true)?],
+                    "healthcheck": {"test": ["CMD-SHELL", "kill -0 \"$$(cat /tmp/nginx.pid)\""], "interval": "5s", "timeout": "2s", "retries": 5},
+                }));
+                project["services"]["app"]["labels"] = json!({"linchpin.assistant.egress": revision});
+                project["services"]["app"]["volumes"].as_array_mut().ok_or(Error::Storage)?.push(mount(
+                    folder.join(EGRESS_HOSTS),
+                    "/etc/hosts",
+                    true,
+                )?);
+                replace(&folder.join(EGRESS_GATE), nginx.as_bytes())?;
+                replace(&folder.join(EGRESS_HOSTS), hosts.as_bytes())?;
+            } else {
+                remove(&folder.join(EGRESS_GATE))?;
+                remove(&folder.join(EGRESS_HOSTS))?;
+            }
+        }
         replace(&folder.join(GATE), host.gate_settings(package).as_bytes())?;
         replace(&folder.join(COMPOSE), &serde_json::to_vec_pretty(&project).map_err(|_| Error::Storage)?)
     }

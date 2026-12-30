@@ -137,6 +137,54 @@ fn assistant_installs_standalone_with_only_the_staff_relay() {
 }
 
 #[test]
+fn assistant_egress_is_opt_in_and_stays_in_its_own_relay() {
+    let fixture = Fixture::installed();
+    fixture.download_assistant(1);
+    assert_eq!(fixture.install_assistant(), Ok(()));
+    let project = ".release/apps/assistant/compose.json";
+    assert!(!fixture.read(project).contains("provider-relay"));
+
+    fixture.write(egress::SETTINGS, r#"{"openrouter":"8.8.8.8","custom":{"host":"model.synthetic.ts.net","ipv4":"100.100.120.3"}}"#);
+    assert_eq!(fixture.stack.start_installed(), Ok(()));
+    let compose: Value = serde_json::from_str(&fixture.read(project)).unwrap();
+    let services = &compose["services"];
+    assert_eq!(services["net"]["networks"], json!({"linchpin": {"ipv4_address": "10.197.7.29"}}));
+    assert_eq!(services["app"]["network_mode"], "service:net");
+    assert_eq!(services["provider-relay"]["networks"], json!({"linchpin": {"ipv4_address": "10.197.7.30"}, "provider": {}}));
+    assert!(services["provider-relay"].get("ports").is_none());
+    let gate = fixture.read(".release/apps/assistant/egress.conf");
+    assert!(gate.contains("allow 10.197.7.29;"));
+    assert!(gate.contains("deny all;"));
+    assert!(gate.contains("openrouter.ai 8.8.8.8:443;"));
+    assert!(gate.contains("model.synthetic.ts.net 100.100.120.3:443;"));
+    assert!(gate.contains("ssl_preread on;"));
+    let hosts = fixture.read(".release/apps/assistant/egress-hosts");
+    assert!(hosts.contains("10.197.7.30 openrouter.ai"));
+    assert!(hosts.contains("10.197.7.30 model.synthetic.ts.net"));
+
+    fs::remove_file(fixture.path(egress::SETTINGS)).unwrap();
+    assert_eq!(fixture.stack.start_installed(), Ok(()));
+    assert!(!fixture.read(project).contains("provider-relay"));
+    assert!(!fixture.path(".release/apps/assistant/egress.conf").exists());
+}
+
+#[test]
+fn assistant_egress_refuses_unapproved_private_and_malformed_destinations() {
+    let fixture = Fixture::installed();
+    for config in [
+        r#"{"openrouter":"100.100.120.3"}"#,
+        r#"{"custom":{"host":"model.example.test","ipv4":"100.100.120.3"}}"#,
+        r#"{"custom":{"host":"model.example.ts.net","ipv4":"192.168.0.8"}}"#,
+        r#"{"custom":{"host":"model.example.test;","ipv4":"8.8.8.8"}}"#,
+        r#"{"custom":{"host":"openrouter.ai","ipv4":"8.8.8.8"}}"#,
+        r#"{"custom":{"host":"model.example.test:443","ipv4":"8.8.8.8"}}"#,
+    ] {
+        fixture.write(egress::SETTINGS, config);
+        assert!(egress::Egress::read(&fixture.path(".")).is_err());
+    }
+}
+
+#[test]
 fn assistant_waits_for_a_release_with_the_staff_relay() {
     let fixture = Fixture::installed();
     fixture.download_assistant(1);
