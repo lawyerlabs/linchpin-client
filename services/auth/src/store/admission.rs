@@ -92,6 +92,13 @@ impl Operation {
     pub fn mutation_user_all(name: &str, target_types: &[&str]) -> Self {
         Self::new(name, &[Phase::Admission, Phase::Effect, Phase::Disclosure], target_types, true, true)
     }
+
+    /// The target names the subject's own Auth user in every phase. A link to another member
+    /// never satisfies it.
+    fn own(mut self) -> Self {
+        self.owner = true;
+        self
+    }
 }
 
 /// The audiences this service admits, each with its fixed operations.
@@ -177,6 +184,12 @@ impl Registry {
                     Operation::read_user_all("draft.proceeding.read", &["draft_proceeding"]),
                     Operation::read_user_all("draft.proceeding.list", &["draft_installation"]),
                     Operation::mutation_user_all("draft.proceeding.delete", &["draft_proceeding"]),
+                    // Firm templates have no owner, so each names the caller and a link gives nothing.
+                    // Draft checks who may publish.
+                    Operation::read_user_all("draft.template.list", &["draft_installation"]).own(),
+                    Operation::read_user_all("draft.template.read", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.create", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.publish", &["draft_template"]).own(),
                 ],
             )
             .with_audience(

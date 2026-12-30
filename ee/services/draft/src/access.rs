@@ -44,6 +44,8 @@ impl Auth for DraftAdmission {
 pub struct PluginAccess {
     pub access: bool,
     pub licence_active: bool,
+    /// The person may import and publish firm templates.
+    pub templates: bool,
 }
 
 pub trait Plugins: Send + Sync + 'static {
@@ -80,6 +82,8 @@ impl Plugins for PluginService {
             access: bool,
             #[serde(default)]
             licence: serde_json::Value,
+            #[serde(default)]
+            templates: bool,
         }
         let body = serde_json::to_vec(&serde_json::json!({"staff": staff})).ok()?;
         let mut reply = self
@@ -94,6 +98,6 @@ impl Plugins for PluginService {
         }
         let bytes = reply.body_mut().with_config().limit(REPLY_LIMIT).read_to_vec().ok()?;
         let reply: Reply = serde_json::from_slice(&bytes).ok()?;
-        Some(PluginAccess { access: reply.access, licence_active: reply.licence == "active" })
+        Some(PluginAccess { access: reply.access, licence_active: reply.licence == "active", templates: reply.templates })
     }
 }

@@ -275,7 +275,11 @@ impl Service {
 
     fn access_list(&self, bearer: &str, package: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
-        Ok(json!({"package": package, "staff": self.store.access_list(package)?}))
+        let mut reply = json!({"package": package, "staff": self.store.access_list(package)?});
+        if package == DRAFT_PACKAGE {
+            reply["publishers"] = json!(self.store.publishers(package)?);
+        }
+        Ok(reply)
     }
 
     fn audit_list(&self, bearer: &str) -> Outcome<Value> {
@@ -335,7 +339,8 @@ impl Service {
                 Err(error) => return Err(error),
             }
         }
-        Ok(json!({"access": access, "licence": licence}))
+        let templates = access && self.store.publishers(DRAFT_PACKAGE)?.iter().any(|id| id == staff);
+        Ok(json!({"access": access, "licence": licence, "templates": templates}))
     }
 
     fn install_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
@@ -558,6 +563,15 @@ impl Service {
             return Err(Failure::Invalid);
         }
         self.store.grant(&actor, package, staff, allow)
+    }
+
+    /// Who may publish firm templates. Only Draft has them.
+    fn publisher(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
+        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)))? } else { self.manage(bearer, false)? };
+        if package != DRAFT_PACKAGE || staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(Failure::Invalid);
+        }
+        self.store.publisher(&actor, package, staff, allow)
     }
 
     fn approved(&self, package: &str, raw: &[u8], approval: &[u8]) -> Outcome<Manifest> {

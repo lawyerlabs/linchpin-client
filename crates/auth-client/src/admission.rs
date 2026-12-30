@@ -119,6 +119,10 @@ pub enum DraftOperation {
     ProceedingRead,
     ProceedingList,
     ProceedingDelete,
+    TemplateList,
+    TemplateRead,
+    TemplateCreate,
+    TemplatePublish,
 }
 impl DraftOperation {
     fn wire(self) -> &'static str {
@@ -135,11 +139,16 @@ impl DraftOperation {
             Self::ProceedingRead => "draft.proceeding.read",
             Self::ProceedingList => "draft.proceeding.list",
             Self::ProceedingDelete => "draft.proceeding.delete",
+            Self::TemplateList => "draft.template.list",
+            Self::TemplateRead => "draft.template.read",
+            Self::TemplateCreate => "draft.template.create",
+            Self::TemplatePublish => "draft.template.publish",
         }
     }
     fn target_kind(self) -> &'static str {
         match self {
-            Self::DocumentList | Self::ProceedingList => "draft_installation",
+            Self::DocumentList | Self::ProceedingList | Self::TemplateList => "draft_installation",
+            Self::TemplateRead | Self::TemplateCreate | Self::TemplatePublish => "draft_template",
             Self::ProceedingCreate | Self::ProceedingSave | Self::ProceedingRead | Self::ProceedingDelete => "draft_proceeding",
             _ => "draft_document",
         }
@@ -148,7 +157,7 @@ impl DraftOperation {
         matches!(self, Self::DocumentCreate | Self::ProceedingCreate)
     }
     fn list(self) -> bool {
-        matches!(self, Self::DocumentList | Self::ProceedingList)
+        matches!(self, Self::DocumentList | Self::ProceedingList | Self::TemplateList)
     }
 }
 impl StaffOp for DraftOperation {

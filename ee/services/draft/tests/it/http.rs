@@ -18,9 +18,9 @@ use super::*;
 
 const INSTALLATION: &str = "lps_00000000000000000000000000000001";
 const MARKER: &str = "Zyqx7marker";
-const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true });
-const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false });
-const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true });
+const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true, templates: false });
+const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false, templates: false });
+const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true, templates: false });
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fault {

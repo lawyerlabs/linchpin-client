@@ -63,6 +63,7 @@ impl Store {
             // Confirmations first: they reference installs.
             let confirmations = tx.execute("DELETE FROM confirmations WHERE package=?1", [package])?;
             tx.execute("DELETE FROM key_changes WHERE package=?1", [package])?;
+            tx.execute("DELETE FROM template_publishers WHERE package=?1", [package])?;
             let grants = tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
             let installs = tx.execute("DELETE FROM installs WHERE package=?1", [package])?;
             if confirmations + grants + installs > 0 {
@@ -156,6 +157,7 @@ impl Store {
             .optional()?
             .ok_or(Failure::NotFound)?;
         if remove {
+            tx.execute("DELETE FROM template_publishers WHERE package=?1", [package])?;
             tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
             tx.execute("DELETE FROM key_changes WHERE package=?1", [package])?;
         }
@@ -224,11 +226,42 @@ impl Store {
         if allow {
             tx.execute("INSERT OR IGNORE INTO access_grants VALUES (?1, ?2)", params![package, staff])?;
         } else {
+            tx.execute("DELETE FROM template_publishers WHERE package=?1 AND staff=?2", params![package, staff])?;
             tx.execute("DELETE FROM access_grants WHERE package=?1 AND staff=?2", params![package, staff])?;
         }
         audit(&tx, actor, package, Some(&digest), if allow { "access_granted" } else { "access_revoked" })?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Gives or removes the right to publish templates. Only a person with access can get it.
+    pub(crate) fn publisher(&self, actor: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let digest: String = tx
+            .query_row("SELECT digest FROM installs WHERE package=?1 AND state!='removed'", [package], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotFound)?;
+        if allow {
+            let granted: bool =
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM access_grants WHERE package=?1 AND staff=?2)", params![package, staff], |row| row.get(0))?;
+            if !granted {
+                return Err(Failure::Changed);
+            }
+            tx.execute("INSERT OR IGNORE INTO template_publishers VALUES (?1, ?2)", params![package, staff])?;
+        } else {
+            tx.execute("DELETE FROM template_publishers WHERE package=?1 AND staff=?2", params![package, staff])?;
+        }
+        audit(&tx, actor, package, Some(&digest), if allow { "publisher_granted" } else { "publisher_revoked" })?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn publishers(&self, package: &str) -> Outcome<Vec<String>> {
+        let conn = self.connection()?;
+        let mut query = conn.prepare("SELECT staff FROM template_publishers WHERE package=?1 ORDER BY staff")?;
+        let rows = query.query_map([package], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 
     pub(crate) fn active(&self, package: &str) -> Outcome<ActiveInstall> {

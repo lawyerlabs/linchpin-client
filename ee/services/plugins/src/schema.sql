@@ -28,6 +28,12 @@ CREATE TABLE IF NOT EXISTS access_grants (
     staff TEXT NOT NULL,
     PRIMARY KEY (package, staff)
 );
+-- Staff who may publish firm templates (Draft). Always a subset of access_grants.
+CREATE TABLE IF NOT EXISTS template_publishers (
+    package TEXT NOT NULL REFERENCES installs (package),
+    staff TEXT NOT NULL,
+    PRIMARY KEY (package, staff)
+);
 CREATE TABLE IF NOT EXISTS audit_events (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,
