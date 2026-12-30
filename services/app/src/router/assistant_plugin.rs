@@ -13,9 +13,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use linchpin_auth_client::{Secret, entitlement::valid_installation_id};
+use linchpin_auth_client::Secret;
 use linchpin_html::conversation::{composer, utterance};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+mod assistant_copies;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -51,6 +52,7 @@ pub struct AssistantGateway {
     probe: ureq::Agent,
     health_url: String,
     credential_file: PathBuf,
+    saved_copies: bool,
     sessions: Sessions,
     workers: tokio::sync::Semaphore,
 }
@@ -66,10 +68,11 @@ impl AssistantGateway {
         let probe = ureq::Agent::config_builder().proxy(None).max_redirects(0).timeout_global(Some(Duration::from_millis(250))).build();
         Ok(Arc::new(Self {
             // The shared transport permits 120s for a turn, including the runtime's model read.
-            runtime: HttpForward::with_limit(&config.origin, (MAX_ANSWER * 6 + 1024) as u64),
+            runtime: HttpForward::with_limit(&config.origin, if config.saved_copies { 400 * 1024 } else { (MAX_ANSWER * 6 + 1024) as u64 }),
             probe: probe.into(),
             health_url: format!("{}/healthz", config.origin.trim_end_matches('/')),
             credential_file: config.credential_file,
+            saved_copies: config.saved_copies,
             sessions: Mutex::default(),
             workers: tokio::sync::Semaphore::new(4),
         }))
@@ -106,7 +109,7 @@ impl AssistantGateway {
     }
 }
 
-fn credential(path: &Path) -> Option<Secret> {
+pub(super) fn credential(path: &Path) -> Option<Secret> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -135,16 +138,26 @@ struct Staff {
     shell_tag: String,
 }
 
+pub(super) fn firm_id(value: &str) -> bool {
+    value.strip_prefix("lpa_").is_some_and(|id| linchpin_sealed_store::check_id(id).is_ok())
+}
+
 async fn admit(state: &AppState, headers: &HeaderMap) -> Result<Staff, StatusCode> {
     let (token, actor, _) = identity(state, headers).await.map_err(|response| response.status())?;
-    if !valid_installation_id(&state.auth_installation_id) || actor.is_empty() {
+    if !firm_id(&state.auth_installation_id) || actor.is_empty() {
         return Err(StatusCode::FORBIDDEN);
     }
-    let plugins = state.plugins.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let staff = plugins.staff.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     if chat_grant(state, Secret::from_string(token.clone())).await != Some(true) {
         return Err(StatusCode::FORBIDDEN);
     }
+    package_active(state, &token).await?;
+    let session = session_tag(&format!("assistant-gateway\0{}\0{actor}\0{token}", state.auth_installation_id));
+    Ok(Staff { actor, session, shell_tag: session_tag(&token) })
+}
+
+pub(super) async fn package_active(state: &AppState, token: &str) -> Result<(), StatusCode> {
+    let plugins = state.plugins.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let staff = plugins.staff.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let request = Upstream {
         method: Method::Get,
         path: ACCESS.to_owned(),
@@ -153,19 +166,28 @@ async fn admit(state: &AppState, headers: &HeaderMap) -> Result<Staff, StatusCod
         headers: vec![],
         body: Default::default(),
     };
-    let reply = plugins::deliver(staff, &plugins.forward, &token, request).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let reply = plugins::deliver(staff, &plugins.forward, token, request).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     match reply.status {
-        204 if reply.body.is_empty() => {
-            let session = session_tag(&format!("assistant-gateway\0{}\0{actor}\0{token}", state.auth_installation_id));
-            Ok(Staff { actor, session, shell_tag: session_tag(&token) })
-        }
+        204 if reply.body.is_empty() => Ok(()),
         403 | 404 => Err(StatusCode::FORBIDDEN),
         _ => Err(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 
+async fn confirm_access(state: &AppState, headers: &HeaderMap, gateway: &AssistantGateway, staff: &Staff) -> Result<(), StatusCode> {
+    if admit(state, headers).await.as_ref() == Ok(staff) {
+        return Ok(());
+    }
+    if let Ok(mut sessions) = gateway.sessions.lock() {
+        sessions.remove(&staff.session);
+    }
+    Err(StatusCode::FORBIDDEN)
+}
+
 pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
-    Router::new().route(PANEL, get(open).post(send)).layer(DefaultBodyLimit::max(8192)).layer(Extension(gateway))
+    let app = Router::new().route(PANEL, get(open).post(send));
+    let app = if gateway.saved_copies { app.route(assistant_copies::PATH, get(assistant_copies::open).post(assistant_copies::change)) } else { app };
+    app.layer(DefaultBodyLimit::max(8192)).layer(Extension(gateway))
 }
 
 pub(super) fn placement(shell: &mut Shell, current: &str) {
@@ -183,7 +205,11 @@ pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<Assistant
     let editor = request.method() == HttpMethod::POST
         && matches!(path, "/app/draft/open" | "/app/draft/new" | "/app/draft/version")
         && exact_origin(headers, &state.expected_hostname);
-    let page = request.method() == HttpMethod::GET && path.starts_with("/app/") && !path.contains('.') && !path.contains("/api/") && path != PANEL;
+    let page = request.method() == HttpMethod::GET
+        && path.starts_with("/app/")
+        && !path.contains('.')
+        && !path.contains("/api/")
+        && !path.starts_with(PANEL);
     if (page || editor) && host_ok(headers, &state.expected_hostname) {
         let availability = async {
             let staff = admit(&state, headers).await.ok()?;
@@ -211,11 +237,34 @@ struct Thread {
     turns: Vec<(String, String)>,
     pending: Option<Question>,
     source: Option<String>,
+    copy: Option<assistant_copies::Saved>,
+    copy_id: String,
+    delete: Option<assistant_copies::Deletion>,
+    draft: Option<String>,
+    deadline: Option<i64>,
 }
 
 impl Thread {
     fn new(source: Option<String>) -> Result<Self, StatusCode> {
-        Ok(Self { id: opaque_id()?, request: opaque_id()?, revision: 0, turns: Vec::new(), pending: None, source })
+        Ok(Self {
+            id: opaque_id()?,
+            request: opaque_id()?,
+            revision: 0,
+            turns: Vec::new(),
+            pending: None,
+            source,
+            copy: None,
+            copy_id: opaque_id()?,
+            delete: None,
+            draft: None,
+            deadline: None,
+        })
+    }
+    fn ensure_current(&mut self) -> Result<(), StatusCode> {
+        if self.deadline.is_some_and(|deadline| deadline <= chrono::Utc::now().timestamp()) {
+            *self = Self::new(None)?;
+        }
+        Ok(())
     }
 }
 
@@ -269,8 +318,9 @@ async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<A
     let result = async {
         let staff = admit(&state, &headers).await?;
         let thread = gateway.thread(&staff.session, true)?;
-        let thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
-        Ok(render(&thread, ""))
+        let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
+        thread.ensure_current()?;
+        Ok(render(&thread, "", gateway.saved_copies))
     }
     .await;
     result.unwrap_or_else(refusal)
@@ -290,8 +340,9 @@ async fn send(
         let Form(form) = form.map_err(|_| StatusCode::BAD_REQUEST)?;
         let thread = gateway.thread(&staff.session, false)?;
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
+        thread.ensure_current()?;
         let notice = turn(&state, &gateway, &headers, &staff, &mut thread, form).await?;
-        Ok(render(&thread, notice))
+        Ok(render(&thread, notice, gateway.saved_copies))
     }
     .await;
     result.unwrap_or_else(refusal)
@@ -343,13 +394,15 @@ async fn turn(
     })
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     thread.pending = Some(question.clone());
+    thread.draft = None;
     let remote = Arc::clone(gateway);
-    let reply = tokio::task::spawn_blocking(move || forward_turn(&remote, body)).await.unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
-    if admit(state, headers).await.as_ref() != Ok(staff) {
-        if let Ok(mut sessions) = gateway.sessions.lock() {
-            sessions.remove(&staff.session);
-        }
-        return Err(StatusCode::FORBIDDEN);
+    let reply = tokio::task::spawn_blocking(move || forward_json::<TurnReply>(&remote, "/v1/turn", body))
+        .await
+        .unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
+    confirm_access(state, headers, gateway, staff).await?;
+    if thread.deadline.is_some_and(|deadline| deadline <= chrono::Utc::now().timestamp()) {
+        thread.ensure_current()?;
+        return Err(StatusCode::GONE);
     }
     let reply = match reply {
         Ok(reply) => reply,
@@ -377,19 +430,19 @@ async fn turn(
     Ok(notice)
 }
 
-fn forward_turn(gateway: &AssistantGateway, body: Vec<u8>) -> Result<TurnReply, StatusCode> {
+fn forward_json<T: DeserializeOwned>(gateway: &AssistantGateway, path: &str, body: Vec<u8>) -> Result<T, StatusCode> {
     let _worker = gateway.workers.try_acquire().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let key = credential(&gateway.credential_file).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let reply =
-        gateway.runtime.forward(upstream(Method::Post, "/v1/turn", key.expose().to_owned(), body)).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let reply = gateway.runtime.forward(upstream(Method::Post, path, key.expose().to_owned(), body)).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     match reply.status {
         200 => {
-            let reply: TurnReply = serde_json::from_slice(&reply.body).map_err(|_| StatusCode::BAD_GATEWAY)?;
-            if reply.answer.as_ref().is_some_and(|answer| answer.contains(key.expose())) {
+            let reply: serde_json::Value = serde_json::from_slice(&reply.body).map_err(|_| StatusCode::BAD_GATEWAY)?;
+            if reply.to_string().contains(key.expose()) {
                 return Err(StatusCode::BAD_GATEWAY);
             }
-            Ok(reply)
+            serde_json::from_value(reply).map_err(|_| StatusCode::BAD_GATEWAY)
         }
+        400 => Err(StatusCode::BAD_REQUEST),
         403 => Err(StatusCode::FORBIDDEN),
         409 => Err(StatusCode::CONFLICT),
         _ => Err(StatusCode::SERVICE_UNAVAILABLE),
@@ -400,7 +453,7 @@ fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::chat::sample_options()
 }
 
-fn render(thread: &Thread, notice: &str) -> Response {
+fn render(thread: &Thread, notice: &str, copies: bool) -> Response {
     let turns: String = thread.turns.iter().map(|(question, answer)| utterance("You", question) + &utterance("Assistant", answer)).collect();
     let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
     let clear = Button::quiet("Start new chat").sends("action", "clear").attr("formnovalidate", "");
@@ -420,7 +473,7 @@ fn render(thread: &Thread, notice: &str) -> Response {
                 format!("<option value=\"{id}\"{}>{}</option>", if selected == Some(id) { " selected" } else { "" }, html_escape(label))
             })
             .collect();
-        let draft = thread.pending.as_ref().map_or("", |question| question.question.as_str());
+        let draft = thread.pending.as_ref().map(|question| question.question.as_str()).or(thread.draft.as_deref()).unwrap_or("");
         let input = composer("question", "Question", draft, MAX_QUESTION, 4);
         let send = Button::main("Send").sends("action", "send");
         format!(
@@ -437,7 +490,13 @@ fn render(thread: &Thread, notice: &str) -> Response {
             .collect();
         format!("<details><summary>Review sample excerpts</summary><dl>{rows}</dl></details>")
     });
-    frame(StatusCode::OK, &format!("<p>Use invented text only. This chat expires after 15 minutes.</p>{turns}{notice}{excerpts}{form}"))
+    let copies = if copies { assistant_copies::controls(thread) } else { String::new() };
+    let expiry = if thread.deadline.is_some() {
+        "This temporary chat expires after 15 minutes or when its saved copy expires, whichever comes first."
+    } else {
+        "This temporary chat expires after 15 minutes."
+    };
+    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{turns}{notice}{excerpts}{form}{copies}"))
 }
 
 fn refusal(status: StatusCode) -> Response {

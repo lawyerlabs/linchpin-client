@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 
-const FIRM: &str = "12345678-1234-1234-1234-123456789abc";
+const FIRM: &str = "lpa_12345678123412341234123456789abc";
 const PANEL: &str = "/app/assistant/panel";
 const ANSWER: &str = "The notice is 30 days [1]";
 
@@ -125,16 +125,26 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     let addr = runtime.local_addr().unwrap();
     let mut process = None;
     let mut stand_in = None;
-    if let Some(binary) = std::env::var_os("LINCHPIN_TEST_ASSISTANT_EXECUTABLE") {
+    let protected = std::env::var_os("LINCHPIN_TEST_ASSISTANT_PROTECTED_EXECUTABLE");
+    let saved_copies = protected.is_some();
+    let archive = tempfile::tempdir().unwrap();
+    let mut archive_key = tempfile::NamedTempFile::new_in(archive.path()).unwrap();
+    archive_key.write_all(&[23; 32]).unwrap();
+    if let Some(binary) = protected.or_else(|| std::env::var_os("LINCHPIN_TEST_ASSISTANT_EXECUTABLE")) {
         drop(runtime);
         let settings = tempfile::NamedTempFile::new().unwrap();
-        serde_json::to_writer(
-            settings.as_file(),
-            &json!({
-                "listen":addr, "firm":FIRM, "credential_file":secret.path(), "model_origin":model_origin, "model":"synthetic"
-            }),
-        )
-        .unwrap();
+        let mut options = json!({
+            "listen":addr, "firm":FIRM, "credential_file":secret.path(), "model_origin":model_origin, "model":"synthetic"
+        });
+        if saved_copies {
+            options["copies"] = json!({
+                "directory": archive.path().join("records"),
+                "key_file": archive_key.path(),
+                "checkpoint": archive.path().join("checkpoint"),
+                "retention_days": 7
+            });
+        }
+        serde_json::to_writer(settings.as_file(), &options).unwrap();
         let child = Command::new(binary).arg(settings.path()).stdin(Stdio::null()).spawn().unwrap();
         process = Some(ServiceProcess(child));
         let mut listening = false;
@@ -179,8 +189,11 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
         stand_in = Some(tokio::spawn(async move { axum::serve(runtime, backend).await.unwrap() }));
     }
 
-    let gateway =
-        AssistantGateway::configured(AssistantPluginConfig { origin: format!("http://{addr}"), credential_file: secret.path().into() }).unwrap();
+    let config: AssistantPluginConfig = serde_json::from_value(json!({
+        "origin": format!("http://{addr}"), "credential_file": secret.path(), "saved_copies": saved_copies
+    }))
+    .unwrap();
+    let gateway = AssistantGateway::configured(config).unwrap();
     let origin = format!("https://{HOST}");
     let desk = draft::Desk::new(true);
     let document = desk.sample().await;
@@ -269,15 +282,72 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     assert_ne!(field(&fresh, "thread"), field(&changed, "thread"));
     assert_eq!(field(&fresh, "revision"), "0");
 
+    let fresh = if saved_copies {
+        exercise_copies(&app, &origin, &identity, &fresh).await
+    } else {
+        assert_eq!(ask(&app, COPIES, "", &origin).await.0, 404);
+        fresh
+    };
     let last = submit(&fresh, "agreement-v1-p2", "Revoke", "send");
     let (status, denied) = ask(&app, PANEL, &last, &origin).await;
     assert_eq!(status, 403);
     assert!(!denied.contains(ANSWER));
-    assert_eq!(calls.lock().unwrap().len(), 11);
+    assert_eq!(calls.lock().unwrap().len(), if saved_copies { 12 } else { 11 });
     assert!(!plugins::logs().lock().unwrap().contains(&"d".repeat(64)));
     model_task.abort();
     if let Some(task) = stand_in {
         task.abort();
     }
     drop(process);
+}
+
+const COPIES: &str = "/app/assistant/panel/copies";
+
+async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &str) -> String {
+    let ask_copy = submit(fresh, "agreement-v1-p2", "Private+copy", "send");
+    let (status, answered) = ask(app, PANEL, &ask_copy, origin).await;
+    assert_eq!(status, 200);
+    assert!(answered.contains("Save private copy") && answered.contains("View private copies"));
+    let save = format!("command=save&source=agreement-v1-p2&thread={}&thread_revision={}", field(&answered, "thread"), field(&answered, "revision"));
+    assert_eq!(ask(app, COPIES, &save, "https://different.invalid").await.0, 403);
+    assert!(ask(app, COPIES, "", origin).await.1.contains("No private copies"));
+    let (status, saved) = ask(app, COPIES, &save, origin).await;
+    assert_eq!(status, 200);
+    assert!(saved.contains("Saved a private copy."));
+    assert!(ask(app, COPIES, &save, origin).await.1.contains("already saved"));
+
+    let search = "command=search&source=agreement-v1-p2&query=Private";
+    let (status, found) = ask(app, COPIES, search, origin).await;
+    assert_eq!(status, 200);
+    let id = field(&found, "id");
+    let revision = field(&found, "revision");
+    let reference = format!("source=agreement-v1-p2&id={id}&revision={revision}");
+    assert!(!found.contains(ANSWER), "list must not disclose transcript");
+    *identity.0.lock().unwrap() = "22222222222222222222222222222222".into();
+    assert!(ask(app, COPIES, search, origin).await.1.contains("No matching private copies"));
+    assert_eq!(ask(app, COPIES, &format!("command=resume&{reference}"), origin).await.0, 409);
+    *identity.0.lock().unwrap() = ADMIN_ID.into();
+
+    let (status, resumed) = ask(app, COPIES, &format!("command=resume&{reference}"), origin).await;
+    assert_eq!(status, 200);
+    assert!(resumed.contains(ANSWER) && resumed.contains("when its saved copy expires"));
+    assert_ne!(field(&answered, "thread"), field(&resumed, "thread"));
+    let (status, branch) = ask(app, COPIES, &format!("command=branch&turn=1&{reference}"), origin).await;
+    assert_eq!(status, 200);
+    assert!(branch.contains(ANSWER) && branch.contains("Started a branch"));
+    let (status, regen) = ask(app, COPIES, &format!("command=regenerate&turn=1&{reference}"), origin).await;
+    assert_eq!(status, 200);
+    assert!(regen.contains(">Private copy</textarea>") && !regen.contains(ANSWER));
+
+    assert_eq!(ask(app, COPIES, &format!("command=delete&{reference}"), origin).await.0, 409);
+    let (status, confirmation) = ask(app, COPIES, &format!("command=confirm_delete&{reference}"), origin).await;
+    assert_eq!(status, 200);
+    assert!(confirmation.contains("Delete this private copy?"));
+    let remove = format!("command=delete&{reference}&confirmation={}", field(&confirmation, "confirmation"));
+    let (status, removed) = ask(app, COPIES, &remove, origin).await;
+    assert_eq!(status, 200);
+    assert!(removed.contains("Saved copy deleted.") && removed.contains("No private copies"));
+    assert_eq!(ask(app, COPIES, &format!("command=resume&{reference}"), origin).await.0, 409);
+    let clear = submit(&regen, "", "", "clear");
+    ask(app, PANEL, &clear, origin).await.1
 }

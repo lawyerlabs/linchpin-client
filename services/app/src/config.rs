@@ -83,6 +83,9 @@ pub struct Config {
 pub struct AssistantPluginConfig {
     pub origin: String,
     pub credential_file: PathBuf,
+    /// Enable the saved copies controls when the private runtime has its archive configured.
+    #[serde(default)]
+    pub saved_copies: bool,
 }
 
 impl Config {

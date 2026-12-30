@@ -1,0 +1,395 @@
+//! Staff-facing saved copies. The private runtime owns history, storage and expiry.
+use super::{
+    AppState, AssistantGateway, Button, MAX_ANSWER, MAX_QUESTION, MAX_TURNS, PANEL, Staff, Thread, admit, confirm_access, exact_origin, forward_json,
+    frame, html_escape, opaque_id, refusal, render, sources,
+};
+use axum::{
+    Extension, Form,
+    extract::{State, rejection::FormRejection},
+    http::{HeaderMap, StatusCode as Code},
+    response::Response,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::sync::Arc;
+
+pub(super) const PATH: &str = "/app/assistant/panel/copies";
+const SERVICE: &str = "/v1/copies";
+
+pub(super) struct Saved {
+    id: String,
+    revision: i64,
+    thread_revision: u64,
+}
+
+pub(super) struct Deletion {
+    id: String,
+    revision: i64,
+    source: String,
+    confirmation: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Copy {
+    id: String,
+    revision: i64,
+    saved: i64,
+    expires: i64,
+}
+
+impl Copy {
+    fn valid(&self) -> bool {
+        valid_id(&self.id) && self.revision > 0 && self.saved >= 0 && self.expires > self.saved
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Restored {
+    turns: Vec<Exchange>,
+    question: Option<String>,
+    revision: u64,
+    expires: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Exchange {
+    question: String,
+    answer: String,
+}
+
+#[derive(Serialize)]
+struct Request<'a> {
+    firm: &'a str,
+    staff: &'a str,
+    session: &'a str,
+    thread: &'a str,
+    source: &'a str,
+    project: Option<&'a str>,
+    action: Action<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Action<'a> {
+    List,
+    Search { query: &'a str },
+    Save { id: &'a str, expected: Option<i64>, revision: u64 },
+    Delete { id: &'a str, revision: i64 },
+    Restore { id: &'a str, revision: i64, mode: Mode },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    Resume,
+    Branch(usize),
+    Regenerate(usize),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Command {
+    List,
+    Search,
+    Save,
+    ConfirmDelete,
+    Delete,
+    Resume,
+    Branch,
+    Regenerate,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Submission {
+    command: Command,
+    source: String,
+    query: Option<String>,
+    id: Option<String>,
+    revision: Option<i64>,
+    turn: Option<usize>,
+    thread: Option<String>,
+    thread_revision: Option<u64>,
+    confirmation: Option<String>,
+}
+
+struct Access<'a> {
+    state: &'a AppState,
+    gateway: &'a Arc<AssistantGateway>,
+    headers: &'a HeaderMap,
+    staff: Staff,
+}
+
+impl Access<'_> {
+    async fn call<T: DeserializeOwned + Send + 'static>(&self, thread: &str, source: &str, action: Action<'_>) -> Result<T, Code> {
+        let body = serde_json::to_vec(&Request {
+            firm: &self.state.auth_installation_id,
+            staff: &self.staff.actor,
+            session: &self.staff.session,
+            thread,
+            source,
+            project: None,
+            action,
+        })
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        let gateway = Arc::clone(self.gateway);
+        let result = tokio::task::spawn_blocking(move || forward_json(&gateway, SERVICE, body)).await.unwrap_or(Err(Code::SERVICE_UNAVAILABLE));
+        confirm_access(self.state, self.headers, self.gateway, &self.staff).await?;
+        result
+    }
+
+    async fn list(&self, thread: &Thread, source: &str, query: &str) -> Result<Vec<Copy>, Code> {
+        let action = if query.is_empty() { Action::List } else { Action::Search { query } };
+        let copies: Vec<Copy> = self.call(&thread.id, source, action).await?;
+        if copies.len() > 512 || copies.iter().any(|copy| !copy.valid()) {
+            return Err(Code::BAD_GATEWAY);
+        }
+        Ok(copies)
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(super) async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<AssistantGateway>>, headers: HeaderMap) -> Response {
+    let result = async {
+        let staff = admit(&state, &headers).await?;
+        let thread = gateway.thread(&staff.session, true)?;
+        let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
+        thread.ensure_current()?;
+        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff };
+        let source = thread.source.as_deref().or_else(|| sources().next().map(|(id, _)| id)).ok_or(Code::SERVICE_UNAVAILABLE)?;
+        let copies = access.list(&thread, source, "").await?;
+        Ok(collection(source, "", &copies, ""))
+    }
+    .await;
+    result.unwrap_or_else(unavailable)
+}
+
+pub(super) async fn change(
+    State(state): State<AppState>,
+    Extension(gateway): Extension<Arc<AssistantGateway>>,
+    headers: HeaderMap,
+    form: Result<Form<Submission>, FormRejection>,
+) -> Response {
+    let result = async {
+        if !exact_origin(&headers, &state.expected_hostname) {
+            return Err(Code::FORBIDDEN);
+        }
+        let staff = admit(&state, &headers).await?;
+        let Form(form) = form.map_err(|_| Code::BAD_REQUEST)?;
+        if !sources().any(|(id, _)| id == form.source) {
+            return Err(Code::BAD_REQUEST);
+        }
+        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff };
+        let thread = gateway.thread(&access.staff.session, false)?;
+        let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
+        thread.ensure_current()?;
+        apply(&access, &mut thread, form).await
+    }
+    .await;
+    result.unwrap_or_else(unavailable)
+}
+
+async fn apply(access: &Access<'_>, thread: &mut Thread, form: Submission) -> Result<Response, Code> {
+    let source = &form.source;
+    match form.command {
+        Command::List | Command::Search => {
+            let query = if matches!(form.command, Command::Search) { form.query.as_deref().unwrap_or("").trim() } else { "" };
+            if query.len() > 128 || query.chars().any(char::is_control) {
+                return Err(Code::BAD_REQUEST);
+            }
+            Ok(collection(source, query, &access.list(thread, source, query).await?, ""))
+        }
+        Command::Save => save(access, thread, &form).await,
+        Command::ConfirmDelete | Command::Delete => {
+            let (id, revision) = copy_ref(&form)?;
+            if matches!(form.command, Command::ConfirmDelete) {
+                let copies = access.list(thread, source, "").await?;
+                let copy = copies.iter().find(|copy| copy.id == id && copy.revision == revision).ok_or(Code::CONFLICT)?;
+                let confirmation = opaque_id()?;
+                let response = confirm_delete(source, copy, &confirmation);
+                thread.delete = Some(Deletion { id: id.to_owned(), revision, source: source.clone(), confirmation });
+                return Ok(response);
+            }
+            if !thread.delete.as_ref().is_some_and(|intent| {
+                intent.id == id
+                    && intent.revision == revision
+                    && intent.source == *source
+                    && Some(intent.confirmation.as_str()) == form.confirmation.as_deref()
+            }) {
+                return Err(Code::CONFLICT);
+            }
+            let replacement = (thread.copy_id == id).then(opaque_id).transpose()?;
+            thread.delete = None;
+            access.call::<()>(&thread.id, source, Action::Delete { id, revision }).await?;
+            if thread.copy.as_ref().is_some_and(|copy| copy.id == id) {
+                thread.copy = None;
+            }
+            if let Some(replacement) = replacement {
+                thread.copy_id = replacement;
+            }
+            Ok(collection(source, "", &access.list(thread, source, "").await?, "Saved copy deleted."))
+        }
+        Command::Resume | Command::Branch | Command::Regenerate => restore(access, thread, &form).await,
+    }
+}
+
+fn copy_ref(form: &Submission) -> Result<(&str, i64), Code> {
+    let id = form.id.as_deref().filter(|id| valid_id(id)).ok_or(Code::BAD_REQUEST)?;
+    let revision = form.revision.filter(|revision| *revision > 0).ok_or(Code::BAD_REQUEST)?;
+    Ok((id, revision))
+}
+
+async fn save(access: &Access<'_>, thread: &mut Thread, form: &Submission) -> Result<Response, Code> {
+    if thread.pending.is_some()
+        || thread.revision == 0
+        || thread.source.as_deref() != Some(form.source.as_str())
+        || form.thread.as_deref() != Some(thread.id.as_str())
+        || form.thread_revision != Some(thread.revision)
+    {
+        return Err(Code::CONFLICT);
+    }
+    if thread.copy.as_ref().is_some_and(|copy| copy.thread_revision == thread.revision) {
+        return Ok(render(thread, "This conversation is already saved.", true));
+    }
+    let (id, expected) = if let Some(copy) = &thread.copy {
+        (copy.id.as_str(), Some(copy.revision))
+    } else {
+        // Stable within this thread even if the service writes a copy but its reply is lost.
+        (thread.copy_id.as_str(), None)
+    };
+    let saved: Copy = access.call(&thread.id, &form.source, Action::Save { id, expected, revision: thread.revision }).await?;
+    if !saved.valid() || saved.id != id || Some(saved.revision) != expected.unwrap_or(0).checked_add(1) {
+        return Err(Code::BAD_GATEWAY);
+    }
+    thread.copy = Some(Saved { id: saved.id, revision: saved.revision, thread_revision: thread.revision });
+    Ok(render(thread, "Saved a private copy.", true))
+}
+
+async fn restore(access: &Access<'_>, thread: &mut Thread, form: &Submission) -> Result<Response, Code> {
+    let (id, revision) = copy_ref(form)?;
+    let number = || form.turn.filter(|turn| (1..=MAX_TURNS).contains(turn)).ok_or(Code::BAD_REQUEST);
+    let (mode, notice) = match form.command {
+        Command::Resume => (Mode::Resume, "Resumed from the saved copy."),
+        Command::Branch => (Mode::Branch(number()?), "Started a branch from the selected turn."),
+        Command::Regenerate => (Mode::Regenerate(number()?), "The selected question is ready to send in a new branch."),
+        _ => return Err(Code::BAD_REQUEST),
+    };
+    let mut next = Thread::new(Some(form.source.clone()))?;
+    let restored: Restored = access.call(&next.id, &form.source, Action::Restore { id, revision, mode }).await?;
+    let allowed = |text: &str, byte_limit: usize| !text.trim().is_empty() && text.len() <= byte_limit && !text.contains(&access.staff.session);
+    if restored.expires <= chrono::Utc::now().timestamp()
+        || restored.turns.len() > MAX_TURNS
+        || restored.revision != restored.turns.len() as u64
+        || restored.turns.iter().any(|turn| !allowed(&turn.question, MAX_QUESTION) || !allowed(&turn.answer, MAX_ANSWER))
+        || restored.question.as_ref().is_some_and(|question| !allowed(question, MAX_QUESTION))
+    {
+        return Err(Code::BAD_GATEWAY);
+    }
+    next.turns = restored.turns.into_iter().map(|turn| (turn.question, turn.answer)).collect();
+    next.revision = restored.revision;
+    next.draft = restored.question;
+    next.deadline = Some(restored.expires);
+    if matches!(form.command, Command::Resume) {
+        next.copy = Some(Saved { id: id.to_owned(), revision, thread_revision: next.revision });
+    }
+    *thread = next;
+    Ok(render(thread, notice, true))
+}
+
+pub(super) fn controls(thread: &Thread) -> String {
+    let save = match thread.source.as_deref() {
+        Some(source) if thread.revision > 0 && thread.pending.is_none() => {
+            let label = if thread.copy.is_some() { "Update private copy" } else { "Save private copy" };
+            let unchanged = thread.copy.as_ref().is_some_and(|copy| copy.thread_revision == thread.revision);
+            form(
+                &format!("{}{}{}", hidden("source", source), hidden("thread", &thread.id), hidden("thread_revision", &thread.revision.to_string())),
+                &Button::quiet(label).sends("command", "save").disabled(unchanged).to_string(),
+            )
+        }
+        _ => String::new(),
+    };
+    format!("<section aria-label=\"Private copies\">{save}<p><a href=\"{PATH}\">View private copies</a></p></section>")
+}
+
+fn collection(source: &str, query: &str, copies: &[Copy], notice: &str) -> Response {
+    let options: String = sources()
+        .map(|(id, label)| format!("<option value=\"{id}\"{}>{}</option>", if id == source { " selected" } else { "" }, html_escape(label)))
+        .collect();
+    let search = Button::main("Search private copies").sends("command", "search");
+    let list = Button::soft("Show copies for this sample").sends("command", "list");
+    let fields = format!(
+        "<label>Sample source <select name=\"source\">{options}</select></label>\
+         <label>Search questions and answers <input type=\"search\" name=\"query\" value=\"{}\" maxlength=\"128\"></label>",
+        html_escape(query)
+    );
+    let contents = if copies.is_empty() {
+        if query.is_empty() { "<p>No private copies for this sample.</p>".to_owned() } else { "<p>No matching private copies.</p>".to_owned() }
+    } else {
+        let rows: String = copies.iter().map(|copy| copy_row(source, copy)).collect();
+        format!("<ol>{rows}</ol>")
+    };
+    let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
+    frame(
+        Code::OK,
+        &format!(
+            "<h1>Private copies</h1>{notice}{}{contents}<p><a href=\"{PANEL}\">Back to Assistant chat</a></p>",
+            form(&fields, &format!("{search}{list}"))
+        ),
+    )
+}
+
+fn copy_row(source: &str, copy: &Copy) -> String {
+    let fields = copy_fields(source, copy);
+    let resume = Button::main("Resume").sends("command", "resume");
+    let delete = Button::quiet("Delete…").sends("command", "confirm_delete");
+    let number = format!("{fields}<label>Turn number <input type=\"number\" name=\"turn\" min=\"1\" max=\"{MAX_TURNS}\" required></label>");
+    let branch = Button::soft("Branch after turn").sends("command", "branch");
+    let regenerate = Button::quiet("Prepare regeneration").sends("command", "regenerate");
+    format!(
+        "<li><p>Saved {} · Expires {}</p>{}<details><summary>Branch or regenerate</summary>{}</details></li>",
+        date(copy.saved),
+        date(copy.expires),
+        form(&fields, &format!("{resume}{delete}")),
+        form(&number, &format!("{branch}{regenerate}"))
+    )
+}
+
+fn confirm_delete(source: &str, copy: &Copy, confirmation: &str) -> Response {
+    let delete = Button::danger("Delete private copy").sends("command", "delete");
+    let cancel = Button::soft("Cancel").sends("command", "list");
+    let controls = form(&(copy_fields(source, copy) + &hidden("confirmation", confirmation)), &format!("{delete}{cancel}"));
+    frame(Code::OK, &format!("<h1>Delete this private copy?</h1><p>Saved {}.</p>{controls}", date(copy.saved)))
+}
+
+fn copy_fields(source: &str, copy: &Copy) -> String {
+    format!("{}{}{}", hidden("source", source), hidden("id", &copy.id), hidden("revision", &copy.revision.to_string()))
+}
+
+fn date(seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(seconds, 0).map_or_else(|| "Unavailable".into(), |date| date.format("%Y-%m-%d %H:%M UTC").to_string())
+}
+
+fn hidden(name: &str, value: &str) -> String {
+    format!("<input type=\"hidden\" name=\"{name}\" value=\"{}\">", html_escape(value))
+}
+
+fn form(fields: &str, controls: &str) -> String {
+    format!("<form method=\"post\" action=\"{PATH}\">{fields}{controls}</form>")
+}
+
+fn unavailable(status: Code) -> Response {
+    match status {
+        Code::FORBIDDEN | Code::SERVICE_UNAVAILABLE => frame(
+            status,
+            &format!(
+                "<h1>Private copies unavailable</h1><p>Check your session and Assistant access.</p><p><a href=\"{PANEL}\">Back to Assistant chat</a></p>"
+            ),
+        ),
+        _ => refusal(status),
+    }
+}
