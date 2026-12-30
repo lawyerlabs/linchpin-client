@@ -24,6 +24,8 @@ name = "catalog"
 required-features = ["catalog"]
 
 [dependencies]
+linchpin-chat.workspace = true
+linchpin-html.workspace = true
 linchpin-stt = { workspace = true, features = ["candle", "webm"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
@@ -56,6 +58,7 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 zeroize = { workspace = true }
 
 [dev-dependencies]
+linchpin-mcp-client.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile = "3"

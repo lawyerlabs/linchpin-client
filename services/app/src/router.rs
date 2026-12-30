@@ -66,6 +66,7 @@ mod ai;
 mod capture;
 #[cfg(any(test, feature = "catalog"))]
 pub mod catalog;
+mod chat;
 mod confirm;
 mod convert;
 mod draft;
@@ -284,7 +285,12 @@ pub struct ShareState {
 const INVITE_FORM_MAX: usize = (crate::invite_template::MESSAGE_MAX_CHARS + crate::invite_template::SUBJECT_MAX_CHARS) * 12 + 256;
 
 pub fn routes(state: AppState) -> Router {
-    Router::new()
+    routes_with_chat_pilot(state, false)
+}
+
+/// Enable only the synthetic Chat pilot. Requests still require a licensed loopback assistant.
+pub fn routes_with_chat_pilot(state: AppState, enabled: bool) -> Router {
+    let app = Router::new()
         .route("/", get(root))
         .route("/health", get(health))
         .route("/app/manifest.webmanifest", get(public))
@@ -358,8 +364,9 @@ pub fn routes(state: AppState) -> Router {
         .merge(people::routes())
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
-        .merge(draft::routes())
-        .merge(convert::routes())
+        .merge(draft::routes());
+    let app = if enabled { app.merge(chat::routes(&state)).layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu)) } else { app };
+    app.merge(convert::routes())
         .route("/app/{*path}", get(not_found))
         .layer(axum::middleware::from_fn_with_state(state.clone(), draft::menu))
         .with_state(state)
@@ -2277,6 +2284,8 @@ fn admin_nav(current: &str) -> String {
 /// that also opens the Settings sections. A page behind `admin_gate` passes its
 /// path; an access error passes `admin`, which shows no sections.
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
+    let pilot_shell = chat::placements(shell, current);
+    let shell = pilot_shell.as_ref().unwrap_or(shell);
     let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
     let in_settings = !sections.is_empty() || current == "admin";
     let in_sign = current == "sign" || current.starts_with("/app/sign/");

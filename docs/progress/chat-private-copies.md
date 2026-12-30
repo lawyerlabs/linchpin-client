@@ -1,10 +1,10 @@
-# Private copies in the isolated Chat pilot
+# Private copies in the opt-in Chat pilot
 
 Linchpin controls retention. The reusable conversation engine and HTML fragments
 receive no database path or retention policy. Use synthetic examples only.
 
 With no configuration, Chat stays temporary. To test explicit saves in a
-[prepared pilot](chat-pilot.md), use a dedicated empty SQLite file in a
+[opt-in pilot](chat-pilot.md), use a dedicated empty SQLite file in a
 private directory accessible only to the service account. Use one file per
 firm. The firm operator sets an absolute path in `LINCHPIN_CHAT_DATABASE` and
 a positive number of days in `LINCHPIN_CHAT_RETENTION_DAYS` before launch.

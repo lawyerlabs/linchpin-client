@@ -4809,11 +4809,14 @@ dependencies = [
  "linchpin-auth-client",
  "linchpin-auth-server",
  "linchpin-canlii-plugin",
+ "linchpin-chat",
  "linchpin-draft-contract",
  "linchpin-draft-service",
  "linchpin-guard",
+ "linchpin-html",
  "linchpin-llm",
  "linchpin-llm-openai",
+ "linchpin-mcp-client",
  "linchpin-plugin-contract",
  "linchpin-plugins-service",
  "linchpin-sealed-store",
@@ -4943,6 +4946,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-chat"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2859f686b3189149449e31b42c69f40fb2695a4f#2859f686b3189149449e31b42c69f40fb2695a4f"
+dependencies = [
+ "linchpin-guard",
+ "linchpin-llm",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "linchpin-convert-cli"
 version = "0.21.0"
 dependencies = [
@@ -5056,6 +5070,11 @@ dependencies = [
 
 [[package]]
 name = "linchpin-guard"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2859f686b3189149449e31b42c69f40fb2695a4f#2859f686b3189149449e31b42c69f40fb2695a4f"
+
+[[package]]
+name = "linchpin-html"
 version = "0.1.0"
 source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=2859f686b3189149449e31b42c69f40fb2695a4f#2859f686b3189149449e31b42c69f40fb2695a4f"
 

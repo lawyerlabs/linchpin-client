@@ -83,7 +83,7 @@ async fn fixture_with_state(
         }),
     );
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
-    (routes(state), calls)
+    (linchpin_app::router::routes_with_chat_pilot(state, true), calls)
 }
 
 async fn ask(app: &Router, path: &str, body: &str, status: u16) -> String {
@@ -118,6 +118,18 @@ async fn wait(app: &Router, marker: &str) -> String {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("missing {marker}")
+}
+
+#[tokio::test]
+async fn ordinary_loopback_configuration_does_not_enable_the_pilot() {
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.assistant = Some(AssistantState::loopback("http://127.0.0.1:1", "sample").unwrap());
+    let app = routes(state);
+    for path in [HOME, PANEL] {
+        let page = ask(&app, path, "", 404).await;
+        assert!(!page.contains("Open Assistant"));
+    }
+    ask(&app, SEND, "action=send", 405).await;
 }
 
 #[tokio::test]

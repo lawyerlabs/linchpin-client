@@ -16,6 +16,7 @@ use tower::ServiceExt;
 mod ai;
 mod assistant;
 mod capture;
+mod chat;
 mod convert;
 mod draft;
 mod firm_details;

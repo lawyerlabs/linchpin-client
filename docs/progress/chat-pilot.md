@@ -4,15 +4,13 @@
 
 The staff catalogue provides a simulated walkthrough. Run `scripts/catalog.sh` and open `/view/light/chat` or `/view/dark/chat`. The catalogue does not call a model.
 
-For the authenticated integration tests, use the local linchpin-libs checkout containing the chat, guard, LLM and unstyled HTML changes (isolated revision a137a55 from lawyerlabs/linchpin-libs#59) and a fresh destination. Start in the client worktree with the normal Rust cache populated.
+The app includes the synthetic Chat pilot directly. It stays off unless the operator starts the app with `LINCHPIN_CHAT_PILOT=1`. Use a test installation with a licensed loopback assistant and invented data. Unset the variable and restart to remove both the routes and the menu. Saved copies remain subject to the configured retention policy.
+
+Run the authenticated integration tests from the client root. The fixture enables the pilot in its own router.
 
 ```sh
-scripts/prepare-chat-pilot.py ../linchpin-libs ../chat-test
-cd ../chat-test
-scripts/cargo-local.sh test --offline -p linchpin-app --test it -- chat:: assistant::
+scripts/cargo-local.sh test --locked -p linchpin-app --test it -- chat:: assistant::
 ```
-
-The preparation script copies tracked working files and registers the module and tests only in the copy. The first test run updates its lockfile. Validation stops if a registration point has changed. Do not deploy that copy. When reviewed library changes reach main, update the client dependency pins together, move the pilot and tests into their normal modules, replace the temporary registration script with direct wiring and repeat qualification.
 
 ## Walkthrough
 
@@ -55,7 +53,7 @@ The modules are represented by static samples. No live document, connector, cale
 
 ## Local model selection
 
-The default is the configured loopback model. The isolated pilot can also
+The default is the configured loopback model. The opt-in pilot can also
 read a JSON array of approved loopback configurations from
 `LINCHPIN_CHAT_LOCAL_MODELS` at startup. Each entry has the same `base_url`
 and `model` fields as the existing loopback configuration. Use only short,

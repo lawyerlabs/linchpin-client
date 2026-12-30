@@ -387,7 +387,7 @@ fn serve() -> ExitCode {
                 }
             });
         }
-        let app = router::routes(state);
+        let app = router::routes_with_chat_pilot(state, std::env::var("LINCHPIN_CHAT_PILOT").as_deref() == Ok("1"));
         let listener = match tokio::net::TcpListener::bind(config.listen).await {
             Ok(l) => l,
             Err(e) => {
