@@ -112,7 +112,7 @@ fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &m
     let mut out = Values::new();
     for field in fields {
         let name = format!("{prefix}{}", field.key);
-        let value = match field.kind {
+        let rows = match field.kind {
             FieldType::Names => {
                 let mut rows = vec![];
                 while let Some(text) = raw.remove(&format!("{name}.{}", rows.len())) {
@@ -121,7 +121,7 @@ fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &m
                         return None;
                     }
                 }
-                Value::Array(rows)
+                rows
             }
             FieldType::Records => {
                 let mut rows = vec![];
@@ -131,9 +131,7 @@ fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &m
                     for column in &field.columns {
                         if let Some(text) = raw.remove(&format!("{name}.{}.{}", rows.len(), column.key)) {
                             found = true;
-                            if let Some(value) = one(column, text)? {
-                                row.insert(column.key.clone(), value);
-                            }
+                            insert_control(&mut row, column, text)?;
                         }
                     }
                     if !found {
@@ -144,40 +142,42 @@ fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &m
                         return None;
                     }
                 }
-                Value::Array(rows)
+                rows
             }
-            _ => match raw.remove(&name) {
-                Some(text) => match one(field, text)? {
-                    Some(value) => value,
-                    None => continue,
-                },
-                None => continue,
-            },
+            _ => {
+                if let Some(text) = raw.remove(&name) {
+                    insert_control(&mut out, field, text)?;
+                }
+                continue;
+            }
         };
-        if value.as_array().is_none_or(|rows| !rows.is_empty()) {
-            out.insert(field.key.clone(), value);
+        if !rows.is_empty() {
+            out.insert(field.key.clone(), Value::Array(rows));
         }
     }
     Some(out)
 }
 
-/// One control as a value, or `Some(None)` when it is empty.
-fn one(field: &Field, text: String) -> Option<Option<Value>> {
+/// Omit blank controls. An unknown party side invalidates the whole submission.
+fn insert_control(values: &mut Values, field: &Field, text: String) -> Option<()> {
     let text = text.replace("\r\n", "\n");
     if text.trim().is_empty() {
-        return Some(None);
+        return Some(());
     }
-    if field.kind != FieldType::Party {
-        return Some(Some(Value::String(text)));
-    }
-    let (side, name) = text.split_once(':').map_or((text.as_str(), None), |(side, name)| (side, Some(name)));
+    let value = if field.kind == FieldType::Party { parse_party(&text)? } else { Value::String(text) };
+    values.insert(field.key.clone(), value);
+    Some(())
+}
+
+fn parse_party(text: &str) -> Option<Value> {
+    let (side, name) = text.split_once(':').map_or((text, None), |(side, name)| (side, Some(name)));
     if !SIDES.iter().any(|(known, _)| *known == side) {
         return None;
     }
-    Some(Some(match name {
+    Some(match name {
         Some(name) => json!({"side": side, "name": name}),
         None => json!({"side": side}),
-    }))
+    })
 }
 
 fn party_text(value: &Value) -> String {
@@ -942,6 +942,15 @@ mod tests {
             assert!(!ok(bad), "{bad:?}");
         }
         assert!(!ok(&[("p.court_file_number", "1"), ("p.court_file_number", "2")]));
+    }
+
+    #[test]
+    fn blank_controls_are_omitted_but_a_submitted_row_keeps_its_place() {
+        let (contract, _) = library();
+        let fields = pairs(&[("p.lawyer_for", "  "), ("p.other_lawyers.0.email", ""), ("p.other_lawyers.1.email", "a@example.org")]);
+        let form = read(fields, &contract, None, &[]).unwrap();
+        assert!(!form.entered.proceeding.contains_key("lawyer_for"));
+        assert_eq!(form.entered.proceeding["other_lawyers"], json!([{}, {"email": "a@example.org"}]));
     }
 
     #[test]
