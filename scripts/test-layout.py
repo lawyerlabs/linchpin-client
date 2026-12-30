@@ -240,7 +240,9 @@ requests = r"""(async () => {
     sent.push([new URL(url).pathname, options.body.get('test')]);
     throw Error('offline');
   };
-  const forms = [allowed, '/app/plugins/run', base + '/invoices/1/issue', base + '/payments/new', 'https://example.invalid' + allowed];
+  const forms = [allowed, '/app/plugins/run', base + '/invoices/1/issue', base + '/payments/new',
+    base + '/banking/lines/1/post', base + '/banking/lines/1/pay', base + '/banking/lines/1/transfer',
+    '/app/record/start', '/app/share/send', 'https://example.invalid' + allowed];
   for (const [index, path] of forms.entries()) {
     const form = doc.createElement('form');
     form.action = new URL(path, location.href);
@@ -344,7 +346,17 @@ requests = r"""(async () => {
   answer(receipt('two'));
   await wait();
   const saved = !guarded() && status.textContent === 'Saved' && form.elements.revision.value === 'two';
-  return {reset, onlyDraft, offline, denied, conflict, blocked, signedOut, replay, newerPending, rebased, saved};
+  const payment = doc.forms[3];
+  delete payment.dataset.autosave;
+  payment.dataset.confirm = 'Record this payment now?';
+  payment.elements.test.dispatchEvent(new Event('input', {bubbles:true}));
+  let prompts = 0;
+  frame.contentWindow.confirm = message => ++prompts === 2 && message === payment.dataset.confirm;
+  const pay = () => payment.dispatchEvent(new frame.contentWindow.Event('submit', {cancelable:true, bubbles:true}));
+  const cancelled = !pay() && guarded();
+  const confirmedOnce = pay() && !guarded() && !pay() && prompts === 2;
+  return {reset, onlyDraft, offline, denied, conflict, blocked, signedOut, replay, newerPending, rebased, saved,
+    cancelled, confirmedOnce};
 })()"""
 checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", requests]))
 if not checks or not all(checks.values()):
