@@ -250,6 +250,7 @@ requests = r"""(async () => {
   for (const form of doc.forms) form.elements.test.dispatchEvent(new Event('input', {bubbles:true}));
   await new Promise(resolve => setTimeout(resolve, 1500));
   const form = doc.forms[0];
+  for (const other of Array.from(doc.forms).slice(1)) other.reset();
   const retry = form.querySelector('button');
   const status = form.querySelector('[role=status]');
   const guarded = () => {
@@ -269,7 +270,36 @@ requests = r"""(async () => {
   await wait();
   const conflict = guarded() && status.textContent.includes('Draft changed elsewhere.') &&
     form.elements.test.value === '0' && !form.elements.revision.value && !retry.hidden;
-  return {reset, onlyDraft, offline, denied, conflict};
+  const posts = [];
+  let answer;
+  frame.contentWindow.fetch = (url, options) => new Promise(resolve => {
+    posts.push([new URL(url).pathname, options.body.toString()]);
+    answer = resolve;
+  });
+  const edit = base + '/invoices/42/edit';
+  const receipt = rev => new Response('<output data-saved="' + rev + '" data-edit="' + edit +
+    '"></output><input name="key" value="next-' + rev + '">');
+  retry.click();
+  const submit = () => form.dispatchEvent(new frame.contentWindow.Event('submit', {cancelable:true, bubbles:true}));
+  const blocked = !submit() && !submit() && posts.length === 1;
+  answer(new Response('', {status:401}));
+  await wait();
+  const signedOut = guarded() && status.textContent.includes('account') && !retry.hidden;
+  form.elements.test.value = 'newer';
+  form.elements.test.dispatchEvent(new frame.contentWindow.Event('input', {bubbles:true}));
+  retry.click();
+  const replay = posts.length === 2 && posts[1][1] === posts[0][1];
+  answer(receipt('one'));
+  await wait();
+  const newerPending = guarded() && status.textContent !== 'Saved';
+  await new Promise(resolve => setTimeout(resolve, 1400));
+  const latest = new URLSearchParams(posts.at(-1)[1]);
+  const rebased = posts.length === 3 && posts[2][0] === edit && latest.get('revision') === 'one' &&
+    latest.get('key') === 'next-one' && latest.get('test') === 'newer';
+  answer(receipt('two'));
+  await wait();
+  const saved = !guarded() && status.textContent === 'Saved' && form.elements.revision.value === 'two';
+  return {reset, onlyDraft, offline, denied, conflict, blocked, signedOut, replay, newerPending, rebased, saved};
 })()"""
 checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", requests]))
 if not checks or not all(checks.values()):
