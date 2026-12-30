@@ -347,3 +347,86 @@ for width in (390, 1440):
     if not checks or not all(checks.values()):
         raise SystemExit(f"tool grants {width}px: {checks}")
     print(f"tool grants {width}px passed")
+
+# Synthetic Register responses exercise the host's selection boundary. The
+# Finance and Time service suites cover actual grants and duplicate checks.
+creation = """(async () => {
+  const frame = document.createElement('iframe');
+  frame.src = '/app/shell.css';
+  await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+  const doc = frame.contentDocument;
+  const company = 'a'.repeat(32);
+  const base = '/app/finance/c/' + company + '/';
+  const time = '/app/time/' + company;
+  const matter = FIELD === 'matter';
+  const path = base + (matter ? 'matters' : 'contacts') + '/new';
+  const form = doc.createElement('form');
+  form.method = 'post';
+  form.action = matter ? time + '/entries' : base + 'invoices/new';
+  form.dataset.register = base;
+  form.dataset.refresh = matter ? time + '?new=1' : base + 'invoices/new';
+  const viewer = matter ? 'data-time-viewer' : 'data-viewer';
+  form.setAttribute(viewer, 'original');
+  form.innerHTML = '<select name="' + FIELD + '" data-combobox><option value="">Choose</option></select>';
+  doc.body.append(form);
+  const select = form.querySelector('select');
+  const script = doc.createElement('script');
+  script.src = location.origin + '/app/shell.js';
+  await new Promise(resolve => { script.onload = resolve; script.onerror = resolve; doc.body.append(script); });
+  const input = select.previousElementSibling;
+  const wait = () => new Promise(resolve => setTimeout(resolve, 40));
+  const create = () => form.querySelector('button');
+  let mode = 'denied', posts = 0;
+  frame.contentWindow.fetch = async (url, options) => {
+    if (mode === 'denied') throw Error();
+    const post = options.method === 'POST';
+    let html = '<form action="' + path + '" data-register-editor="original"><input name="key" value="same">' +
+      (matter ? '<input name="title"><select name="client"><option value="a">Client</option></select><p><input name="restricted"></p>'
+              : '<input name="name"><input name="client" type="checkbox" checked>') + '</form>';
+    if (post) {
+      posts++;
+      if (options.body.get('key') !== 'same' || options.body.get('editor_scope') !== 'original') throw Error();
+      if (mode === 'duplicate') html += '<p class="error">Already exists</p>';
+      else url = path.replace(/new$/, 'abcd?done=1');
+    } else if (url === form.dataset.refresh) {
+      const scope = mode === 'switched' ? 'other' : 'original';
+      html = '<form ' + viewer + '="' + scope + '"><select name="' + FIELD + '"><option value="abcd">Created</option></select></form>';
+    }
+    return {ok:true, url:new URL(url, location.href).href, text:async () => html};
+  };
+  input.focus();
+  await wait();
+  const denied = !create();
+  input.blur();
+  mode = 'allowed';
+  input.focus();
+  input.value = 'Example';
+  input.dispatchEvent(new frame.contentWindow.Event('input'));
+  await wait();
+  const dialog = () => doc.querySelector('dialog[open]');
+  const open = async () => { create().click(); await wait(); };
+  const save = async () => { dialog().querySelector('form').requestSubmit(); await wait(); };
+  await open();
+  dialog().close();
+  await wait();
+  const cancel = doc.activeElement === input && input.value === 'Example' && !select.value;
+  await open();
+  mode = 'duplicate';
+  await save();
+  const duplicate = dialog().querySelector('[role=alert]').textContent === 'Already exists' && !select.value;
+  mode = 'switched';
+  await save();
+  const refused = dialog()?.querySelector('[role=alert]').textContent.includes('unavailable') && !select.value;
+  dialog().close();
+  await wait();
+  mode = 'allowed';
+  await open();
+  await save();
+  const selected = !dialog() && select.value === 'abcd' && input.value === 'Created' && doc.activeElement === input;
+  return {denied, cancel, duplicate, refused, selected, posts:posts === 3};
+})()"""
+for field in ("contact", "matter"):
+    checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", creation.replace("FIELD", json.dumps(field))]))
+    if not checks or not all(checks.values()):
+        raise SystemExit(f"Register {field}: {checks}")
+    print(f"Register {field} passed")

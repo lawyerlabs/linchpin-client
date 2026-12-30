@@ -33,6 +33,8 @@
     const time = location.origin + '/app/time/' + company;
     const action = new URL(source.getAttribute('action'), location.href);
     if (action.origin !== location.origin || !(action.href.startsWith(finance) || action.href.startsWith(time + '/'))) return;
+    const fromTime = action.href.startsWith(time + '/');
+    if (fromTime && !source.dataset.timeViewer) return;
     const matter = select.name === 'matter';
     const base = source.dataset.register + (matter ? 'matters/' : 'contacts/');
     const path = base + 'new';
@@ -47,6 +49,15 @@
       if (!response.ok && response.status !== 422) throw Error();
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
       return {page, url:new URL(response.url)};
+    }
+    async function refreshChoices() {
+      const {page, url} = await read(source.dataset.refresh);
+      if (url.pathname !== new URL(source.dataset.refresh, location.href).pathname) throw Error();
+      const fresh = page.querySelector('select[name="' + select.name + '"]');
+      const scope = fresh?.form?.dataset;
+      if (!scope || (fromTime ? scope.timeViewer !== source.dataset.timeViewer :
+          (scope.viewer || scope.registerEditor) !== source.dataset.viewer)) throw Error();
+      return fresh.options;
     }
     function editor({page, url}) {
       const form = page.querySelector('form[data-register-editor]');
@@ -71,6 +82,7 @@
       let form;
       try {
         form = editor(await read(path));
+        if (fromTime) await refreshChoices();
       } catch (_) {
         button.disabled = false;
         status.textContent = 'Cannot open the editor. Check access and try again.';
@@ -154,13 +166,8 @@
             saved = result.url.searchParams.get('done') === '1';
             const id = result.url.pathname.slice(base.length);
             if (!result.url.pathname.startsWith(base) || !/^[a-f0-9-]+$/.test(id) || !saved) throw Error();
-            const {page, url} = await read(source.dataset.refresh);
-            if (url.pathname !== new URL(source.dataset.refresh, location.href).pathname) throw Error();
-            const fresh = page.querySelector('select[name="' + select.name + '"]');
-            const viewer = fresh?.form.dataset.viewer || fresh?.form.dataset.registerEditor;
-            const option = Array.from(fresh?.options || []).find(o => o.value === id && !o.hidden && !o.matches(':disabled'));
-            if (!option || (source.dataset.viewer && viewer !== source.dataset.viewer) ||
-                !select.isConnected || client && client.value !== selected) throw Error();
+            const option = Array.from(await refreshChoices()).find(o => o.value === id && !o.hidden && !o.matches(':disabled'));
+            if (!option || !select.isConnected || client && client.value !== selected) throw Error();
             select.add(option);
             select.value = id;
             select.dispatchEvent(new Event('change', {bubbles:true}));
