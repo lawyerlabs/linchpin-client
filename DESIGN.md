@@ -121,6 +121,15 @@ Keep related labels, values, statuses and actions together in a single, horizont
 Use catalogue tables and consistent columns to support scanning and comparison. Reveal secondary controls only when needed.
 Stack elements only when space, readability or accessibility requires it.
 
+Allocate space by content. Let names and descriptions grow. Keep dates, amounts and actions compact.
+Size rows to the available container, including when a panel is open. Wrap related controls together
+before they overlap. Keep values near their labels and use horizontal scrolling only inside a dense
+comparison table. Preserve the reading width of long text.
+
+Keep short lists native. For long lists, offer search over the choices the user can already access.
+Keep the visible name and the submitted identifier together. A typed query alone is never a selection.
+Preserve labels, keyboard operation, native fallback and server-side permission checks.
+
 - People, files and fields are plain rows, not cards. Put the name first.
 - A list shows its count beside the title. The search box is above the list.
 - A status label has an icon and a word. The icon never replaces the word.

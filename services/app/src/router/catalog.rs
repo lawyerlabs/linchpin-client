@@ -324,9 +324,11 @@ fn shell() -> Shell {
 
 mod applications;
 mod chat;
+mod layout;
 
-const SCREENS: [(&str, &str); 15] = [
+const SCREENS: [(&str, &str); 16] = [
     ("parts", "All parts"),
+    ("layout", "Fields and settings"),
     ("chat", "Chat walkthrough"),
     ("chat-draft", "Assistant in Draft"),
     ("sign", "Sign workspace"),
@@ -346,6 +348,7 @@ const SCREENS: [(&str, &str); 15] = [
 /// A page of the app with the real frame. The modules of Sign and Share do not run here, so their pages start open.
 fn screen(name: &str) -> Option<Response> {
     let (current, main) = match name {
+        "layout" => ("home", layout::example()),
         "parts" => {
             let parts: String = parts()
                 .iter()
@@ -398,7 +401,7 @@ async fn view(Path((scheme, name)): Path<(String, String)>) -> Response {
     let body = String::from_utf8_lossy(&body).replace("href=\"/app/shell.css\"", &format!("href=\"/view/{scheme}/shell.css\""));
     // The overview shows the pages in frames. The app forbids that.
     head.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"));
-    if matches!(name.as_str(), "personal-ai" | "firm-ai" | "application-assistant" | "plugin") {
+    if matches!(name.as_str(), "layout" | "personal-ai" | "firm-ai" | "application-assistant" | "plugin") {
         head.headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("form-action 'none'"));
     }
     head.headers.remove(header::CONTENT_LENGTH);
