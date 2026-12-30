@@ -180,11 +180,12 @@ impl Package {
         }
         let before = self.manifest.text(saved).map_err(FillError::Values)?.text;
         let after = self.manifest.text(values).map_err(FillError::Values)?.text;
+        let keys: BTreeMap<_, _> = self.manifest.fields().map(|field| (field_tag(&field.key), &field.key)).collect();
         let mut edited = BTreeSet::new();
         for story in &stories {
             let xml = story.xml.strip_prefix(BOM).unwrap_or(&story.xml);
             for control in &story.controls {
-                let Some(key) = self.manifest.fields().map(|f| &f.key).find(|key| field_tag(key) == control.tag) else { continue };
+                let Some(&key) = keys.get(&control.tag) else { continue };
                 let now = xml.get(control.content.clone()).and_then(content_text);
                 if now.is_none_or(|now| before.get(key) != Some(&now) && after.get(key) != Some(&now)) {
                     edited.insert(key.clone());
