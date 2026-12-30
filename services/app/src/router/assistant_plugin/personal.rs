@@ -1,6 +1,11 @@
 //! Personal AI connections. The runtime owns keys, PKCE and policy; this gateway owns the staff session.
 use super::{AppState, AssistantGateway, Staff, admit_current as admit, confirm_access, exact_origin, forward_json, host_ok, html_escape, opaque_id};
-use crate::router::{Shell, identity, page, session_tag, ui::Button};
+use crate::router::{
+    Shell,
+    icons::{Icon, Tone, state_html},
+    identity, page, session_tag,
+    ui::{Button, Column, table},
+};
 use axum::{
     Extension, Form, Router,
     extract::{RawQuery, State, rejection::FormRejection},
@@ -200,10 +205,22 @@ async fn call<T: serde::de::DeserializeOwned + Send + 'static>(
     confirm_access(state, headers, gateway, staff).await?;
     result
 }
+impl Options {
+    fn visible(&self) -> bool {
+        !self.endpoints.is_empty() || !self.openrouter_models.is_empty() || !self.profiles.is_empty()
+    }
+
+    fn provider(&self, profile: &Profile) -> &str {
+        if profile.endpoint_id == "openrouter" {
+            "OpenRouter"
+        } else {
+            self.endpoints.iter().find(|e| e.id == profile.endpoint_id).map_or("Unavailable connection", |e| e.name.as_str())
+        }
+    }
+}
+
 pub(super) async fn available(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff) -> bool {
-    call::<Options>(state, gateway, headers, staff, Action::Options)
-        .await
-        .is_ok_and(|o| options_valid(&o) && (!o.endpoints.is_empty() || !o.openrouter_models.is_empty() || o.active.is_some()))
+    call::<Options>(state, gateway, headers, staff, Action::Options).await.is_ok_and(|o| options_valid(&o) && o.visible())
 }
 #[derive(Clone)]
 pub(super) struct PanelProfile {
@@ -216,7 +233,7 @@ pub(super) async fn panel_options(
     gateway: &Arc<AssistantGateway>,
     headers: &HeaderMap,
     staff: &Staff,
-) -> Result<(Vec<PanelProfile>, Option<String>), Code> {
+) -> Result<(Vec<PanelProfile>, Option<String>, bool), Code> {
     let options: Options = call(state, gateway, headers, staff, Action::Options).await?;
     if !options_valid(&options) {
         return Err(Code::BAD_GATEWAY);
@@ -225,21 +242,18 @@ pub(super) async fn panel_options(
         .profiles
         .iter()
         .map(|p| {
-            let provider = if p.endpoint_id == "openrouter" {
-                "OpenRouter"
-            } else {
-                options.endpoints.iter().find(|e| e.id == p.endpoint_id).map_or("Unavailable connection", |e| e.name.as_str())
-            };
+            let provider = options.provider(p);
             PanelProfile { id: p.id.clone(), label: format!("{provider} · {}", p.model), available: p.available }
         })
         .collect();
-    Ok((choices, options.active.map(|a| a.id)))
+    let visible = options.visible();
+    Ok((choices, options.active.map(|a| a.id), visible))
 }
 pub(super) async fn select(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff, id: &str) -> Result<(), Code> {
     if !profile_id(id) {
         return Err(Code::BAD_REQUEST);
     }
-    let (profiles, active) = panel_options(state, gateway, headers, staff).await?;
+    let (profiles, active, _) = panel_options(state, gateway, headers, staff).await?;
     if !profiles.iter().any(|p| p.id == id && p.available) {
         return Err(Code::FORBIDDEN);
     }
@@ -279,17 +293,17 @@ fn redirect(location: &str) -> Result<Response, Code> {
     r.headers_mut().insert(header::LOCATION, value);
     Ok(secured(r))
 }
-fn form(fields: &str, action: &str, text: &str) -> String {
+fn form(fields: &str, action: &str, button: Button) -> String {
     format!(
         "<form class=\"list-filter\" method=\"post\" action=\"{PAGE}\"><input type=\"hidden\" name=\"action\" value=\"{action}\">{fields}{}</form>",
-        Button::main(text).submit()
+        button.submit()
     )
 }
 fn choice(model: &str) -> String {
     format!("<option value=\"{}\">{}</option>", html_escape(model), html_escape(model))
 }
 fn dollars(value: u64) -> String {
-    format!("${}.{:09}", value / 1_000_000_000, value % 1_000_000_000)
+    format!("USD {}", super::super::ai::dollars(value))
 }
 fn parse_dollars(value: &str) -> Option<u64> {
     let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
@@ -300,66 +314,102 @@ fn parse_dollars(value: &str) -> Option<u64> {
     let fraction: u64 = if fraction.is_empty() { 0 } else { format!("{fraction:0<9}").parse().ok()? };
     whole.checked_mul(1_000_000_000)?.checked_add(fraction)
 }
-fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) -> String {
-    let active = o.active.as_ref();
-    let mut profiles = String::new();
-    for p in &o.profiles {
-        let provider = if p.endpoint_id == "openrouter" {
-            "OpenRouter"
-        } else {
-            o.endpoints.iter().find(|e| e.id == p.endpoint_id).map_or("Unavailable connection", |e| e.name.as_str())
-        };
-        let selected = active.is_some_and(|a| a.id == p.id);
-        let fields = format!("<input type=\"hidden\" name=\"profile_id\" value=\"{}\">", html_escape(&p.id));
-        let select = if !selected && p.available { form(&fields, "select_profile", "Use") } else { String::new() };
-        let remove = form(&fields, "remove_profile", "Remove");
-        profiles.push_str(&format!(
-            "<tr><th scope=\"row\">{}</th><td>{}</td><td class=\"cell-state\">{}</td><td>{select}{remove}</td></tr>",
-            html_escape(provider),
-            html_escape(&p.model),
-            if selected {
-                "Selected"
-            } else if p.available {
-                "Saved"
-            } else {
-                "Unavailable"
-            }
-        ));
+fn profile_field(profile: &Profile) -> String {
+    format!(r#"<input type="hidden" name="profile_id" value="{}">"#, html_escape(&profile.id))
+}
+
+fn saved_connections(o: &Options) -> String {
+    if o.profiles.is_empty() {
+        return "<p>No saved connections yet. Add a connection to use it in Assistant.</p>".into();
     }
-    let profiles = if profiles.is_empty() {
-        "<p>No saved connections yet.</p>".to_owned()
-    } else {
-        format!(
-            "<div class=\"table-scroll\"><table class=\"list-table\"><thead><tr><th>Provider</th><th>Model</th><th>Status</th><th>Action</th></tr></thead><tbody>{profiles}</tbody></table></div>"
-        )
-    };
+    let rows = o.profiles.iter().map(|p| {
+        let provider = o.provider(p);
+        let label = format!("{provider} · {}", p.model);
+        let selected = o.active.as_ref().is_some_and(|a| a.id == p.id);
+        let status = if selected {
+            state_html("Selected", Icon::Check, Tone::Good)
+        } else if p.available {
+            state_html("Saved", Icon::Info, Tone::Plain)
+        } else {
+            state_html("Unavailable", Icon::Warn, Tone::Warn)
+        };
+        let fields = profile_field(p);
+        let mut actions = String::new();
+        if !selected && p.available {
+            actions += &form(&fields, "select_profile", Button::soft("Use").named(&format!("Use {label}")));
+        }
+        actions += &form(&fields, "review_remove_profile", Button::danger("Remove").named(&format!("Remove {label}")));
+        vec![html_escape(provider), html_escape(&p.model), status, actions]
+    });
+    table("saved-connections", &[Column::Name("Provider"), Column::Detail("Model"), Column::State("Status"), Column::Actions("Actions")], rows)
+}
+
+fn review_removal(o: &Options, id: &str) -> Result<String, Code> {
+    let profile = o.profiles.iter().find(|p| p.id == id).ok_or(Code::FORBIDDEN)?;
+    let name = format!("{} · {}", html_escape(o.provider(profile)), html_escape(&profile.model));
+    let remove = form(&profile_field(profile), "remove_profile", Button::danger("Remove connection"));
+    Ok(format!(
+        r#"<h1>Remove connection?</h1><p>This removes <strong>{name}</strong> from your saved connections and ends your current Assistant chat.</p>
+        <div class="product-actions"><a href="{PAGE}">Cancel</a>{remove}</div>"#
+    ))
+}
+
+fn connection_controls(models: &[String], endpoint: &str, key: &str, action: &str, submit: Button) -> String {
+    let models: String = models.iter().map(|m| choice(m)).collect();
+    let fields = format!(r#"<input type="hidden" name="endpoint_id" value="{}">"#, html_escape(endpoint));
+    let refresh = form(&fields, "discover_models", Button::quiet("Refresh approved models"));
+    // The OpenRouter start request accepts only the model. Refresh never sends a personal key.
+    let target = if endpoint == "openrouter" { "" } else { fields.as_str() };
+    let inputs = format!(r#"{target}<label>Model <select name="model">{models}</select></label>{key}"#);
+    format!(r#"<div class="list-filter">{}{refresh}</div>"#, form(&inputs, action, submit))
+}
+
+fn spending(u: &Usage) -> String {
+    let rows = [
+        ("Settled", dollars(u.settled_nusd)),
+        ("Reserved", dollars(u.held_nusd)),
+        ("Total exposure", dollars(u.exposure_nusd)),
+        ("Runs", u.run_count.to_string()),
+        ("Your limit", u.limit_nusd.map_or_else(|| "Firm default".into(), dollars)),
+        ("Firm limit", u.firm_limit_nusd.map_or_else(|| "Not configured".into(), dollars)),
+    ];
+    let amounts = table("usage", &[Column::Name("Measure"), Column::Fact("Value")], rows.map(|(label, value)| vec![label.into(), value]));
+    let save = form(
+        r#"<label>Personal spending limit (USD) <input name="limit" inputmode="decimal" maxlength="30" aria-describedby="limit-help"></label>"#,
+        "set_limit",
+        Button::soft("Save limit"),
+    );
+    format!(
+        r#"{amounts}<p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
+        <details class="reveal"><summary>How spending is calculated</summary>
+        <p>Usage is cumulative across your connections. Settled amounts use provider-reported token counts and policy prices.
+        Reserved amounts are maximums for requests without verified usage. Provider charges can differ.</p></details>"#
+    )
+}
+
+fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) -> String {
+    let profiles = saved_connections(o);
     let mut choices = String::new();
     if !o.openrouter_models.is_empty() {
-        let models = o.openrouter_models.iter().map(|m| choice(m)).collect::<String>();
-        let fields = format!("<label>Model <select name=\"model\">{models}</select></label>");
-        let discover = form("<input type=\"hidden\" name=\"endpoint_id\" value=\"openrouter\">", "discover_models", "Refresh approved models");
         let label = if o.profiles.iter().any(|profile| profile.endpoint_id == "openrouter" && profile.available) {
             "Use OpenRouter model"
         } else {
             "Sign in with OpenRouter"
         };
-        choices.push_str(&format!("<section><h3>OpenRouter</h3>{discover}{}</section>", form(&fields, "openrouter_start", label)));
+        let controls = connection_controls(&o.openrouter_models, "openrouter", "", "openrouter_start", Button::main(label));
+        choices.push_str(&format!("<section><h3>OpenRouter</h3>{controls}</section>"));
     }
     for e in &o.endpoints {
-        let models = e.models.iter().map(|m| choice(m)).collect::<String>();
         let key = if e.key_required {
-            "<label>Personal key <input type=\"password\" name=\"key\" autocomplete=\"off\" maxlength=\"512\" required></label>"
+            r#"<label>Personal key <input type="password" name="key" autocomplete="off" maxlength="512" required></label>"#
         } else {
             ""
         };
-        let endpoint = format!("<input type=\"hidden\" name=\"endpoint_id\" value=\"{}\">", html_escape(&e.id));
-        let fields = format!("{endpoint}<label>Model <select name=\"model\">{models}</select></label>{key}");
-        choices.push_str(&format!(
-            "<section><h3>Custom endpoint · {}</h3><details><summary>Configure</summary>{}{}</details></section>",
-            html_escape(&e.name),
-            form(&endpoint, "discover_models", "Refresh approved models"),
-            form(&fields, "connect_custom", "Add connection")
-        ));
+        let controls = connection_controls(&e.models, &e.id, key, "connect_custom", Button::soft("Add connection"));
+        choices.push_str(&format!(r#"<details class="reveal"><summary>Custom endpoint · {}</summary>{controls}</details>"#, html_escape(&e.name)));
+    }
+    if choices.is_empty() {
+        choices.push_str("<p>No providers are available. Contact your firm administrator to add a connection.</p>");
     }
     let discovered = discovered.map_or(String::new(), |models| {
         if models.is_empty() {
@@ -368,31 +418,44 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
             format!("<p>Approved models: {}</p>", models.iter().map(|m| html_escape(m)).collect::<Vec<_>>().join(", "))
         }
     });
-    let usage = usage.map_or_else(|| "<p>Usage is unavailable.</p>".to_owned(), |u| {
-        let limit = u.limit_nusd.map_or_else(|| "Firm default".into(), dollars);
-        let firm = u.firm_limit_nusd.map_or_else(|| "Not configured".into(), dollars);
-        format!("<dl><dt>Settled</dt><dd>{}</dd><dt>Reserved</dt><dd>{}</dd><dt>Total exposure</dt><dd>{}</dd><dt>Runs</dt><dd>{}</dd><dt>Your limit</dt><dd>{}</dd><dt>Firm limit</dt><dd>{}</dd></dl><p>Usage is cumulative across your connections. Settled amounts use provider-reported token counts and policy prices; reserved amounts are maximums for requests without verified usage. Provider charges can differ. Zero pauses spending. Leave the limit blank to use the firm limit.</p>{}", dollars(u.settled_nusd), dollars(u.held_nusd), dollars(u.exposure_nusd), u.run_count, limit, firm, form("<label>Personal spending limit in dollars <input name=\"limit\" inputmode=\"decimal\" maxlength=\"30\"></label>", "set_limit", "Save limit"))
-    });
+    let usage = usage.map_or_else(|| "<p>Usage is unavailable.</p>".to_owned(), spending);
     format!(
-        "<h1>AI connections</h1><p>Saved connections can be selected in Assistant. Adding one selects it and starts a new chat. Your provider may charge you for use. Saved means stored, not tested.</p><h2>Saved connections</h2>{profiles}<h2>Add a connection</h2>{discovered}{choices}<h2>Usage and spending</h2>{usage}"
+        r#"<h1>My AI connections</h1><p>Choose a connection for Assistant. Adding one selects it and starts a new chat. Your provider may charge you for use. Saving a connection does not test it.</p>
+        <h2 id="saved-connections">Saved connections</h2>{profiles}
+        <h2>Add a connection</h2>{discovered}{choices}<h2 id="usage">Usage and spending</h2>{usage}"#
     )
 }
-async fn render_settings(
-    state: &AppState,
-    gateway: &AssistantGateway,
-    headers: &HeaderMap,
-    staff: &Staff,
-    options: &Options,
-    usage: Option<&Usage>,
-    discovered: Option<&[String]>,
-) -> Result<Response, Code> {
+
+#[cfg(any(test, feature = "catalog"))]
+pub(crate) fn example() -> String {
+    let active = Active { id: "1".repeat(32), endpoint_id: "openrouter".into(), model: "example/research".into() };
+    let options = Options {
+        endpoints: vec![Endpoint { id: "firm".into(), name: "Firm server".into(), models: vec!["example-local".into()], key_required: true }],
+        openrouter_models: vec![active.model.clone()],
+        profiles: vec![
+            Profile { id: active.id.clone(), endpoint_id: active.endpoint_id.clone(), model: active.model.clone(), available: true },
+            Profile { id: "2".repeat(32), endpoint_id: "firm".into(), model: "example-local".into(), available: true },
+        ],
+        active: Some(active),
+    };
+    let usage = Usage {
+        settled_nusd: 1_200_000_000,
+        held_nusd: 50_000_000,
+        exposure_nusd: 1_250_000_000,
+        run_count: 12,
+        limit_nusd: Some(5_000_000_000),
+        firm_limit_nusd: Some(20_000_000_000),
+    };
+    content(&options, Some(&usage), None)
+}
+async fn render_settings(state: &AppState, gateway: &AssistantGateway, headers: &HeaderMap, staff: &Staff, body: &str) -> Result<Response, Code> {
     let (token, actor, _) = identity(state, headers).await.map_err(|r| r.status())?;
     if actor != staff.actor || session_tag(&token) != staff.shell_tag {
         return Err(Code::FORBIDDEN);
     }
     let shell = Shell::read(state).await.signed_in(&token);
     confirm_access(state, headers, gateway, staff).await?;
-    Ok(safe_form(page(Code::OK, "Personal AI", "settings", &shell, &content(options, usage, discovered))))
+    Ok(safe_form(page(Code::OK, "My AI connections", "settings", &shell, body)))
 }
 async fn show(State(state): State<AppState>, Extension(gateway): Extension<Arc<AssistantGateway>>, headers: HeaderMap) -> Response {
     let result = async {
@@ -406,7 +469,7 @@ async fn show(State(state): State<AppState>, Extension(gateway): Extension<Arc<A
             Err(Code::FORBIDDEN) => return Err(Code::FORBIDDEN),
             Err(_) => None,
         };
-        render_settings(&state, &gateway, &headers, &staff, &options, usage.as_ref(), None).await
+        render_settings(&state, &gateway, &headers, &staff, &content(&options, usage.as_ref(), None)).await
     }
     .await;
     result.unwrap_or_else(bad)
@@ -479,10 +542,14 @@ async fn change(
                 gateway.invalidate_actor(&staff.actor)?;
                 redirect(PAGE)
             }
-            "select_profile" if input.profile_id.as_deref().is_some_and(profile_id) && input.endpoint_id.is_none() && input.model.is_none() && input.limit.is_none() && secret.is_empty() => {
+            "select_profile" | "review_remove_profile" if input.profile_id.as_deref().is_some_and(profile_id) && input.endpoint_id.is_none() && input.model.is_none() && input.limit.is_none() && secret.is_empty() => {
                 let id = input.profile_id.as_deref().ok_or(Code::BAD_REQUEST)?;
                 let options: Options = call(&state, &gateway, &headers, &staff, Action::Options).await?;
-                if !options_valid(&options) || !options.profiles.iter().any(|p| p.id == id && p.available) { return Err(Code::FORBIDDEN); }
+                if !options_valid(&options) { return Err(Code::FORBIDDEN); }
+                if input.action == "review_remove_profile" {
+                    return render_settings(&state, &gateway, &headers, &staff, &review_removal(&options, id)?).await;
+                }
+                if !options.profiles.iter().any(|p| p.id == id && p.available) { return Err(Code::FORBIDDEN); }
                 gateway.invalidate_actor(&staff.actor)?;
                 let staff = admit(&state, &headers, &gateway).await?;
                 let value: Updated = call(&state, &gateway, &headers, &staff, Action::SelectProfile { profile_id: Some(id) }).await?;
@@ -514,7 +581,7 @@ async fn change(
                 let discovered: Discovered = call(&state, &gateway, &headers, &staff, Action::DiscoverModels { endpoint_id: id }).await?;
                 if discovered.models.len() > 128 || discovered.models.iter().any(|m| !model_id(m) || !allowed.contains(m)) { return Err(Code::BAD_GATEWAY); }
                 let usage: Option<Usage> = match call(&state, &gateway, &headers, &staff, Action::Usage).await { Ok(value) => Some(value), Err(Code::FORBIDDEN) => return Err(Code::FORBIDDEN), Err(_) => None };
-                render_settings(&state, &gateway, &headers, &staff, &options, usage.as_ref(), Some(&discovered.models)).await
+                render_settings(&state, &gateway, &headers, &staff, &content(&options, usage.as_ref(), Some(&discovered.models))).await
             }
             "openrouter_start" if input.endpoint_id.is_none() && input.model.as_deref().is_some_and(model_id) && input.profile_id.is_none() && input.limit.is_none() && secret.is_empty() => {
                 let model = input.model.as_deref().ok_or(Code::BAD_REQUEST)?;
@@ -725,4 +792,46 @@ async fn finish(State(state): State<AppState>, Extension(gateway): Extension<Arc
     }
     .await;
     result.unwrap_or_else(bad)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_list_uses_shared_tables_and_keeps_removal_on_a_separate_page() {
+        let html = example();
+        assert_eq!(html.matches(r#"class="list-table""#).count(), 2);
+        assert!(html.contains(r#"aria-labelledby="saved-connections""#) && html.contains(r#"aria-labelledby="usage""#));
+        assert!(html.contains(r#"class="cell-state""#) && html.contains(r#"class="cell-actions""#));
+        assert_eq!(html.matches(r#"class="main-button""#).count(), 1);
+        assert_eq!(html.matches(r#"value="select_profile""#).count(), 1);
+        assert_eq!(html.matches(r#"value="review_remove_profile""#).count(), 2);
+        assert!(!html.contains(r#"value="remove_profile""#));
+        assert!(html.contains("USD 1.20"));
+        for form in html.split("<form ").skip(1) {
+            let (fields, _) = form.split_once("</form>").unwrap();
+            if fields.contains(r#"value="discover_models""#) {
+                assert!(!fields.contains(r#"name="key""#) && !fields.contains(r#"name="model""#));
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_profiles_remain_visible_for_removal_but_cannot_be_selected() {
+        let mut o = Options { endpoints: vec![], openrouter_models: vec![], active: None, profiles: vec![] };
+        assert!(!o.visible());
+        o.endpoints.push(Endpoint { id: "local".into(), name: "Local".into(), models: vec!["example".into()], key_required: false });
+        assert!(o.visible());
+        o.endpoints.clear();
+        let id = "a".repeat(32);
+        o.profiles.push(Profile { id: id.clone(), endpoint_id: "old".into(), model: "example-model".into(), available: false });
+        assert!(o.visible() && options_valid(&o));
+        let list = saved_connections(&o);
+        assert!(list.contains("Unavailable") && list.contains("review_remove_profile") && !list.contains("select_profile"));
+        assert_eq!(review_removal(&o, &"b".repeat(32)), Err(Code::FORBIDDEN));
+        let confirm = review_removal(&o, &id).unwrap();
+        assert!(confirm.contains("example-model") && confirm.contains("Cancel") && confirm.contains(&id));
+        assert!(confirm.contains(r#"value="remove_profile""#) && confirm.contains(r#"class="danger-button""#));
+    }
 }
