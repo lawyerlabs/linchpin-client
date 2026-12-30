@@ -40,6 +40,7 @@ const PURGE_INTERVAL_DAYS: i64 = 7;
 const CLOCK_STEP_BACK_MINUTES: i64 = 5;
 /// Firm templates. Not in [`STATE_DIRS`]: a state from before firm templates has no such directory.
 const TEMPLATE_DIRS: [&str; 2] = ["templates", "templates/audit"];
+const STATE_KEY_TAG: u8 = 2;
 const STATE_DIRS: [&str; 5] = ["drafts", "contents", "proceedings", "audit", "state"];
 
 mod templates;
@@ -78,21 +79,15 @@ impl Store {
     }
 
     pub fn open_with_clock(dir: &Path, now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Result<Self, Error> {
-        // Both checks come before anything is created or deleted. The first start creates
-        // every directory before the key, so with a key they must all be there.
-        if dir.join("key").try_exists().map_err(|_| Error::Unavailable)? {
-            if !STATE_DIRS.iter().all(|sub| dir.join(sub).is_dir()) {
-                return Err(Error::StateIncomplete);
-            }
-        } else if any_state_file(dir)? {
-            return Err(Error::KeyMissing);
-        }
+        // Check before taking the lock to leave incomplete snapshots untouched.
+        Self::check_state(dir)?;
         sealed::ensure_private_dir(dir).map_err(|_| Error::Unavailable)?;
         let lock = sealed::acquire_state_lock(dir).map_err(|_| Error::Unavailable)?;
+        Self::check_state(dir)?;
         for sub in STATE_DIRS.into_iter().chain(TEMPLATE_DIRS) {
             sealed::ensure_private_dir(&dir.join(sub)).map_err(|_| Error::Unavailable)?;
         }
-        let key = sealed::load_or_create_key(&dir.join("key"), dir).map_err(|_| Error::Unavailable)?;
+        let key = sealed::load_or_upgrade_tagged_key(&dir.join("key"), dir, STATE_KEY_TAG).map_err(|_| Error::Unavailable)?;
         let mut store = Self {
             dir: dir.to_path_buf(),
             cipher: Cipher::new(&key),
@@ -114,6 +109,18 @@ impl Store {
             eprintln!("draft: purge failed");
         }
         Ok(store)
+    }
+
+    fn check_state(dir: &Path) -> Result<(), Error> {
+        // The first start creates every directory before the key.
+        if dir.join("key").try_exists().map_err(|_| Error::Unavailable)? {
+            if !STATE_DIRS.iter().all(|sub| dir.join(sub).is_dir()) {
+                return Err(Error::StateIncomplete);
+            }
+        } else if any_state_file(dir)? {
+            return Err(Error::KeyMissing);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "test-faults")]
@@ -564,8 +571,9 @@ impl Store {
             if linked || !values.kept.is_empty() {
                 return Err(Error::refused("template"));
             }
-            let filled = self.published_package(template)?.fill(&values.details).map_err(templates::fill_refused)?;
-            return Ok(Built { version: 1, layout: Default::default(), docx: filled.docx, missing: filled.missing.len() });
+            let (version, package) = self.offered_package(template)?;
+            let filled = package.fill(&values.details).map_err(templates::fill_refused)?;
+            return Ok(Built { version, layout: Default::default(), docx: filled.docx, missing: filled.missing.len() });
         }
         let doc = self.release.offered().find(|d| d.template.slug == slug).ok_or_else(|| Error::refused("template"))?;
         let resolved = resolve(&self.contract, doc, values)?;
@@ -820,7 +828,7 @@ impl Store {
     /// How many required values are missing. None: the document cannot be checked, so it is not complete.
     fn missing(&self, slug: &str, version: u32, values: &ContentValues) -> Option<usize> {
         if let Some(template) = slug.strip_prefix(FIRM_PREFIX) {
-            let package = self.published_package(template).ok()?;
+            let package = self.recorded_package(template, version).ok()?;
             return package.manifest().text(&values.details).ok().map(|filled| filled.missing.len());
         }
         let resolved = self.release.document(slug, version).and_then(|doc| resolve(&self.contract, doc, values).ok())?;
@@ -993,7 +1001,7 @@ impl Store {
                 })?;
             }
         }
-        Ok(())
+        self.prune_templates(Some(trusted_since)).map(drop)
     }
 
     fn purge_record(&self, id: &Id, path: &Path, draft: bool) -> Result<(), Error> {

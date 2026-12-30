@@ -26,6 +26,9 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::access::{Auth, PluginAccess, Plugins};
+use crate::assistant::Hosted;
+
+mod assistant;
 use crate::apply_child::{Applied, ApplyRunner};
 use crate::audit::{AuditAction, AuditKind};
 use crate::docx::{MAX_DOCX_BYTES, append_proposal};
@@ -38,6 +41,7 @@ use crate::store::{PackageFiles, SaveKind, Store, TemplateSummary};
 
 /// Requests that hold a DOCX or form values at one time, in the body or in the reply.
 pub const MAX_LARGE_REQUESTS: usize = 4;
+const MAX_ASSISTANT_REQUESTS: usize = 3;
 const LARGE_WAIT: Duration = Duration::from_secs(5);
 const BODY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The target that Auth sees for a record that has no ID yet, as in Sign.
@@ -50,8 +54,10 @@ pub struct Service {
     installation: String,
     apply: ApplyRunner,
     large_slots: Arc<Semaphore>,
+    assistant_slots: Arc<Semaphore>,
     /// The keys that may sign a firm template. With none, no package is accepted.
     template_keys: Vec<TrustedKey>,
+    assistant: Option<assistant::Assistant>,
 }
 
 #[derive(Debug)]
@@ -66,6 +72,7 @@ enum Fail {
     /// The change was committed, or may be, and Auth did not confirm the reply.
     OutcomeUnknown,
     Store(Error),
+    Assistant(StatusCode, Value),
 }
 type Outcome<T> = Result<T, Fail>;
 
@@ -122,13 +129,21 @@ impl Service {
             installation,
             apply,
             large_slots: Arc::new(Semaphore::new(MAX_LARGE_REQUESTS)),
+            assistant_slots: Arc::new(Semaphore::new(MAX_ASSISTANT_REQUESTS)),
             template_keys: Vec::new(),
+            assistant: None,
         }
     }
 
     #[must_use]
     pub fn with_template_keys(mut self, keys: Vec<TrustedKey>) -> Self {
         self.template_keys = keys;
+        self
+    }
+
+    #[must_use]
+    pub fn with_template_assistant(mut self, hosted: impl Hosted + 'static) -> Self {
+        self.assistant = Some(assistant::Assistant::new(hosted));
         self
     }
 
@@ -220,12 +235,7 @@ impl Service {
     /// Admission for an import or a publish: the tick of the administrator, and the licence.
     fn admit_publisher(&self, token: &Secret, op: Op, target: &str, caller: &Id) -> Outcome<(DraftGrant, Id)> {
         let (first, person, answer) = self.admit_caller(token, op, target, caller)?;
-        if !answer.templates {
-            return Err(Fail::Denied);
-        }
-        if !answer.licence_active {
-            return Err(Fail::LicenceInactive);
-        }
+        require_publisher(answer)?;
         Ok((first, person))
     }
 
@@ -284,6 +294,16 @@ impl Service {
     }
 }
 
+fn require_publisher(answer: PluginAccess) -> Outcome<()> {
+    if !answer.templates {
+        return Err(Fail::Denied);
+    }
+    if !answer.licence_active {
+        return Err(Fail::LicenceInactive);
+    }
+    Ok(())
+}
+
 fn in_time(grant: &DraftGrant) -> Outcome<()> {
     if Instant::now() < grant.deadline { Ok(()) } else { Err(Fail::Unavailable) }
 }
@@ -313,8 +333,8 @@ fn ok(value: Value) -> Outcome<Reply> {
 enum Size {
     /// IDs and revisions only.
     Small,
-    /// Small, but the reply holds a DOCX or form values.
-    SmallWithLargeReply,
+    /// Small request with large document processing or a large reply.
+    SmallWithLargeWork,
     Values,
     Docx,
 }
@@ -322,7 +342,7 @@ enum Size {
 impl Size {
     fn limit(self) -> usize {
         match self {
-            Self::Small | Self::SmallWithLargeReply => 1024,
+            Self::Small | Self::SmallWithLargeWork => 1024,
             Self::Values => MAX_VALUES_BYTES + 1024,
             Self::Docx => MAX_DOCX_BYTES.div_ceil(3) * 4 + MAX_SOURCES_BYTES + 1024,
         }
@@ -335,26 +355,29 @@ impl Size {
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/staff/v1/owners", route(Size::Small, owners))
+        .merge(assistant::routes())
         .route("/staff/v1/templates/import", route(Size::Docx, template_import))
         .route("/staff/v1/templates/list", route(Size::Small, template_list))
-        .route("/staff/v1/templates/read", route(Size::SmallWithLargeReply, template_read))
-        .route("/staff/v1/templates/publish", route(Size::Small, template_publish))
+        .route("/staff/v1/templates/read", route(Size::SmallWithLargeWork, template_read))
+        .route("/staff/v1/templates/publish", route(Size::SmallWithLargeWork, template_publish))
+        .route("/staff/v1/templates/withdraw", route(Size::Small, template_withdraw))
+        .route("/staff/v1/templates/delete", route(Size::Small, template_delete))
         .route("/staff/v1/documents/create", route(Size::Values, document_create))
         .route("/staff/v1/documents/copy", route(Size::Docx, document_copy))
         .route("/staff/v1/documents/list", route(Size::Small, document_list))
-        .route("/staff/v1/documents/read", route(Size::SmallWithLargeReply, document_read))
+        .route("/staff/v1/documents/read", route(Size::SmallWithLargeWork, document_read))
         .route("/staff/v1/documents/save", route(Size::Docx, document_save))
         .route("/staff/v1/documents/append-proposal", route(Size::Values, document_append_proposal))
         .route("/staff/v1/documents/apply", route(Size::Values, document_apply))
         .route("/staff/v1/documents/keep-values", route(Size::Small, document_keep_values))
-        .route("/staff/v1/documents/export", route(Size::SmallWithLargeReply, document_export))
+        .route("/staff/v1/documents/export", route(Size::SmallWithLargeWork, document_export))
         .route("/staff/v1/documents/delete", route(Size::Small, document_delete))
         .route("/staff/v1/documents/recover", route(Size::Small, document_recover))
-        .route("/staff/v1/documents/versions/read", route(Size::SmallWithLargeReply, version_read))
+        .route("/staff/v1/documents/versions/read", route(Size::SmallWithLargeWork, version_read))
         .route("/staff/v1/documents/versions/restore", route(Size::Small, version_restore))
         .route("/staff/v1/proceedings/create", route(Size::Values, proceeding_create))
         .route("/staff/v1/proceedings/list", route(Size::Small, proceeding_list))
-        .route("/staff/v1/proceedings/read", route(Size::SmallWithLargeReply, proceeding_read))
+        .route("/staff/v1/proceedings/read", route(Size::SmallWithLargeWork, proceeding_read))
         .route("/staff/v1/proceedings/save", route(Size::Values, proceeding_save))
         .route("/staff/v1/proceedings/delete", route(Size::Small, proceeding_delete))
         .route("/staff/v1/proceedings/recover", route(Size::Small, proceeding_recover))
@@ -364,15 +387,25 @@ pub fn routes(service: Arc<Service>) -> Router {
 }
 
 fn route<B: DeserializeOwned + Send + 'static>(size: Size, work: fn(&Service, &Secret, B) -> Outcome<Reply>) -> MethodRouter<Arc<Service>> {
-    post(
-        move |State(service): State<Arc<Service>>, request: Request| async move { handle(service, request, size, work).await.unwrap_or_else(failure) },
-    )
+    route_with_slots(size, |service| &service.large_slots, work)
+}
+
+fn route_with_slots<B: DeserializeOwned + Send + 'static>(
+    size: Size,
+    slots: fn(&Service) -> &Arc<Semaphore>,
+    work: fn(&Service, &Secret, B) -> Outcome<Reply>,
+) -> MethodRouter<Arc<Service>> {
+    post(move |State(service): State<Arc<Service>>, request: Request| async move {
+        let pool = slots(&service).clone();
+        handle(service, request, size, pool, work).await.unwrap_or_else(failure)
+    })
 }
 
 async fn handle<B: DeserializeOwned + Send + 'static>(
     service: Arc<Service>,
     request: Request,
     size: Size,
+    pool: Arc<Semaphore>,
     work: fn(&Service, &Secret, B) -> Outcome<Reply>,
 ) -> Outcome<Response> {
     let (parts, body) = request.into_parts();
@@ -383,7 +416,7 @@ async fn handle<B: DeserializeOwned + Send + 'static>(
         return Err(Fail::ContentType);
     }
     let permit = if size.large() {
-        let slot = tokio::time::timeout(LARGE_WAIT, service.large_slots.clone().acquire_owned()).await;
+        let slot = tokio::time::timeout(LARGE_WAIT, pool.acquire_owned()).await;
         Some(slot.ok().and_then(Result::ok).ok_or(Fail::Unavailable)?)
     } else {
         None
@@ -430,6 +463,7 @@ fn reply(status: StatusCode, body: impl Into<Body>) -> Response {
 
 fn failure(fail: Fail) -> Response {
     let (status, code) = match &fail {
+        Fail::Assistant(status, body) => return reply(*status, body.to_string()),
         Fail::Invalid => (400, "invalid_input"),
         Fail::ContentType => (415, "unsupported_type"),
         Fail::TooLarge => (413, "too_large"),
@@ -566,6 +600,9 @@ struct ApplyDocument {
     linked_proceeding: Option<ProceedingLink>,
     details: Values,
     kept: BTreeSet<String>,
+    /// For a firm template: replace text that staff typed in a field.
+    #[serde(default)]
+    replace_edited: bool,
 }
 
 #[derive(Deserialize)]
@@ -623,10 +660,21 @@ struct OneTemplate {
     id: Id,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishTemplate {
+    caller: Id,
+    id: Id,
+    replaces: Option<Id>,
+}
+
 // ---- firm templates ----
 
 fn template_view(t: TemplateSummary) -> Value {
-    json!({"id": t.id, "name": t.name, "imported_at": t.imported_at, "published_at": t.published_at})
+    json!({
+        "id": t.id, "name": t.name, "imported_at": t.imported_at, "published_at": t.published_at,
+        "version": t.version, "withdrawn_at": t.withdrawn_at, "can_replace": t.can_replace,
+    })
 }
 
 fn template_import(service: &Service, token: &Secret, body: ImportTemplate) -> Outcome<Reply> {
@@ -644,11 +692,34 @@ fn template_import(service: &Service, token: &Secret, body: ImportTemplate) -> O
     Ok((StatusCode::CREATED, json!({"id": id})))
 }
 
-fn template_publish(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
-    let op = Op::TemplatePublish;
-    let (first, person) = service.admit_publisher(token, op, body.id.as_str(), &body.caller)?;
-    service.change(token, &first, op, &body.id, &body.caller, |store| store.publish_template(&person, &body.id))?;
-    ok(json!({"id": body.id}))
+fn change_template(
+    service: &Service,
+    token: &Secret,
+    op: Op,
+    id: &Id,
+    caller: &Id,
+    change: impl FnOnce(&mut Store, &Id) -> Result<(), Error>,
+) -> Outcome<Reply> {
+    let (first, person) = service.admit_publisher(token, op, id.as_str(), caller)?;
+    let effect = service.effect(token, &first, op, id, caller)?;
+    require_publisher(service.plugin_answer(&effect)?.1)?;
+    service.commit(&effect, |store| change(store, &person))?;
+    service.disclose_commit(token, &effect, op, id, caller)?;
+    ok(json!({"id": id}))
+}
+
+fn template_publish(service: &Service, token: &Secret, body: PublishTemplate) -> Outcome<Reply> {
+    change_template(service, token, Op::TemplatePublish, &body.id, &body.caller, |store, person| {
+        store.publish_template(person, &body.id, body.replaces, &service.template_keys)
+    })
+}
+
+fn template_withdraw(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
+    change_template(service, token, Op::TemplateSave, &body.id, &body.caller, |store, person| store.remove_template(person, &body.id, false))
+}
+
+fn template_delete(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
+    change_template(service, token, Op::TemplateDelete, &body.id, &body.caller, |store, person| store.remove_template(person, &body.id, true))
 }
 
 fn template_list(service: &Service, token: &Secret, body: Caller) -> Outcome<Reply> {
@@ -773,11 +844,19 @@ fn read_document<T>(service: &Service, token: &Secret, op: Op, id: &Id, read: im
 }
 
 fn document_read(service: &Service, token: &Secret, body: Record) -> Outcome<Reply> {
-    let content = read_document(service, token, Op::DocumentRead, &body.id, |store, person| store.read_draft(person, &body.id))?;
-    ok(json!({
+    let (content, template) = read_document(service, token, Op::DocumentRead, &body.id, |store, person| {
+        let content = store.read_draft(person, &body.id)?;
+        let template = store.document_template(&content.summary.template_slug, content.summary.template_version);
+        Ok((content, template.ok().flatten()))
+    })?;
+    let mut view = json!({
         "document": draft_view(content.summary), "proceeding": content.proceeding, "details": content.details,
         "kept": content.kept, "sources": content.sources, "docx": STANDARD.encode(content.docx),
-    }))
+    });
+    if let Some(template) = template {
+        view["firm_template"] = template;
+    }
+    ok(view)
 }
 
 /// The file only, for the revision that the page shows, without the prompts that staff did not replace. The stored values can hold answers
@@ -877,8 +956,8 @@ fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Out
         if body.proceeding.is_some() || body.linked_proceeding.is_some() || !body.kept.is_empty() {
             return Err(Fail::Invalid);
         }
-        let (revision, absent) =
-            service.change(token, &first, op, &id, &owner, |store| store.apply_firm(&person, &id, body.revision, body.details))?;
+        let (revision, absent) = service
+            .change(token, &first, op, &id, &owner, |store| store.apply_firm(&person, &id, body.revision, body.details, body.replace_edited))?;
         let disconnected: Vec<Value> = absent.into_iter().map(|field| json!({"block": "document", "field": field})).collect();
         return ok(json!({"id": id, "revision": revision, "disconnected": disconnected}));
     }

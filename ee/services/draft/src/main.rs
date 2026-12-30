@@ -42,10 +42,15 @@ async fn run(path: &Path) -> Result<(), String> {
     let auth = config.auth().map_err(|e| e.to_string())?;
     let plugins = config.plugins().map_err(|e| e.to_string())?;
     let keys = config.template_keys().map_err(|e| e.to_string())?;
+    let assistant = config.template_assistant().map_err(|e| e.to_string())?;
     // Takes the state lock and does the first purge.
     let store = Store::open(&config.state_dir).map_err(|e| format!("store: {e}"))?;
     let apply = ApplyRunner::current().map_err(|_| "the program path is not known".to_owned())?;
-    let service = Arc::new(Service::new(store, auth, plugins, config.product_installation_id.clone(), apply).with_template_keys(keys));
+    let mut service = Service::new(store, auth, plugins, config.product_installation_id.clone(), apply).with_template_keys(keys);
+    if let Some(assistant) = assistant {
+        service = service.with_template_assistant(assistant);
+    }
+    let service = Arc::new(service);
     let listener = tokio::net::TcpListener::bind(config.listen).await.map_err(|_| "the listen address is not available".to_owned())?;
     let purger = service.clone();
     tokio::spawn(async move {

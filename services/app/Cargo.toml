@@ -47,7 +47,7 @@ linchpin-llm = { workspace = true }
 linchpin-llm-openai = { workspace = true }
 url = "2.5"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json", "multipart"] }
 chrono = { workspace = true, features = ["serde"] }
 log = { workspace = true }
 serde = { workspace = true }

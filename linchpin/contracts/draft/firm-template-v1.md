@@ -83,3 +83,19 @@ again with a new test key. **A test key must never be a trusted key on a firm se
 
 The code is in `ee/crates/draft-contract` (manifest and values) and `ee/crates/draft-document`
 (Word file).
+
+## Firm-local versions
+
+Version numbers belong to Draft. They are assigned at publish time and stay outside the
+signed manifest. A new template starts at version 1. A publisher can select its latest
+visible published version as the predecessor of a replacement. The replacement gets a
+new immutable ID and the next version number. Publication leaves withdrawal to the publisher.
+Draft lists an unpublished package without a version.
+
+Withdrawal removes a version from staff selection and stops new documents from it. A
+publisher can delete a pending package or a withdrawn version from the template list.
+Draft retains the sealed record and package while any document still refers to it, including
+recoverable documents. Existing documents use the ID and version recorded when they were
+created, including for their field form and Apply. Deleted versions leave the 200-template
+quota. Draft can reclaim their packages and keep only the metadata necessary for a visible
+predecessor or a retryable Assistant receipt.

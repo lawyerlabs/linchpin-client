@@ -523,7 +523,15 @@ async function change(name, extra) {
   for (const [key, value] of Object.entries(extra || {})) { values.set(key, value); }
   hold(true);
   try {
-    const {check} = await call(name, values);
+    let result;
+    try { result = await call(name, values); }
+    catch (fault) {
+      if (name !== 'apply' || fault.code !== 'edited_fields') { throw fault; }
+      if (!window.confirm(fault.message)) { message('Nothing was applied. Your edits remain.'); return; }
+      values.set('replace_edited', 'yes');
+      result = await call(name, values);
+    }
+    const {check} = result;
     // The server changed the document, so the warning stays if the editor cannot open it now.
     addChecks(check);
     await openChanged();

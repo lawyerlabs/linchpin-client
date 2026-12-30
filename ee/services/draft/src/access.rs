@@ -90,6 +90,7 @@ impl Plugins for PluginService {
             .http
             .post(&self.url)
             .header("content-type", "application/json")
+            .header("x-linchpin-draft-templates", "1")
             .header("authorization", format!("Bearer {}", self.credential.expose()))
             .send(&body[..])
             .ok()?;

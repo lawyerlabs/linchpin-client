@@ -199,6 +199,8 @@ impl Registry {
                     Operation::read_user_all("draft.template.read", &["draft_template"]).own(),
                     Operation::mutation_user_all("draft.template.create", &["draft_template"]).own(),
                     Operation::mutation_user_all("draft.template.publish", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.save", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.delete", &["draft_template"]).own(),
                 ],
             )
             .with_audience(REGISTER_STAFF_AUDIENCE, vec![Operation::read("register.matter.read", &["register_matter"])])

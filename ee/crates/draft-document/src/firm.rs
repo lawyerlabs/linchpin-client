@@ -60,6 +60,8 @@ struct Control {
     prefix: String,
     /// The formatting of the first run.
     run_props: String,
+    mixed_formatting: bool,
+    keep_content: bool,
     bookmark_starts: String,
     bookmark_ends: String,
 }
@@ -72,6 +74,9 @@ pub struct FilledDocument {
     pub missing: Vec<String>,
     /// Fields that have no place in the file any more, because staff removed it.
     pub absent: Vec<String>,
+    /// Fields with text that staff changed by hand, and that this fill replaced. Only
+    /// [`Package::refill`] finds them.
+    pub edited: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +163,8 @@ impl Package {
 
     /// The same, in a document that was made from this template and that staff edited. Their
     /// text stays. A field whose places they removed is in [`FilledDocument::absent`].
-    pub fn refill(&self, docx: &[u8], values: &Values) -> Result<FilledDocument, FillError> {
+    /// `saved` has the values that the last fill used, to find text that staff changed in a field.
+    pub fn refill(&self, docx: &[u8], saved: &Values, values: &Values) -> Result<FilledDocument, FillError> {
         let parts = read_parts(docx).map_err(FillError::Document)?;
         let story_names = story_names(&parts).map_err(FillError::Document)?;
         let mut stories = Vec::new();
@@ -174,7 +180,23 @@ impl Package {
             };
             stories.push(story().map_err(FillError::Document)?);
         }
-        self.fill_stories(docx, &stories, values)
+        let before = self.manifest.text(saved).map_err(FillError::Values)?.text;
+        let after = self.manifest.text(values).map_err(FillError::Values)?.text;
+        let keys: BTreeMap<_, _> = self.manifest.fields().map(|field| (field_tag(&field.key), &field.key)).collect();
+        let mut edited = BTreeSet::new();
+        for story in &mut stories {
+            let xml = story.xml.strip_prefix(BOM).unwrap_or(&story.xml);
+            for control in &mut story.controls {
+                let Some(&key) = keys.get(&control.tag) else { continue };
+                let now = xml.get(control.content.clone()).and_then(content_text);
+                control.keep_content = control.placeholder_flag.is_none() && now.as_ref().is_some_and(|now| after.get(key) == Some(now));
+                if !control.keep_content && (control.mixed_formatting || now.as_ref().is_none_or(|now| before.get(key) != Some(now))) {
+                    edited.insert(key.clone());
+                }
+            }
+        }
+        let filled = self.fill_stories(docx, &stories, values)?;
+        Ok(FilledDocument { edited: edited.into_iter().collect(), ..filled })
     }
 
     fn fill_stories(&self, docx: &[u8], stories: &[Story], values: &Values) -> Result<FilledDocument, FillError> {
@@ -184,7 +206,7 @@ impl Package {
         let absent = self.manifest.fields().filter(|f| !placed.contains(field_tag(&f.key).as_str())).map(|f| f.key.clone()).collect();
         let changed: BTreeMap<&str, String> = stories.iter().filter(|s| !s.controls.is_empty()).map(|s| (s.name.as_str(), s.fill(&text))).collect();
         let docx = rewrite(docx, &changed).map_err(FillError::Document)?;
-        Ok(FilledDocument { docx, missing: filled.missing, absent })
+        Ok(FilledDocument { docx, missing: filled.missing, absent, edited: Vec::new() })
     }
 }
 
@@ -278,19 +300,7 @@ fn paragraphs(xml: &str, part: &str) -> Result<Vec<Vec<Piece>>, Refused> {
             }
             Event::Text(e) if elements.last().is_some_and(|(name, _)| name == "t") => text = Some(e.as_ref().to_owned()),
             Event::GeneralRef(e) if elements.last().is_some_and(|(name, _)| name == "t") => {
-                text = Some(match e.as_ref() {
-                    "amp" => "&".to_owned(),
-                    "lt" => "<".to_owned(),
-                    "gt" => ">".to_owned(),
-                    "quot" => "\"".to_owned(),
-                    "apos" => "'".to_owned(),
-                    other => other
-                        .strip_prefix("#x")
-                        .map_or_else(|| other.strip_prefix('#').and_then(|n| n.parse().ok()), |n| u32::from_str_radix(n, 16).ok())
-                        .and_then(char::from_u32)
-                        .ok_or_else(bad)?
-                        .to_string(),
-                });
+                text = Some(reference(e.as_ref()).ok_or_else(bad)?);
             }
             Event::Eof => return Ok(out),
             _ => {}
@@ -304,6 +314,52 @@ fn paragraphs(xml: &str, part: &str) -> Result<Vec<Vec<Piece>>, Refused> {
     }
 }
 
+/// The character that an XML reference stands for, such as `amp` or `#x27`.
+fn reference(name: &str) -> Option<String> {
+    let character = match name {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        other => {
+            let number = other.strip_prefix('#')?;
+            let code = number.strip_prefix('x').map_or_else(|| number.parse().ok(), |hex| u32::from_str_radix(hex, 16).ok())?;
+            char::from_u32(code)?
+        }
+    };
+    Some(character.to_string())
+}
+
+/// The text that the runs of a control show. `None` if it cannot be read.
+fn content_text(content: &str) -> Option<String> {
+    let mut reader = quick_xml::Reader::from_str(content);
+    reader.config_mut().expand_empty_elements = true;
+    let (mut out, mut open) = (String::new(), Vec::<String>::new());
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(e) => {
+                let name = e.local_name().into_inner().to_owned();
+                match name.as_str() {
+                    "tab" if open.last().is_some_and(|parent| parent == "r") => out.push('\t'),
+                    "br" | "cr" => out.push('\n'),
+                    "softHyphen" => out.push('\u{ad}'),
+                    "noBreakHyphen" => out.push('\u{2011}'),
+                    _ => {}
+                }
+                open.push(name);
+            }
+            Event::End(_) => {
+                open.pop();
+            }
+            Event::Text(e) if open.last().is_some_and(|name| name == "t") => out.push_str(e.as_ref()),
+            Event::GeneralRef(e) if open.last().is_some_and(|name| name == "t") => out.push_str(&reference(e.as_ref())?),
+            Event::Eof => return Some(out),
+            _ => {}
+        }
+    }
+}
+
 impl Story {
     fn fill(&self, text: &BTreeMap<String, &str>) -> String {
         let (bom, xml) = match self.xml.strip_prefix(BOM) {
@@ -312,6 +368,9 @@ impl Story {
         };
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
         for c in &self.controls {
+            if c.keep_content {
+                continue;
+            }
             // `open` accepted each tag, and the manifest gives each field a text.
             let Some(value) = text.get(&c.tag) else { continue };
             if let Some(flag) = &c.placeholder_flag {
@@ -421,6 +480,7 @@ struct Inside {
     depth: usize,
     runs: usize,
     placeholder_style: Option<Range<usize>>,
+    next_run_props: Option<Range<usize>>,
 }
 
 fn scan(xml: &str, part: &str) -> Result<Scan, Refused> {
@@ -530,8 +590,9 @@ impl Scanner<'_> {
         control.content = end..end;
         control.after_dollar = self.paragraphs.last().is_some_and(|t| t.trim_end().ends_with('$'));
         control.prefix = e.name().into_inner().strip_suffix("sdtContent").unwrap_or_default().to_owned();
-        self.out.marked_bookmarks.extend(self.bookmarks.values().cloned());
-        self.inside = Some(Inside { control, depth: self.open.len() + 1, runs: 0, placeholder_style: None });
+        // An open bookmark is marked once, so many controls and bookmarks stay fast.
+        self.out.marked_bookmarks.extend(std::mem::take(&mut self.bookmarks).into_values());
+        self.inside = Some(Inside { control, depth: self.open.len() + 1, runs: 0, placeholder_style: None, next_run_props: None });
         Ok(())
     }
 
@@ -630,6 +691,11 @@ impl Inside {
                     Some(style) => format!("{}{}", &xml[range.start..style.start], &xml[style.end..range.end]),
                     None => xml[range].to_owned(),
                 };
+            }
+            "rPr" if level == 1 => self.next_run_props = Some(range),
+            "r" if level == 0 && self.runs > 1 => {
+                let props = self.next_run_props.take().map_or("", |at| &xml[at]);
+                self.control.mixed_formatting |= props != self.control.run_props;
             }
             _ => {}
         }

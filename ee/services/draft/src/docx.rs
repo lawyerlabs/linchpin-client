@@ -50,6 +50,11 @@ pub fn check_docx(docx: &[u8]) -> Result<(), Error> {
 
 /// The same check. It gives the addresses of the links to other places.
 pub(crate) fn check_links(docx: &[u8]) -> Result<BTreeSet<String>, Error> {
+    checked_document(docx).map(|(links, _)| links)
+}
+
+/// The checked main part, located by its declared content type rather than a fixed ZIP path.
+pub(crate) fn checked_document(docx: &[u8]) -> Result<(BTreeSet<String>, Vec<u8>), Error> {
     if docx.is_empty() || docx.len() > MAX_DOCX_BYTES {
         return Err(refused("too_large"));
     }
@@ -108,7 +113,7 @@ pub(crate) fn check_links(docx: &[u8]) -> Result<BTreeSet<String>, Error> {
         }
         Ok(())
     })?;
-    let mut main = false;
+    let mut main = None;
     let mut links = BTreeSet::new();
     for (name, bytes) in &entries {
         if name == "[Content_Types].xml" {
@@ -119,11 +124,8 @@ pub(crate) fn check_links(docx: &[u8]) -> Result<BTreeSet<String>, Error> {
         if !known_type(ty) {
             return Err(refused("unknown_type"));
         }
-        if ty == MAIN_TYPE {
-            if main {
-                return Err(refused("two_main_parts"));
-            }
-            main = true;
+        if ty == MAIN_TYPE && main.replace(name.clone()).is_some() {
+            return Err(refused("two_main_parts"));
         }
         // A picture is not parsed below, so XML must not pass as one.
         if ty.starts_with("image/") && !RASTER_STARTS.iter().any(|start| bytes.starts_with(start)) {
@@ -148,10 +150,8 @@ pub(crate) fn check_links(docx: &[u8]) -> Result<BTreeSet<String>, Error> {
             })?;
         }
     }
-    if !main {
-        return Err(refused("no_main_part"));
-    }
-    Ok(links)
+    let document = main.and_then(|name| entries.remove(&name)).ok_or_else(|| refused("no_main_part"))?;
+    Ok((links, document))
 }
 
 fn check_name(name: &str) -> Result<(), Error> {

@@ -513,7 +513,7 @@ fn build_draft(
             None
         }
     };
-    let forward = share::HttpForward::with_limit(&dc.origin, draft::MAX_REPLY);
+    let forward = share::HttpForward::with_timeout(&dc.origin, draft::MAX_REPLY, std::time::Duration::from_secs(210));
     draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
 }
 

@@ -49,13 +49,15 @@ fn draft_fixture() -> DraftFixture {
 
 impl DraftFixture {
     async fn call(&self, method: &str, path: &str, token: &str, data: &str) -> (u16, Value) {
-        let req = Request::builder()
-            .method(method)
-            .uri(path)
-            .header("authorization", format!("Bearer {token}"))
-            .header("content-type", "application/json")
-            .body(Body::from(data.to_owned()))
-            .unwrap();
+        self.call_with_templates(method, path, token, data, false).await
+    }
+    async fn call_with_templates(&self, method: &str, path: &str, token: &str, data: &str, templates: bool) -> (u16, Value) {
+        let mut request =
+            Request::builder().method(method).uri(path).header("authorization", format!("Bearer {token}")).header("content-type", "application/json");
+        if templates {
+            request = request.header("x-linchpin-draft-templates", "1");
+        }
+        let req = request.body(Body::from(data.to_owned())).unwrap();
         let reply = self.app.clone().oneshot(req).await.unwrap();
         let status = reply.status().as_u16();
         let data = to_bytes(reply.into_body(), 2 * 1024 * 1024).await.unwrap();
@@ -105,7 +107,7 @@ async fn draft_works_without_external_plugins_and_staff_routes_hide_it() {
     assert_eq!(f.call("GET", &format!("{DISCOVER}/{DRAFT}"), STAFF_TOKEN, "").await.0, 403);
     // Access endpoint.
     let ok = f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await;
-    assert_eq!(ok.1, json!({"access": true, "licence": "active", "templates": false}));
+    assert_eq!(ok.1, json!({"access": true, "licence": "active"}));
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": OTHER}).to_string()).await.1["access"], false);
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF, "extra": 1}).to_string()).await.0, 400);
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", ADMIN, &json!({"staff": STAFF}).to_string()).await.0, 403);
@@ -114,7 +116,7 @@ async fn draft_works_without_external_plugins_and_staff_routes_hide_it() {
     f.flags.draft_receipt_mode.store(2, SeqCst);
     assert_eq!(
         f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await.1,
-        json!({"access": true, "licence": "expired", "templates": false})
+        json!({"access": true, "licence": "expired"})
     );
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/disable"), ADMIN, "").await.0, 204);
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/uninstall"), ADMIN, "").await.0, 204);
@@ -161,7 +163,7 @@ fn draft_receipt_file_rejects_external_plugins_receipt_and_reverse() {
 
 const ACCESS: &str = "/service/v1/apps/draft/access";
 async fn ask(f: &DraftFixture, staff: &str) -> Value {
-    f.call("POST", ACCESS, CRED_HEX, &json!({"staff": staff}).to_string()).await.1
+    f.call_with_templates("POST", ACCESS, CRED_HEX, &json!({"staff": staff}).to_string(), true).await.1
 }
 
 #[tokio::test]
@@ -170,7 +172,7 @@ async fn access_independent_of_licence_for_granted_and_ungranted() {
     f.install().await;
     for (mode, licence) in [(1, "active"), (2, "expired"), (3, "unverifiable"), (0, "unverifiable")] {
         f.flags.draft_receipt_mode.store(mode, SeqCst);
-        assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": licence, "templates": false}), "mode {mode}");
+        assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": licence}), "mode {mode}");
         assert_eq!(ask(&f, OTHER).await["access"], false, "mode {mode}");
     }
 }
@@ -225,7 +227,7 @@ async fn empty_app_keys_and_bad_signature_give_no_access() {
     for i in 0..32 {
         c[i] = u8::from_str_radix(&CRED_HEX[i * 2..i * 2 + 2], 16).unwrap();
     }
-    assert_eq!(empty.app_access(AppPlugin::Draft, &c, STAFF).unwrap()["access"], false);
+    assert_eq!(empty.app_access(AppPlugin::Draft, &c, STAFF, false).unwrap()["access"], false);
     let raw = manifest("1.0.0");
     *f.flags.draft_shipped.lock().unwrap() = Some((raw, [7u8; 64]));
     assert_eq!(ask(&f, STAFF).await["access"], false);
@@ -792,15 +794,31 @@ async fn publishing_templates_needs_its_own_grant_and_ends_with_access() {
     f.install().await;
     let publisher = format!("/management/v1/packages/{DRAFT}/publishers/{STAFF}");
     let access = format!("/management/v1/packages/{DRAFT}/access/{STAFF}");
-    assert_eq!(ask(&f, STAFF).await["templates"], false);
+    assert_eq!(ask(&f, STAFF).await.get("templates"), None);
     // Only a person with access can get the grant.
     assert_eq!(f.call("PUT", &format!("/management/v1/packages/{DRAFT}/publishers/{OTHER}"), ADMIN, r#"{"allow":true}"#).await.0, 409);
     assert_eq!(f.call("PUT", &publisher, ADMIN, r#"{"allow":true}"#).await.0, 204);
     assert_eq!(ask(&f, STAFF).await["templates"], true);
+    let legacy = f.call("POST", ACCESS, CRED_HEX, &json!({"staff": STAFF}).to_string()).await;
+    assert_eq!(legacy, (200, json!({"access": true, "licence": "active"})));
     assert_eq!(f.call("GET", &format!("/management/v1/packages/{DRAFT}/access"), ADMIN, "").await.1["publishers"], json!([STAFF]));
     // Access given again later does not bring the grant back.
     assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":false}"#).await.0, 204);
-    assert_eq!(ask(&f, STAFF).await["templates"], false);
+    assert_eq!(ask(&f, STAFF).await.get("templates"), None);
     assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":true}"#).await.0, 204);
-    assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": "active", "templates": false}));
+    assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": "active"}));
+}
+
+#[tokio::test]
+async fn new_access_does_not_bring_back_an_old_publisher_grant() {
+    let f = draft_fixture();
+    f.install().await;
+    let access = format!("/management/v1/packages/{DRAFT}/access/{STAFF}");
+    let publisher = format!("/management/v1/packages/{DRAFT}/publishers/{STAFF}");
+    assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(f.call("PUT", &publisher, ADMIN, r#"{"allow":true}"#).await.0, 204);
+    // Simulate a rolled-back service revoking and restoring access directly.
+    rusqlite::Connection::open(&f.db).unwrap().execute("DELETE FROM access_grants WHERE staff=?1", [STAFF]).unwrap();
+    rusqlite::Connection::open(&f.db).unwrap().execute("INSERT INTO access_grants VALUES (?1, ?2)", [DRAFT, STAFF]).unwrap();
+    assert_eq!(ask(&f, STAFF).await.get("templates"), None);
 }

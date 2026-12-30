@@ -123,6 +123,8 @@ pub enum DraftOperation {
     TemplateRead,
     TemplateCreate,
     TemplatePublish,
+    TemplateSave,
+    TemplateDelete,
 }
 impl DraftOperation {
     fn wire(self) -> &'static str {
@@ -143,12 +145,14 @@ impl DraftOperation {
             Self::TemplateRead => "draft.template.read",
             Self::TemplateCreate => "draft.template.create",
             Self::TemplatePublish => "draft.template.publish",
+            Self::TemplateSave => "draft.template.save",
+            Self::TemplateDelete => "draft.template.delete",
         }
     }
     fn target_kind(self) -> &'static str {
         match self {
             Self::DocumentList | Self::ProceedingList | Self::TemplateList => "draft_installation",
-            Self::TemplateRead | Self::TemplateCreate | Self::TemplatePublish => "draft_template",
+            Self::TemplateRead | Self::TemplateCreate | Self::TemplatePublish | Self::TemplateSave | Self::TemplateDelete => "draft_template",
             Self::ProceedingCreate | Self::ProceedingSave | Self::ProceedingRead | Self::ProceedingDelete => "draft_proceeding",
             _ => "draft_document",
         }

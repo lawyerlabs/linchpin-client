@@ -125,6 +125,12 @@ fn docx_with_text(text: &str) -> Vec<u8> {
 fn good_docx() -> Vec<u8> {
     docx_with_text("initial text")
 }
+fn draft_key(state: &Path) -> [u8; 32] {
+    let data = std::fs::read(state.join("key")).unwrap();
+    let [2, key @ ..] = data.as_slice() else { panic!("test store must use the tagged key") };
+    key.try_into().unwrap()
+}
+
 fn snapshot(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -536,6 +542,26 @@ fn key_removed_refuses_open_and_directory_unchanged() {
     let after: Vec<(PathBuf, Vec<u8>)> = snapshot(&tmp.path().join("state"));
     let before: Vec<(PathBuf, Vec<u8>)> = before.into_iter().filter(|(p, _)| p.file_name().is_some_and(|n| n != "key")).collect();
     assert_eq!(after, before, "directory must be unchanged byte for byte");
+}
+
+#[test]
+fn a_legacy_key_is_tagged_without_changing_saved_draft_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = make_store(tmp.path());
+    let proc = make_proc(&mut store, OWNER);
+    let slug = first_slug(&store);
+    let id = make_draft(&mut store, &proc, &slug);
+    let docx = store.read_draft(&pid(PERSON), &id).unwrap().docx;
+    drop(store);
+
+    let state = tmp.path().join("state");
+    let raw = draft_key(&state);
+    linchpin_sealed_store::atomic_write(&state, &state.join("key"), &raw).unwrap();
+    let before = snapshot(&state.join("contents"));
+    let store = Store::open(&state).unwrap();
+    assert_eq!(draft_key(&state), raw);
+    assert_eq!(snapshot(&state.join("contents")), before);
+    assert_eq!(store.read_draft(&pid(PERSON), &id).unwrap().docx, docx);
 }
 
 /// A backup is a copy of the whole folder of a stopped service (`deploy/firm/backup/README.md`).

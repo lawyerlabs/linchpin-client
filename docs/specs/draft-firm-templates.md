@@ -6,8 +6,9 @@
 [ADR 0026](../adr/linchpin/0026-draft-app-plugin.md).
 
 **Built:** the [package contract](../../linchpin/contracts/draft/firm-template-v1.md), the code
-that checks and fills a package, the publisher permission and the Draft service routes. No page,
-converter or hosted service is built in this repository.
+that checks and fills a package, the administrator's publisher control, and the Draft service
+routes and staff pages. The firm-side Assistant connection is optional. The converter and hosted
+service belong to `linchpin-ops`.
 
 ## Intent
 

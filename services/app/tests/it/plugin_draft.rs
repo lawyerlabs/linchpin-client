@@ -319,6 +319,35 @@ async fn activate_review_approve_enable_give_access_disable_and_uninstall() {
     contains_none(&f.draft().await, &["Remove access for"]);
 }
 
+#[tokio::test]
+async fn draft_admin_can_grant_and_revoke_template_publishing_separately() {
+    let f = Office::ready().await;
+    let path = format!("{DRAFT}/publishers");
+    let grant = format!("staff={ADA}&allow=true");
+    let revoke = format!("staff={ADA}");
+    let page = f.draft().await;
+    assert_eq!(page.matches("name=\"allow\" value=\"true\" aria-label=\"Publishes templates").count(), 1, "{page}");
+    contains_all(&page, &["Publishes templates: Ada &lt;b&gt;"]);
+    contains_none(&page, &["name=\"allow\" value=\"true\" aria-label=\"Publishes templates: Bo"]);
+
+    let changes = f.changes();
+    let mut staff = f.state.clone();
+    staff.bridge = Arc::new(StaffStub);
+    let origin = format!("https://{HOST}");
+    assert_eq!(send(staff, "POST", &path, &grant, Some(&origin)).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(send(f.state.clone(), "POST", &path, &grant, Some("https://evil.invalid")).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(f.post("/app/admin/plugins/packages/linchpin.finance/publishers", &grant).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(f.changes(), changes);
+
+    let checked = " checked> Publishes templates";
+    contains_none(&page, &[checked]);
+    let given = f.ok(&path, &grant).await;
+    contains_all(main(&given), &["Template publishing access given.", checked, "Remove access for Ada"]);
+    let removed = f.ok(&path, &revoke).await;
+    contains_all(main(&removed), &["Template publishing access removed.", "Remove access for Ada"]);
+    contains_none(main(&removed), &[checked]);
+}
+
 /// Points 1 and 3: the new routes have the same checks as the others.
 #[tokio::test]
 async fn draft_activation_checks_the_person_origin_form_and_service_first() {

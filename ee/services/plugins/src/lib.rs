@@ -374,7 +374,7 @@ impl Service {
     /// Whether this person can open the app, and the state of its licence.
     /// `access` is computed from install, shipped digest, approval and grant,
     /// independently of `licence`, which the service of the app limits by.
-    pub fn app_access(&self, app: AppPlugin, credential: &[u8; 32], staff: &str) -> Outcome<Value> {
+    pub fn app_access(&self, app: AppPlugin, credential: &[u8; 32], staff: &str, template_support: bool) -> Outcome<Value> {
         self.check_app_credential(app, credential)?;
         let access = match self.open_app(app)? {
             None => false,
@@ -397,8 +397,8 @@ impl Service {
             // The receipt is valid before `expires_at`, so its last second gives the last day.
             let last_day = state.expires_at.and_then(|at| chrono::DateTime::from_timestamp(at - 1, 0));
             reply["last_day"] = last_day.map_or(Value::Null, |at| json!(at.format("%Y-%m-%d").to_string()));
-        } else {
-            reply["templates"] = json!(access && self.store.publishers(AppPlugin::Draft.package_id())?.iter().any(|id| id == staff));
+        } else if template_support && access && self.store.publishers(app.package_id())?.iter().any(|id| id == staff) {
+            reply["templates"] = true.into();
         }
         Ok(reply)
     }

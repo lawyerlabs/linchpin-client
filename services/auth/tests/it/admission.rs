@@ -1911,6 +1911,8 @@ mod draft_links {
             ("draft.template.read", Phase::Disclosure),
             ("draft.template.create", Phase::Effect),
             ("draft.template.publish", Phase::Effect),
+            ("draft.template.save", Phase::Effect),
+            ("draft.template.delete", Phase::Effect),
         ] {
             assert_eq!(decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&carol))).decision, "allow", "{op}");
             assert_eq!(decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&bob))).decision, "deny", "{op}");

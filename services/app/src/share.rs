@@ -86,13 +86,18 @@ impl HttpForward {
 
     /// As `new`, for another loopback service with its own reply bound.
     pub fn with_limit(origin: &str, limit: u64) -> Self {
+        Self::with_timeout(origin, limit, Duration::from_secs(120))
+    }
+
+    /// A loopback service whose requests can take longer than Share's default.
+    pub fn with_timeout(origin: &str, limit: u64, timeout: Duration) -> Self {
         let config = ureq::Agent::config_builder()
             // Loopback only: ignore HTTP_PROXY/ALL_PROXY from the environment.
             .proxy(None)
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(120)))
+            .timeout_global(Some(timeout))
             .build();
         Self { agent: config.into(), origin: origin.trim_end_matches('/').to_owned(), limit }
     }

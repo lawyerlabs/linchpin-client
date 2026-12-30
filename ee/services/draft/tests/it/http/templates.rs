@@ -24,7 +24,12 @@ impl Signer {
     }
     /// The body of an import request, with the manifest made to agree with `docx`.
     fn package(&self, caller: &str, docx: &[u8]) -> Value {
+        self.package_with(caller, docx, |_| {})
+    }
+
+    fn package_with(&self, caller: &str, docx: &[u8], change: impl FnOnce(&mut Value)) -> Value {
         let mut manifest: Value = serde_json::from_slice(MANIFEST).unwrap();
+        change(&mut manifest);
         let digest: String = Sha256::digest(docx).iter().map(|b| format!("{b:02x}")).collect();
         manifest["document"] = json!({"sha256": digest, "bytes": docx.len()});
         let manifest = serde_json::to_vec(&manifest).unwrap();
@@ -155,4 +160,435 @@ fn a_template_is_encrypted_at_rest_and_needs_an_active_licence_to_publish() {
     site.world().plugin = Some(PluginAccess { access: true, licence_active: false, templates: true });
     site.post(PERSON, "templates/publish", json!({"caller": PERSON, "id": template})).is(403, "licence_inactive");
     site.post(PERSON, "templates/import", signer.package(PERSON, DOCX)).is(403, "licence_inactive");
+}
+
+#[test]
+fn apply_does_not_replace_text_that_staff_typed_in_a_field_without_a_confirmation() {
+    let (site, signer) = site();
+    let template = site.import(&signer);
+    site.good(PERSON, "templates/publish", json!({"caller": PERSON, "id": template}));
+    let id = text(&site.good(PERSON, "documents/create", create_body(&template))["id"]);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(
+        STANDARD.decode(site.good(PERSON, "documents/read", json!({"id": id}))["docx"].as_str().unwrap()).unwrap(),
+    ))
+    .unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "word/document.xml" {
+            bytes = String::from_utf8(bytes).unwrap().replace("Rowan Ellery", "Rowan Ellery (note)").into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    let typed = STANDARD.encode(out.finish().unwrap().into_inner());
+    site.good(PERSON, "documents/save", json!({"id": id, "revision": 1, "kind": "manual", "docx": typed}));
+
+    let mut apply =
+        json!({"id": id, "revision": 2, "proceeding": null, "linked_proceeding": null, "details": values("Imre Vantongeren"), "kept": []});
+    let refused = site.post(PERSON, "documents/apply", apply.clone());
+    refused.is(422, "refused");
+    assert_eq!(refused.json()["error"]["reason"], "edited_fields");
+    assert_eq!(refused.json()["error"]["at"], "client_name");
+    assert!(text_of(&site.good(PERSON, "documents/read", json!({"id": id}))["docx"]).contains("(note)"));
+
+    apply["replace_edited"] = true.into();
+    site.good(PERSON, "documents/apply", apply);
+    assert!(!text_of(&site.good(PERSON, "documents/read", json!({"id": id}))["docx"]).contains("(note)"));
+}
+
+#[test]
+fn publish_checks_the_signature_again_with_the_keys_of_now() {
+    let (site, signer) = site();
+    let template = site.import(&signer);
+    // The key that signed the package is not trusted any more.
+    let site = site.restart_trusting(vec![Signer::new(8).trusted()]);
+    site.post(PERSON, "templates/publish", json!({"caller": PERSON, "id": template})).is(422, "refused");
+    assert_eq!(site.templates()[0]["published_at"], Value::Null);
+}
+
+const CONVERSION: &str = "3f6c0a52-8f1e-4a7e-9d0b-6f3b2a1c4d5e";
+
+type HostUpload = (String, Vec<u8>);
+type HostGate = (&'static str, std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>);
+
+#[derive(Clone)]
+pub(super) struct SyntheticHost {
+    package: Value,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    uploads: Arc<Mutex<std::collections::BTreeMap<String, HostUpload>>>,
+    gate: Arc<Mutex<Option<HostGate>>>,
+    drop_next_cleanup: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl linchpin_draft_service::assistant::Hosted for SyntheticHost {
+    fn call(&self, id: &str, request: linchpin_draft_service::assistant::Request<'_>) -> Option<linchpin_draft_service::assistant::Reply> {
+        use linchpin_draft_service::assistant::{Reply, Request};
+        use ureq::http::StatusCode;
+        let gate = {
+            let mut gate = self.gate.lock().unwrap();
+            let matching =
+                gate.as_ref().is_some_and(|(name, _, _)| matches!((*name, &request), ("read", Request::Read) | ("accept", Request::Accept(_))));
+            matching.then(|| gate.take().unwrap())
+        };
+        if let Some((_, started, resume)) = gate {
+            started.send(()).unwrap();
+            resume.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        }
+        let mut uploads = self.uploads.lock().unwrap();
+        let (call, status, body) = match request {
+            Request::Upload { name, docx } => {
+                if let Some((saved_name, saved_docx)) = uploads.get(id)
+                    && (saved_name != name || saved_docx != docx)
+                {
+                    return Some(Reply {
+                        status: StatusCode::CONFLICT,
+                        body: json!({"error":{"code":"conversion_exists","message":"The upload differs."}}),
+                    });
+                }
+                uploads.insert(id.to_owned(), (name.to_owned(), docx.to_vec()));
+                ("upload", StatusCode::ACCEPTED, json!({"id":id,"state":"preparing","expires_at":1800000000}))
+            }
+            Request::Read | Request::Message(_) | Request::Accept(_) if !uploads.contains_key(id) => {
+                return Some(Reply { status: StatusCode::NOT_FOUND, body: json!({"error":{"code":"not_found","message":"No conversion."}}) });
+            }
+            Request::Read => ("read", StatusCode::OK, json!({"id":id,"name":uploads[id].0,"state":"ready","revision":1,"table":{"groups":[]}})),
+            Request::Message(body) if body["revision"] != 1 => (
+                "stale_message",
+                StatusCode::CONFLICT,
+                json!({"error":{"code":"revision_conflict","message":"Read the latest table."},"unknown":"ignored"}),
+            ),
+            Request::Message(body) => {
+                assert_eq!(body["text"], "Use one group");
+                ("message", StatusCode::OK, json!({"id":id,"state":"ready","revision":2,"table":{"groups":[]}}))
+            }
+            Request::Accept(body) => {
+                assert_eq!(body, json!({"revision":2,"keep_blanks_as_text":true}));
+                ("accept", StatusCode::OK, json!({"state":"accepted","package":self.package}))
+            }
+            Request::Cancel => {
+                if self.drop_next_cleanup.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    self.calls.lock().unwrap().push("cancel_unconfirmed");
+                    return None;
+                }
+                uploads.remove(id);
+                ("cancel", StatusCode::NO_CONTENT, Value::Null)
+            }
+        };
+        self.calls.lock().unwrap().push(call);
+        Some(Reply { status, body })
+    }
+}
+
+fn assistant_site(valid: bool) -> (Site, SyntheticHost) {
+    let signer = Signer::new(7);
+    let package = signer.package(PERSON, DOCX);
+    let mut hosted = SyntheticHost {
+        package: json!({"template_json":package["manifest"],"signature_json":package["signature"],"template_docx":package["docx"]}),
+        calls: Arc::default(),
+        uploads: Arc::default(),
+        gate: Arc::default(),
+        drop_next_cleanup: Arc::default(),
+    };
+    if !valid {
+        hosted.package["signature_json"] = STANDARD.encode(b"invalid").into();
+    }
+    let site = Site::with_hosted(tempfile::tempdir().unwrap(), vec![signer.trusted()], Some(hosted.clone()));
+    site.world().plugin = PUBLISHER;
+    (site, hosted)
+}
+
+fn upload_body(text: &str, confirmed: bool) -> Value {
+    json!({"caller":PERSON,"id":CONVERSION,"name":"Synthetic template","docx":STANDARD.encode(docx_with_text(text)), "confirmed":confirmed})
+}
+
+#[test]
+fn assistant_screens_locally_and_checks_publisher_before_the_hosted_call() {
+    let (site, host) = assistant_site(true);
+    let route = "templates/conversions/upload";
+    site.post(PERSON, route, upload_body("[Test Field]", false)).is(400, "invalid_input");
+    site.world().plugin = ACTIVE;
+    site.post(PERSON, route, upload_body("[Test Field]", true)).is(403, "not_authorized");
+    site.world().plugin = PUBLISHER;
+    let refusal = site.post(PERSON, route, upload_body("Dear Rowan. $120, example@example.test, 416-555-0100, K1A 0B1.", true));
+    refusal.is(422, "upload_screening");
+    let error = refusal.json();
+    let kinds: BTreeSet<_> = error["error"]["hits"].as_array().unwrap().iter().map(|hit| hit["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, BTreeSet::from(["email", "likely_name", "money", "no_placeholder", "postal_code", "telephone"]));
+    let ordinary_control = r#"</w:t></w:r><w:sdt><w:sdtPr><w:alias w:val="Fixed wording"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>Fixed wording</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>"#;
+    let refusal = site.post(PERSON, route, upload_body(ordinary_control, true));
+    refusal.is(422, "upload_screening");
+    assert_eq!(refusal.json()["error"]["hits"][0]["kind"], "no_placeholder");
+    assert!(host.calls.lock().unwrap().is_empty());
+    let named_prompt = ordinary_control.replace("<w:text/>", "<w:text/><w:showingPlcHdr/>");
+    site.good(PERSON, route, upload_body(&named_prompt, true));
+}
+
+#[test]
+fn assistant_uses_the_seen_revision_and_only_deletes_after_a_verified_import() {
+    let (site, host) = assistant_site(true);
+    let one = json!({"caller":PERSON,"id":CONVERSION});
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    assert_eq!(site.good(PERSON, "templates/conversions/read", one.clone())["revision"], 1);
+    site.post(OWNER, "templates/conversions/read", json!({"caller":OWNER,"id":CONVERSION})).is(404, "not_found");
+    let wrong = json!({"caller":PERSON,"id":CONVERSION,"revision":5,"text":"Use one group"});
+    site.post(PERSON, "templates/conversions/message", wrong).is(409, "revision_conflict");
+    let edit = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":"Use one group"});
+    assert_eq!(site.good(PERSON, "templates/conversions/message", edit)["revision"], 2);
+    let accept = json!({"caller":PERSON,"id":CONVERSION,"revision":2,"keep_blanks_as_text":true});
+    host.drop_next_cleanup.store(true, std::sync::atomic::Ordering::Relaxed);
+    let first = site.good(PERSON, "templates/conversions/accept", accept.clone());
+    assert_eq!(first["cleanup_pending"], true);
+    let retry = site.good(PERSON, "templates/conversions/accept", accept);
+    assert_eq!(retry["id"], first["id"]);
+    assert_eq!(retry["cleanup_pending"], false);
+    assert_eq!(*host.calls.lock().unwrap(), ["upload", "read", "stale_message", "message", "accept", "cancel_unconfirmed", "cancel"]);
+    assert_eq!(site.templates().len(), 1);
+    assert!(site.templates()[0]["published_at"].is_null());
+
+    let template = text(&first["id"]);
+    site.good(PERSON, "templates/publish", json!({"caller": PERSON, "id": template}));
+    host.calls.lock().unwrap().clear();
+    site.world().plugin = ACTIVE;
+    let id = text(&site.good(PERSON, "documents/create", create_body(&template))["id"]);
+    let applied = json!({"id": id, "revision": 1, "linked_proceeding": null, "details": values("Synthetic private value"), "kept": []});
+    site.good(PERSON, "documents/apply", applied);
+    let exported = site.good(PERSON, "documents/export", json!({"id": id, "revision": 2, "format": "word"}));
+    assert!(text_of(&exported["docx"]).contains("Synthetic private value"));
+    assert!(host.calls.lock().unwrap().is_empty());
+
+    let (refused, host) = assistant_site(false);
+    refused.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    refused
+        .post(PERSON, "templates/conversions/accept", json!({"caller":PERSON,"id":CONVERSION,"revision":2,"keep_blanks_as_text":true}))
+        .is(422, "refused");
+    assert!(refused.templates().is_empty());
+    assert_eq!(*host.calls.lock().unwrap(), ["upload", "accept"]);
+}
+
+#[test]
+fn assistant_ownership_survives_restart_and_conflicting_retries() {
+    let (site, host) = assistant_site(true);
+    let route = "templates/conversions/upload";
+    let mut original = upload_body("[Original Field]", true);
+    original["name"] = "Original template".into();
+    site.good(PERSON, route, original.clone());
+
+    let Site { dir, _runtime, .. } = site;
+    drop(_runtime);
+    let site = Site::with_hosted(dir, vec![Signer::new(7).trusted()], Some(host.clone()));
+    site.world().plugin = PUBLISHER;
+    let other = json!({"caller":OWNER,"id":CONVERSION});
+    site.post(OWNER, "templates/conversions/read", other.clone()).is(404, "not_found");
+    let mut different = upload_body("[Different Field]", true);
+    different["caller"] = OWNER.into();
+    different["name"] = "Other template".into();
+    site.good(OWNER, route, different.clone());
+    different["name"] = "Conflicting retry".into();
+    site.post(OWNER, route, different).is(409, "conversion_exists");
+    assert_eq!(site.good(OWNER, "templates/conversions/read", other.clone())["name"], "Other template");
+    site.good(OWNER, "templates/conversions/cancel", other);
+    let owner = json!({"caller":PERSON,"id":CONVERSION});
+    assert_eq!(site.good(PERSON, "templates/conversions/read", owner)["name"], "Original template");
+    assert_eq!(site.good(PERSON, route, original)["id"], CONVERSION);
+}
+
+fn pause_host(host: &SyntheticHost, call: &'static str) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::SyncSender<()>) {
+    let (start, started) = std::sync::mpsc::sync_channel(1);
+    let (resume, resumed) = std::sync::mpsc::sync_channel(1);
+    *host.gate.lock().unwrap() = Some((call, start, resumed));
+    (started, resume)
+}
+
+#[test]
+fn assistant_rechecks_publisher_before_releasing_a_hosted_read() {
+    let (site, host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let (started, resume) = pause_host(&host, "read");
+    std::thread::scope(|scope| {
+        let result = scope.spawn(|| site.post(PERSON, "templates/conversions/read", json!({"caller":PERSON,"id":CONVERSION})));
+        started.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        site.world().plugin = ACTIVE;
+        resume.send(()).unwrap();
+        let refused = result.join().unwrap();
+        refused.is(403, "not_authorized");
+        assert!(!refused.body.contains("Synthetic template"));
+    });
+}
+
+#[test]
+fn assistant_cancel_cannot_race_a_local_accept_commit() {
+    let (site, host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let (started, resume) = pause_host(&host, "accept");
+    let accept = json!({"caller":PERSON,"id":CONVERSION,"revision":2,"keep_blanks_as_text":true});
+    let one = json!({"caller":PERSON,"id":CONVERSION});
+    std::thread::scope(|scope| {
+        let result = scope.spawn(|| site.good(PERSON, "templates/conversions/accept", accept));
+        started.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let blocked = site.post(PERSON, "templates/conversions/cancel", one.clone());
+        resume.send(()).unwrap();
+        blocked.is(409, "conflict");
+        assert_eq!(result.join().unwrap()["cleanup_pending"], false);
+    });
+    site.good(PERSON, "templates/conversions/cancel", one);
+    assert_eq!(*host.calls.lock().unwrap(), ["upload", "accept", "cancel", "cancel"]);
+    assert_eq!(site.templates().len(), 1);
+}
+
+#[test]
+fn a_deleted_template_version_still_opens_and_applies_in_existing_documents() {
+    let (site, signer) = site();
+    let v1 = site.import(&signer);
+    assert!(site.templates()[0]["version"].is_null());
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON, "id":v1}));
+    let old_document = text(&site.good(PERSON, "documents/create", create_body(&v1))["id"]);
+
+    let next = signer.package_with(PERSON, DOCX, |manifest| {
+        manifest["groups"][0]["fields"][0]["max_chars"] = 14.into();
+    });
+    let v2 = text(&site.good(PERSON, "templates/import", next)["id"]);
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON, "id":v2, "replaces":v1}));
+    let current = text(&site.good(PERSON, "documents/create", create_body(&v2))["id"]);
+    let templates = site.templates();
+    let previous = templates.iter().find(|row| row["id"] == v1).unwrap();
+    let latest = templates.iter().find(|row| row["id"] == v2).unwrap();
+    assert_eq!((previous["version"].as_u64(), latest["version"].as_u64()), (Some(1), Some(2)));
+    assert_eq!(previous["can_replace"], false);
+    assert_eq!(latest["can_replace"], true);
+    let v3 = site.import(&signer);
+    site.post(PERSON, "templates/publish", json!({"caller": PERSON, "id": v3, "replaces": v1})).is(409, "conflict");
+
+    let one = json!({"caller":PERSON, "id":v1});
+    site.post(PERSON, "templates/delete", one.clone()).is(409, "conflict");
+    site.world().plugin = ACTIVE;
+    site.post(PERSON, "templates/withdraw", one.clone()).is(403, "not_authorized");
+    site.post(PERSON, "templates/delete", one.clone()).is(403, "not_authorized");
+    assert_eq!(site.good(PERSON, "templates/read", one.clone())["version"], 1);
+
+    site.world().plugin = PUBLISHER;
+    site.good(PERSON, "templates/withdraw", one.clone());
+    assert!(site.good(PERSON, "templates/read", one.clone())["withdrawn_at"].is_string());
+    site.post(PERSON, "documents/create", create_body(&v1)).is(404, "not_found");
+    site.world().plugin = ACTIVE;
+    site.post(PERSON, "templates/read", one.clone()).is(404, "not_found");
+    assert_eq!(site.templates().len(), 1);
+    assert_eq!(site.templates()[0]["id"], v2);
+
+    site.world().plugin = PUBLISHER;
+    site.good(PERSON, "documents/delete", json!({"id":old_document}));
+    site.good(PERSON, "templates/delete", one.clone());
+    site.good(PERSON, "documents/recover", json!({"id":old_document}));
+    site.good(PERSON, "templates/delete", one.clone());
+    site.good(PERSON, "templates/delete", json!({"caller":PERSON, "id":v3}));
+    site.post(PERSON, "templates/read", one).is(404, "not_found");
+    assert_eq!(site.templates().len(), 1);
+
+    site.world().plugin = ACTIVE;
+    site.post(OWNER, "documents/read", json!({"id":old_document})).is(404, "not_found");
+    let old = site.good(PERSON, "documents/read", json!({"id":old_document}));
+    assert_eq!(old["document"]["template_version"], 1);
+    assert_eq!(old["firm_template"]["id"], v1);
+    assert_eq!(old["firm_template"]["version"], 1);
+    assert_eq!(old["firm_template"]["groups"][1]["label"], "Fee");
+    let copy_body = json!({"id":old_document,"revision":1,"docx":old["docx"],"sources":[]});
+    site.post(OWNER, "documents/copy", copy_body.clone()).is(404, "not_found");
+    site.world().plugin = EXPIRED;
+    site.post(PERSON, "documents/copy", copy_body.clone()).is(403, "licence_inactive");
+    site.world().plugin = ACTIVE;
+    let copy = text(&site.good(PERSON, "documents/copy", copy_body)["id"]);
+    assert_eq!(site.good(PERSON, "documents/read", json!({"id":copy}))["firm_template"], old["firm_template"]);
+    assert_eq!(site.good(PERSON, "documents/read", json!({"id":current}))["document"]["template_version"], 2);
+    let applied =
+        json!({"id":old_document, "revision":1, "proceeding":null, "linked_proceeding":null, "details":values("Imre Vantongeren"), "kept":[]});
+    let mut apply_current = applied.clone();
+    apply_current["id"] = current.into();
+    site.post(PERSON, "documents/apply", apply_current).is(422, "refused");
+    site.good(PERSON, "documents/apply", applied);
+    let export = site.good(PERSON, "documents/export", json!({"id":old_document, "revision":2, "format":"word"}));
+    assert!(text_of(&export["docx"]).contains("Imre Vantongeren"));
+
+    if let Some(older) = std::env::var_os("LINCHPIN_DRAFT_OLDER_READER") {
+        let Site { dir, _runtime, .. } = site;
+        drop(_runtime);
+        let snapshot_dir = tempfile::tempdir().unwrap();
+        let state = snapshot_dir.path().join("state");
+        assert!(std::process::Command::new("cp").arg("-a").arg(dir.path().join("state")).arg(&state).status().unwrap().success());
+        let before = snapshot(&state);
+        let config = program(snapshot_dir.path(), |_| {});
+        let mut child = std::process::Command::new(older).args(config.get_args()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("older Draft did not refuse the snapshot");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let result = child.wait_with_output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("store: store unavailable"));
+        assert_eq!(snapshot(&state), before);
+        eprintln!("older Draft refused the migrated snapshot without changing its bytes");
+    }
+}
+
+#[test]
+fn removal_requires_an_active_publisher_and_cannot_withdraw_a_pending_version() {
+    let (site, signer) = site();
+    let id = site.import(&signer);
+    let body = json!({"caller":PERSON,"id":id});
+    site.post(PERSON, "templates/withdraw", body.clone()).is(409, "conflict");
+    site.world().plugin = Some(PluginAccess { access: true, licence_active: false, templates: true });
+    site.post(PERSON, "templates/withdraw", body.clone()).is(403, "licence_inactive");
+    site.post(PERSON, "templates/delete", body.clone()).is(403, "licence_inactive");
+    site.world().plugin = PUBLISHER;
+    site.good(PERSON, "templates/publish", body.clone());
+    site.good(PERSON, "templates/withdraw", body.clone());
+    site.good(PERSON, "templates/withdraw", body);
+}
+
+#[test]
+fn repeated_removal_reclaims_space_without_disabling_the_visible_limit() {
+    let (site, signer) = site();
+    let package = signer.package(PERSON, DOCX);
+    let templates = site.dir.path().join("state/templates");
+    for _ in 0..201 {
+        let id = text(&site.good(PERSON, "templates/import", package.clone())["id"]);
+        site.good(PERSON, "templates/delete", json!({"caller":PERSON,"id":id}));
+    }
+    assert!(site.templates().is_empty());
+    assert_eq!(std::fs::read_dir(&templates).unwrap().count(), 1, "only the audit directory remains");
+    let mut first = None;
+    for _ in 0..200 {
+        let id = text(&site.good(PERSON, "templates/import", package.clone())["id"]);
+        first.get_or_insert(id);
+    }
+    let refused = site.post(PERSON, "templates/import", package.clone());
+    refused.is(422, "refused");
+    assert_eq!(refused.json()["error"]["reason"], "too_many_templates");
+    site.good(PERSON, "templates/delete", json!({"caller":PERSON,"id":first.unwrap()}));
+    site.good(PERSON, "templates/import", package);
+    assert_eq!(site.templates().len(), 200);
+}
+
+#[test]
+fn removing_an_unused_successor_keeps_the_visible_predecessor_from_forking() {
+    let (site, signer) = site();
+    let parent = site.import(&signer);
+    let child = site.import(&signer);
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON,"id":parent}));
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON,"id":child,"replaces":parent}));
+    site.good(PERSON, "templates/withdraw", json!({"caller":PERSON,"id":child}));
+    site.good(PERSON, "templates/delete", json!({"caller":PERSON,"id":child}));
+    assert!(!site.dir.path().join("state/templates").join(format!("{child}.package")).exists());
+    let retry = site.import(&signer);
+    site.post(PERSON, "templates/publish", json!({"caller":PERSON,"id":retry,"replaces":parent})).is(409, "conflict");
 }

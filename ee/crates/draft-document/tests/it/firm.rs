@@ -196,13 +196,29 @@ fn a_second_fill_changes_the_values_and_keeps_the_text_of_staff() {
     let edited = edit(&first, "</w:body>", "<w:p><w:r><w:t>Staff sentence.</w:t></w:r></w:p></w:body>");
     let mut other = values();
     other.insert("client_name".into(), json!("Imre Vantongeren"));
-    let again = package.refill(&edited, &other).unwrap();
+    let again = package.refill(&edited, &values(), &other).unwrap();
     let body = part(&again.docx, "word/document.xml");
     assert!(body.contains("Imre Vantongeren") && body.contains("Staff sentence.") && !body.contains("Rowan"));
     assert_eq!(again.absent, Vec::<String>::new());
+    // Text that staff added outside the fields is not a change of a field.
+    assert_eq!(again.edited, Vec::<String>::new());
+
+    // Text that they changed inside one is, and so the person can be warned.
+    let typed = edit(&first, "Rowan Ellery", "Rowan Ellery (note)");
+    assert_eq!(package.refill(&typed, &values(), &other).unwrap().edited, ["client_name"]);
+    // Nothing is lost if the new value is what they typed.
+    let mut typed_value = values();
+    typed_value.insert("client_name".into(), json!("Rowan Ellery (note) & <Sons>"));
+    assert_eq!(package.refill(&typed, &values(), &typed_value).unwrap().edited, Vec::<String>::new());
+
+    let formatted = edit(&first, "Rowan Ellery", "Rowan </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Ellery");
+    let same = package.refill(&formatted, &values(), &values()).unwrap();
+    assert!(same.edited.is_empty());
+    assert_eq!(part(&same.docx, "word/document.xml"), part(&formatted, "word/document.xml"));
+    assert_eq!(package.refill(&formatted, &values(), &other).unwrap().edited, ["client_name"]);
 
     let removed = edit(&first, r#"w:val="field:deposit""#, r#"w:val="staff:deposit""#);
-    assert_eq!(package.refill(&removed, &values()).unwrap().absent, ["deposit"]);
+    assert_eq!(package.refill(&removed, &values(), &values()).unwrap().absent, ["deposit"]);
 }
 
 #[test]
@@ -258,4 +274,40 @@ fn a_document_that_would_not_fill_cleanly_is_refused() {
         if name == "word/document.xml" { text.replacen("</w:body>", block, 1) } else { text }
     };
     assert_eq!(changed(around_a_paragraph, |_| {}).unwrap_err().code, "field_content");
+}
+
+#[test]
+fn many_bookmarks_and_repeated_fields_can_be_filled_and_refilled() {
+    let make = |count: usize| {
+        changed(
+            |name, text| {
+                if name != "word/document.xml" {
+                    return text;
+                }
+                let start = text.find("<w:sdt>").unwrap();
+                let end = text[start..].find("</w:sdt>").unwrap() + start + "</w:sdt>".len();
+                let control = &text[start..end];
+                let starts: String = (0..count).map(|id| format!(r#"<w:bookmarkStart w:id="{id}" w:name="Stress{id}"/>"#)).collect();
+                let ends: String = (0..count).rev().map(|id| format!(r#"<w:bookmarkEnd w:id="{id}"/>"#)).collect();
+                text.replace("</w:body>", &format!("<w:p>{starts}{}{ends}</w:p></w:body>", control.repeat(count)))
+            },
+            |_| {},
+        )
+        .unwrap()
+    };
+    for count in [1_000, 4_000] {
+        let start = std::time::Instant::now();
+        let package = make(count);
+        let checked = start.elapsed();
+        let first = package.fill(&values()).unwrap().docx;
+        let filled = start.elapsed() - checked;
+        let mut other = values();
+        other.insert("client_name".into(), json!("Imre Vantongeren"));
+        let refill_start = std::time::Instant::now();
+        let again = package.refill(&first, &values(), &other).unwrap();
+        let refill = refill_start.elapsed();
+        assert!(again.edited.is_empty());
+        assert!(part(&again.docx, "word/document.xml").matches("<w:bookmarkStart").count() >= count);
+        eprintln!("{count} bookmarks and controls: package {checked:?}, fill {filled:?}, refill {refill:?}");
+    }
 }
