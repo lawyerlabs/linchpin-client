@@ -337,6 +337,7 @@ pub fn routes_with_assistant_admin(
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
         .route("/app/admin/ai", get(ai::settings))
+        .route("/app/admin/ai/configure", post(ai::configure).layer(DefaultBodyLimit::max(512)))
         .route("/app/admin/ai/test", post(ai::test).layer(DefaultBodyLimit::max(256)))
         .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.

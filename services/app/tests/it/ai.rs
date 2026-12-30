@@ -75,6 +75,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Access(Option<Phase>);
 impl TestAccess for Access {
+    fn management_actor(&self, subject: &Secret, phase: Phase, _: linchpin_auth_client::admission::AiOperation) -> Option<String> {
+        self.actor(subject, phase)
+    }
     fn delegate(&self, _: Secret) -> Option<Secret> {
         Some(Secret::from_string("b".repeat(64)))
     }
@@ -371,10 +374,15 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
                 assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {}", "d".repeat(64)));
                 assert!(!headers.contains_key(header::COOKIE));
                 let action = body["action"]["kind"].as_str().unwrap();
+                if action == "select_model" {
+                    assert_eq!(body["action"], json!({"kind":"select_model","current":"first","model":"second"}));
+                    return Json(json!({"updated":true}));
+                }
                 assert_eq!(body, json!({"firm":PRIVATE_ASSISTANT_FIRM,"staff":ADMIN_ID,"action":{"kind":action}}));
                 match action {
                     "summary" => Json(json!({
-                        "local_configured":true, "cloud":{
+                        "local_configured":true,"local":{"models":["first","second"],"selected":"first"}, "cloud":{
+                            "connected":false,"control":"a".repeat(64),
                             "model":"gpt-4o-mini-2024-07-18","policy_revision":"unrendered-policy",
                             "price":{"revision":"unrendered-price","input_nusd":1,"output_nusd":2,"maximum_input_tokens":10,
                                      "maximum_output_tokens":10,"firm_limit_nusd":300,"staff_limit_nusd":70},
@@ -436,11 +444,24 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
     let (status, result) = private_admin_http(valid.clone(), test, "POST", &browser, "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(result.contains("The local model answered."));
+    assert!(summary.contains("Save model") && summary.contains("Connect provider"));
+    let path = "/app/admin/ai/configure";
+    let select = "kind=select_model&current=first&model=second";
+    for bad in [
+        "kind=select_model&current=first&model=invalid%2Falias",
+        "kind=select_model&current=first&model=second&model=first",
+        "kind=connect&key=never",
+    ] {
+        assert_eq!(private_admin_http(valid.clone(), path, "POST", &browser, bad).await.0, StatusCode::BAD_REQUEST);
+    }
+    let denied = app(private_admin_state(true, true, package.clone()), Some(gateway(Some(Phase::Effect))));
+    assert_eq!(private_admin_http(denied, path, "POST", &browser, select).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(private_admin_http(valid.clone(), path, "POST", &browser, select).await.0, StatusCode::OK);
     revoke.store(true, Ordering::SeqCst);
     let (status, result) = private_admin_http(valid, test, "POST", &browser, "").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!result.contains("The local model answered."));
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
     runtime.abort();
 }
 

@@ -704,6 +704,27 @@ fn register_matter_id(value: &str) -> bool {
 
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AiOperation {
+    ReadProvider,
+    ConnectProvider,
+    DisconnectProvider,
+    UpdateModel,
+    TestModel,
+}
+
+impl AiOperation {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::ReadProvider => "ai.provider.read",
+            Self::ConnectProvider => "ai.provider.connect",
+            Self::DisconnectProvider => "ai.provider.disconnect",
+            Self::UpdateModel => "ai.model.update",
+            Self::TestModel => "ai.model.test",
+        }
+    }
+}
+
 pub struct AiAdmission {
     transport: Transport,
     credential: Secret,
@@ -724,6 +745,9 @@ impl AiAdmission {
     }
 
     pub fn check_test(&self, subject: &Secret, phase: Phase) -> Result<String, AdmissionError> {
+        self.check_management(subject, phase, AiOperation::TestModel)
+    }
+    pub fn check_management(&self, subject: &Secret, phase: Phase, operation: AiOperation) -> Result<String, AdmissionError> {
         if !crate::secret::is_hex64(subject.expose()) {
             return Err(AdmissionError::Denied);
         }
@@ -732,7 +756,7 @@ impl AiAdmission {
             request_id: &request_id()?,
             audience: AI_AUDIENCE,
             product_installation_id: &self.installation,
-            operation: "ai.model.test",
+            operation: operation.wire(),
             phase,
             target: &target,
             subject_token: subject.expose(),
