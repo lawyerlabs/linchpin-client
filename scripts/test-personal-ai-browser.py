@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
             state = parse_qs(parsed.query)["state"][0]
             route.fulfill(status=302, headers={"Location": f"{origin}/app/settings/ai/openrouter/callback?state={state}&code=synthetic-code"}, body="")
         page.route("https://openrouter.ai/auth*", provider)
+        assert page.goto(origin + "/app/admin").status == 403
         page.goto(origin + "/app/settings#recordings")
         main = page.get_by_role("main")
         expect(main.locator("form")).to_have_count(0)
@@ -46,8 +47,16 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         page.keyboard.press("Enter")
         keep = page.get_by_label("Keep audio for")
         expect(keep).to_be_visible()
+        page.wait_for_load_state("load")
+        page.evaluate("document.fonts.ready")
         expect(main.get_by_text("A shorter time deletes older audio", exact=False)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        save = main.get_by_role("button", name="Save", exact=True)
+        assert keep.evaluate("""select => {
+            const field = select.getBoundingClientRect();
+            const button = select.form.querySelector('button').getBoundingClientRect();
+            return field.right <= button.left && field.top < button.bottom && field.bottom > button.top;
+        }"""), "Save must align with the retention selector"
         main.screenshot(path=args.evidence / f"recordings-{width}.png")
         (args.evidence / f"recordings-{width}.txt").write_text(main.aria_snapshot())
         page.go_back()
@@ -56,7 +65,7 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         days = "30" if keep.input_value() != "30" else "90"
         keep.select_option(days)
         with page.expect_navigation():
-            main.get_by_role("button", name="Save", exact=True).click()
+            save.click()
         expect(keep).to_have_value(days)
         main.get_by_role("link", name="Back to Settings").click()
         page.get_by_role("link", name="My AI connections", exact=True).click()

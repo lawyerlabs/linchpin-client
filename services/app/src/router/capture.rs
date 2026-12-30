@@ -150,15 +150,12 @@ fn retention_form(days: i64) -> String {
         .map(|(choice, label)| format!("<option value=\"{choice}\"{}>{label}</option>", if *choice == days { " selected" } else { "" }))
         .collect();
     format!(
-        "<form method=\"post\" action=\"{RETENTION_PAGE}\" data-guard>\
-         {field}\
-         <p>{save}</p></form>",
-        field = field(
-            "capture-retention",
-            "Keep audio for",
-            &format!("<select id=\"capture-retention\" name=\"days\" aria-describedby=\"capture-retention-help\">{other}{choices}</select>"),
-            "<p id=\"capture-retention-help\" class=\"muted\">This applies only to your recordings. A shorter time deletes older audio when you save. Transcripts stay.</p>"
-        ),
+        r#"<form method="post" action="{RETENTION_PAGE}" data-guard>
+        <div class="product-actions"><label for="capture-retention">Keep audio for</label>
+        <select id="capture-retention" name="days" aria-describedby="capture-retention-help">{other}{choices}</select>
+        {save}</div>
+        <p id="capture-retention-help" class="muted">This applies only to your recordings. A shorter time deletes older audio when you save. Transcripts stay.</p>
+        </form>"#,
         save = Button::main("Save").submit()
     )
 }
