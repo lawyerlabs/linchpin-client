@@ -20,6 +20,8 @@ mod context;
 mod matter;
 pub(super) mod mcp;
 mod personal;
+#[cfg(any(test, feature = "catalog"))]
+pub(super) use personal::example as personal_example;
 mod proposal;
 pub(super) mod synthesis;
 use std::{
@@ -255,11 +257,12 @@ pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
     app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
 }
 
-pub(super) fn personal_settings_link(token: &str) -> &'static str {
+pub(super) fn personal_settings_link(token: &str) -> String {
     if PERSONAL_AVAILABLE.try_with(|value| *value).unwrap_or(false) && AVAILABLE.try_with(|tag| *tag == session_tag(token)).unwrap_or(false) {
-        "<section><h2>Assistant</h2><p><a href=\"/app/settings/ai\">AI connections</a></p></section>"
+        let list = super::settings_list(&[("/app/settings/ai", "My AI connections", "Models and spending")]);
+        format!(r#"<section class="card"><h2>My settings</h2>{list}</section>"#)
     } else {
-        ""
+        String::new()
     }
 }
 
@@ -291,11 +294,13 @@ pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<Assistant
             if !tokio::task::spawn_blocking(move || ready(&health)).await.ok()? {
                 return None;
             }
-            let personal = path == "/app/settings" && personal::available(&state, &gateway, headers, &staff).await;
-            Some((staff.shell_tag, personal))
+            Some(staff)
         };
-        if let Ok(Some((tag, personal))) = tokio::time::timeout(Duration::from_millis(750), availability).await {
-            return AVAILABLE.scope(tag, PERSONAL_AVAILABLE.scope(personal, next.run(request))).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(750);
+        if let Ok(Some(staff)) = tokio::time::timeout_at(deadline, availability).await {
+            let personal = matches!(path, "/app/settings" | "/app/admin")
+                && tokio::time::timeout_at(deadline, personal::available(&state, &gateway, headers, &staff)).await.unwrap_or(false);
+            return AVAILABLE.scope(staff.shell_tag, PERSONAL_AVAILABLE.scope(personal, next.run(request))).await;
         }
     }
     next.run(request).await
@@ -312,6 +317,7 @@ fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstre
 struct Thread {
     profile_id: Option<String>,
     profiles: Vec<personal::PanelProfile>,
+    personal_settings: bool,
     profiles_known: bool,
     profiles_unavailable_seen: bool,
     context: Option<Arc<context::DraftContext>>,
@@ -335,6 +341,7 @@ impl Thread {
         Ok(Self {
             profile_id: None,
             profiles: Vec::new(),
+            personal_settings: false,
             profiles_known: false,
             profiles_unavailable_seen: false,
             matter: None,
@@ -356,6 +363,7 @@ impl Thread {
     fn carry_profiles(&self, target: &mut Self) {
         target.profile_id.clone_from(&self.profile_id);
         target.profiles.clone_from(&self.profiles);
+        target.personal_settings = self.personal_settings;
         target.profiles_known = self.profiles_known;
         target.profiles_unavailable_seen = self.profiles_unavailable_seen;
     }
@@ -367,7 +375,7 @@ impl Thread {
         staff: &Staff,
     ) -> Result<bool, StatusCode> {
         match personal::panel_options(state, gateway, headers, staff).await {
-            Ok((profiles, active)) => {
+            Ok((profiles, active, personal_settings)) => {
                 let changed = (self.profiles_known || self.profiles_unavailable_seen) && self.profile_id != active;
                 if changed {
                     let matter = self.matter.take();
@@ -381,6 +389,7 @@ impl Thread {
                 }
                 self.profile_id = active;
                 self.profiles = profiles;
+                self.personal_settings = personal_settings;
                 self.profiles_known = true;
                 self.profiles_unavailable_seen = false;
                 Ok(changed)
@@ -748,8 +757,13 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             )
         }
     };
+    let connections = if thread.personal_settings {
+        r#"<a href="/app/settings/ai" target="_blank" rel="noopener" aria-label="My AI connections (opens in a new tab)">My AI connections</a>"#
+    } else {
+        ""
+    };
     let profile = if thread.profiles.is_empty() {
-        String::new()
+        connections.to_owned()
     } else {
         let mut choices = String::new();
         if thread.profile_id.is_none() {
@@ -765,7 +779,7 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             ));
         }
         format!(
-            "<form method=\"post\" action=\"{PANEL}\">{fields}<input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\"><label>Connection and model <select name=\"profile_id\" required>{choices}</select></label>{}</form>",
+            "<form method=\"post\" action=\"{PANEL}\">{fields}<input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\"><label>Connection and model <select name=\"profile_id\" required>{choices}</select></label><div class=\"product-actions\">{}{connections}</div></form>",
             Button::quiet("Use connection").sends("action", "select_profile")
         )
     };
