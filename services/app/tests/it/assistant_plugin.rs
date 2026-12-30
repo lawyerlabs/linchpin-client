@@ -274,7 +274,12 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     assert_eq!(field(&corrected, "thread"), field(&answered, "thread"));
     assert_eq!(field(&corrected, "revision"), field(&answered, "revision"));
     assert_eq!(calls.lock().unwrap().len(), before);
-    let answered = corrected;
+    let long = "é".repeat(1100);
+    let oversized = submit(&corrected, "agreement-v1-p2", &long, "send");
+    let (status, answered) = ask(&app, PANEL, &oversized, &origin).await;
+    assert_eq!(status, 200);
+    assert!(answered.contains("Shorten your question") && answered.contains(&long) && answered.contains(ANSWER));
+    assert_eq!(calls.lock().unwrap().len(), before);
     *identity.0.lock().unwrap() = "22222222222222222222222222222222".into();
     let (status, other_staff) = ask(&app, PANEL, "", &origin).await;
     assert_eq!(status, 200);
