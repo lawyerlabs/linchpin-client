@@ -58,7 +58,7 @@ connection: sign-in, access, licence and the way to the pages.
   service.
 - Finance is a separate signed download. The signed firm release has no `finance`
   image. The [package format](../../../linchpin/contracts/firm-apps/app-package-v1.md)
-  and the installer are separate changes. [ADR 0015](0015-firm-container-stack.md) has
-  the rules of the installer.
+  has its rules, and [ADR 0015](0015-firm-container-stack.md) has the rules of the
+  installer. An administrator installs it with one approval in the staff app.
 - A licence can be active before the package is there. The plugin service then
   accepts the receipt, and shows Finance as not installed.

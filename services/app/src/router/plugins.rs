@@ -5,6 +5,8 @@
 //! stops at the first refusal. Saved keys, submitted keys and delegated tokens
 //! are never rendered.
 
+mod apps;
+
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
 use super::icons::{Icon, Tone, icon, state_html};
 use super::ui::{Button, Column, Message, empty, field, table};
@@ -296,6 +298,7 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/plugins/packages/{package}/keys/{secret}", post(key_save).layer(DefaultBodyLimit::max(KEY_LIMIT)))
         .route("/app/admin/plugins/packages/{package}/keys/{secret}/delete", post(key_delete_confirm).layer(small()))
         .route("/app/admin/plugins/packages/{package}/keys/{secret}/delete/confirm", post(key_delete).layer(small()))
+        .merge(apps::routes())
 }
 
 // ── request guard ────────────────────────────────────────────────────────────
@@ -646,9 +649,7 @@ impl Op {
                 },
             ),
             "not_authorized" => (StatusCode::FORBIDDEN, "The plugin service refused this request. Nothing was changed."),
-            "app_plugin_not_allowed" => {
-                (StatusCode::BAD_REQUEST, "This file is for a Linchpin app plugin. App plugins come with Linchpin and cannot be uploaded.")
-            }
+            "app_plugin_not_allowed" => (StatusCode::BAD_REQUEST, "This file is for a Linchpin app plugin. An app plugin cannot be uploaded."),
             "not_found" => (
                 StatusCode::NOT_FOUND,
                 match self {
@@ -770,6 +771,9 @@ struct Inventory {
 struct App {
     package: String,
     activation: Activation,
+    /// The server does not have the package of the app yet.
+    #[serde(default)]
+    absent: bool,
 }
 
 impl Inventory {
@@ -781,6 +785,11 @@ impl Inventory {
     /// The licence of an app; `None` when this server does not have the app.
     fn app(&self, app: AppPlugin) -> Option<Activation> {
         self.apps.iter().find(|known| known.package == app.package_id()).map(|known| known.activation)
+    }
+
+    /// The app is a separate download, and the server does not have it.
+    fn lacks(&self, app: AppPlugin) -> bool {
+        self.apps.iter().any(|known| known.package == app.package_id() && known.absent)
     }
 
     /// False for an app that is not set up on this server.
@@ -1214,7 +1223,10 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
         packages: inventory.packages,
         apps: inventory.apps.into_iter().map(|app| App { activation: Activation::Unavailable, ..app }).collect(),
     });
-    let notice = Message::info(&html_escape(&message)).focused().to_string();
+    let mut notice = Message::info(&html_escape(&message)).focused().to_string();
+    if let Some(app) = app.filter(|app| status == StatusCode::OK && current.lacks(*app)) {
+        notice += &apps::link(app, false);
+    }
     installed_page(&admin, &current, true, status, &notice).await
 }
 
@@ -1334,7 +1346,7 @@ fn catalogue_section(catalogue: Option<&Result<Arc<Index>, Unavailable>>, invent
     format!("<section class=\"card\" aria-labelledby=\"h-catalogue\"><h2 id=\"h-catalogue\">Linchpin catalogue</h2>{content}</section>")
 }
 
-/// An app comes with Linchpin, so it is not an upload or a catalogue entry.
+/// An app comes with Linchpin or is a separate download, so it is not an upload or a catalogue entry.
 async fn app_section(admin: &Admin, inventory: &Inventory, app: AppPlugin) -> String {
     let Some(licence) = inventory.app(app) else { return String::new() };
     let (id, package, Words { name, purpose, .. }) = (app.name(), app.package_id(), words(app));
@@ -1348,6 +1360,8 @@ async fn app_section(admin: &Admin, inventory: &Inventory, app: AppPlugin) -> St
                 state_label(if installed.is_some() { "New version" } else { detail.state.label() }),
             ]],
         ),
+        _ if inventory.lacks(app) && licence == Activation::Active => apps::link(app, false),
+        _ if inventory.lacks(app) => String::new(),
         (None, Some(_)) => format!("<p>{name} is installed. <a href=\"{PACKAGES}/{package}\">Open {name}</a></p>"),
         (None, None) => {
             Message::info(&format!("{name} cannot be installed now. Ask the person who installed Linchpin to check {name} on the server."))
@@ -1355,9 +1369,15 @@ async fn app_section(admin: &Admin, inventory: &Inventory, app: AppPlugin) -> St
         }
     };
     let notice = if installed.is_some() { String::new() } else { app_notice(app, licence, false, false) };
+    let (origin, update) = if apps::is_separate(app) {
+        let update = if inventory.lacks(app) || licence != Activation::Active { String::new() } else { apps::link(app, true) };
+        ("is a separate download for a firm with a licence", update)
+    } else {
+        ("comes with Linchpin", String::new())
+    };
     format!(
         "<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>\
-         <p>{name} comes with Linchpin. Staff use it to {purpose}.</p>{notice}{content}</section>"
+         <p>{name} {origin}. Staff use it to {purpose}.</p>{notice}{content}{update}</section>"
     )
 }
 
@@ -1605,8 +1625,12 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 
 /// Where this exact version comes from.
 async fn source(admin: &Admin, package: &str, digest: &str) -> &'static str {
-    if app_of(package).is_some() {
-        return "Source: made and signed by Linchpin. It comes with your version of Linchpin. This is not an approval.";
+    match app_of(package) {
+        Some(app) if apps::is_separate(app) => {
+            return "Source: made and signed by Linchpin. It is a separate download for your licence. This is not an approval.";
+        }
+        Some(_) => return "Source: made and signed by Linchpin. It comes with your version of Linchpin. This is not an approval.",
+        None => {}
     }
     match admin.catalogue().await {
         Some(Ok(index)) if index.find(digest).is_some() => "Source: signed Linchpin catalogue. This is not an approval.",

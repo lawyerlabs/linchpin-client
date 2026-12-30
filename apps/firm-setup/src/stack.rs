@@ -44,6 +44,7 @@ use crate::{
 };
 
 pub mod apps;
+pub mod installer;
 #[cfg(test)]
 mod tests;
 
@@ -116,7 +117,13 @@ exec /opt/linchpin/bin/share-server serve \
 "#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
 /// other folders each hold the plain-text key of one plugin in memory.
-const NOT_COPIED: [(&str, &str); 3] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key"), ("plugins", "/instance/legalx-key")];
+const NOT_COPIED: [(&str, &str); 4] = [
+    ("plugins", "/instance/vault-key"),
+    ("plugins", "/instance/canlii-key"),
+    ("plugins", "/instance/legalx-key"),
+    // The signed packages that the staff app downloaded. It can download them again.
+    ("app", "/instance/app-downloads"),
+];
 
 type VerifyPackage = fn(&[u8]) -> Result<Package, linchpin_app_package::Error>;
 

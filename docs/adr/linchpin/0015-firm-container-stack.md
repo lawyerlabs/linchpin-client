@@ -458,6 +458,11 @@ This replaces Decision 8. Where this record gives a task to the setup app, the t
 4. The guided setup makes the network, the settings and the folders in advance. An installation thus restarts no
    Linchpin service.
 5. A release update checks that each installed app supports the new release before a service stops.
+6. An administrator can install an app from the staff app. The staff app downloads the packages and writes a
+   request. The installer, `linchpin-stack serve`, runs on the server as a systemd service and installs the app.
+   No container can control Docker.
+7. The installer has no network. It accepts only the name of an app and the digests of the packages that the
+   administrator approved. It checks the signature, the revision and the images itself.
 
 ### Consequences
 
@@ -465,3 +470,7 @@ This replaces Decision 8. Where this record gives a task to the setup app, the t
 - The guided backup does not have the data of the apps.
 - The network has the `isolated` gateway mode, so an app cannot reach a program of the computer. This needs Docker
   Engine 28. `linchpin-stack` already needs 28.1 to read one platform of an image.
+- A staff app that an attacker controls can ask for a package. It can only get one that Linchpin signed, that is
+  not older than the installed one, and that supports this release.
+- The installer can control Docker, so it can control the server. It has the same rights as the person who
+  installs a release. A firm that does not want it uses the commands.

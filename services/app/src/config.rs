@@ -76,6 +76,19 @@ pub struct Config {
     /// Finance in the browser. Without it, the menu does not show Finance.
     #[serde(default)]
     pub finance: Option<FinanceConfig>,
+    /// Installation of a separate app from the Plugins pages. It also needs `licence`.
+    #[serde(default)]
+    pub installer: Option<InstallerConfig>,
+}
+
+/// The two folders between this program and the installer on the firm's server.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerConfig {
+    /// This program writes the signed packages and its request here.
+    pub downloads_dir: PathBuf,
+    /// Only the installer writes here.
+    pub status_dir: PathBuf,
 }
 
 /// Finance: the Finance service's loopback listener, and its credential.

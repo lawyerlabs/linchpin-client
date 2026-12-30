@@ -94,8 +94,24 @@ fn build_licence(config: &Config) -> Result<Option<router::LicenceState>, String
     }
     let cred = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
     let fingerprint = cred.fingerprint.clone();
-    let authority = HttpLicenceAuthority::new(lc.origin.trim_end_matches('/').to_owned(), lc.deployment_id.clone(), cred);
-    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint }))
+    let origin = lc.origin.trim_end_matches('/').to_owned();
+    let installer = config.installer.as_ref().map(|folders| {
+        // Each holder of the credential has its own copy, so that each one is erased.
+        let own = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
+        let (downloads, answers) = (folders.downloads_dir.clone(), folders.status_dir.clone());
+        let deployment = lc.deployment_id.clone();
+        Ok::<_, String>(Arc::new(linchpin_app::installer::Installer::new(
+            downloads,
+            answers,
+            origin.clone(),
+            deployment,
+            own,
+            linchpin_app_package::KEYS,
+        )))
+    });
+    let installer = installer.transpose()?;
+    let authority = HttpLicenceAuthority::new(origin, lc.deployment_id.clone(), cred);
+    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint, installer }))
 }
 
 fn build_convert(config: &Config) -> Result<Option<linchpin_app::convert::Convert>, String> {

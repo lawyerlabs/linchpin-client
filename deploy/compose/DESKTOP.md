@@ -182,7 +182,7 @@ Setup puts the signed Draft package from the image in `data/draft-package/`.
 ### Add Finance
 
 Finance and the Register are separate signed downloads. They are not in the release or in this setup.
-[Apps](RELEASE.md#apps) shows how to install them. Setup makes their network, settings and folders,
+[Apps](RELEASE.md#apps) shows how to install them with a button in the staff app, or with commands. Setup makes their network, settings and folders,
 also if the firm never installs them. The service `app-gate` is the only way between Linchpin and an app.
 
 ### Use the CanLII plugin

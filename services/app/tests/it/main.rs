@@ -14,6 +14,7 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 mod ai;
+mod app_install;
 mod assistant;
 mod capture;
 mod chat;
@@ -1834,7 +1835,7 @@ impl PlanExchange for StubPlanLicence {
 }
 
 fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> AppState {
-    let licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into() }));
+    let licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into(), installer: None }));
     AppState {
         bridge: Arc::new(Stub(true)),
         expected_hostname: Arc::from(HOST),
@@ -2860,7 +2861,7 @@ mod sign_relay {
         let dir = sign_drafts::Dir::new();
         let (mut app, _, firm) = mount(Err(FirmError::NotSent), &dir);
         let authority = Arc::new(Authority(answer, Mutex::new(0)));
-        app.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: "test".into() }));
+        app.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: "test".into(), installer: None }));
         let package = serde_json::json!({"signing_order": order, "recipients": [{"email": "a@example.invalid"}, {"email": "b@example.invalid"}]});
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
@@ -4837,7 +4838,7 @@ mod people {
 fn hosted_plan_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> AppState {
     let (mut app, _, _) = sign_relay::state(Err(linchpin_app::firm_sign::FirmError::NotSent));
     app.plan = Some(plan);
-    app.licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into() }));
+    app.licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into(), installer: None }));
     app
 }
 

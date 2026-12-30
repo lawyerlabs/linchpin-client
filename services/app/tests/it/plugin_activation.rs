@@ -82,7 +82,7 @@ impl Activation {
         let authority =
             Arc::new(Authority { receipt: Mutex::new(token("first")), calls: AtomicUsize::new(0), error: Mutex::new(None), wire: desk.wire.clone() });
         let mut state = desk.state(make_state(true));
-        state.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: CREDENTIAL.into() }));
+        state.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: CREDENTIAL.into(), installer: None }));
         Self { desk, state, authority, path }
     }
     async fn post(&self, action: &str, body: &str) -> Seen {

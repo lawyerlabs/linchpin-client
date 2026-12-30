@@ -43,7 +43,7 @@ impl Fixture {
     }
 
     /// Put one revision of both packages in the download folder.
-    fn download(&self, revision: u64) {
+    pub(in super::super) fn download(&self, revision: u64) {
         // The guided setup makes the other folders.
         for name in [
             "downloads",
@@ -63,11 +63,11 @@ impl Fixture {
     }
 
     fn install_finance(&self, revision: u64) -> Result<(), Error> {
-        self.stack.install_app(&self.path("downloads"), &format!("linchpin.finance {revision}.0.0"))
+        self.stack.install_app(&self.path("downloads"), PackageId::Finance, Approved::Title(&format!("linchpin.finance {revision}.0.0")))
     }
 
     /// Finance 1 and Register 1 run, and each one has data.
-    fn with_finance() -> Self {
+    pub(in super::super) fn with_finance() -> Self {
         let fixture = Self::installed();
         fixture.download(1);
         assert_eq!(fixture.install_finance(1), Ok(()));
@@ -78,7 +78,7 @@ impl Fixture {
         fixture
     }
 
-    fn assert_apps(&self, revision: u64) {
+    pub(in super::super) fn assert_apps(&self, revision: u64) {
         assert_eq!(self.stack.check().map(drop), Ok(()));
         for app in PackageId::ALL {
             assert_eq!(self.read(&format!("fake.app-{}", app.name())).trim(), image_of(app, revision));
@@ -221,7 +221,7 @@ fn a_package_that_cannot_be_used_changes_nothing() {
         let mut package = description(PackageId::Finance, 2);
         change(&mut package);
         fixture.put(PackageId::Finance, &package);
-        let error = fixture.stack.install_app(&fixture.path("downloads"), approved).unwrap_err();
+        let error = fixture.stack.install_app(&fixture.path("downloads"), PackageId::Finance, Approved::Title(approved)).unwrap_err();
         fixture.assert_apps(1);
         error
     };
@@ -238,7 +238,7 @@ fn a_package_that_cannot_be_used_changes_nothing() {
     let unsigned = Error::Package("its file is not a signed package");
     fixture.download(2);
     fixture.write("downloads/finance.json", &fixture.read("downloads/finance.json").replace("2.0.0", "2.0.1"));
-    assert_eq!(fixture.stack.install_app(&fixture.path("downloads"), "linchpin.finance 2.0.1"), Err(unsigned));
+    assert_eq!(fixture.stack.install_app(&fixture.path("downloads"), PackageId::Finance, Approved::Title("linchpin.finance 2.0.1")), Err(unsigned));
     // One signed package cannot take the place of another.
     fixture.download(2);
     fs::copy(fixture.path("downloads/register.json"), fixture.path("downloads/finance.json")).unwrap();
@@ -393,7 +393,7 @@ fn an_app_can_be_removed_after_its_key_was_removed() {
     let stack = Stack { docker: fixture.stack.docker.clone(), verify: fixture.stack.verify, ..stack };
     assert_eq!(stack.apps().unwrap().len(), 2);
     fixture.download(2);
-    assert!(stack.install_app(&fixture.path("downloads"), "linchpin.finance 2.0.0").is_err());
+    assert!(stack.install_app(&fixture.path("downloads"), PackageId::Finance, Approved::Title("linchpin.finance 2.0.0")).is_err());
     assert_eq!(stack.remove_app(PackageId::Finance), Ok(()));
 }
 

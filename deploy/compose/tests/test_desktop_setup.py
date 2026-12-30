@@ -408,6 +408,9 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual(finance["plugins_origin"], f"http://{plugins['listen']}")
         self.assertEqual(finance["register_origin"], f"http://{register['listen']}")
         self.assertEqual(register["products"]["finance"]["origin"], app["origin"])
+        # The staff app downloads to one folder, and the installer on the computer answers in the other one.
+        folders_of_installer = {"downloads_dir": "/instance/app-downloads", "status_dir": "/instance/app-status"}
+        self.assertEqual(self.app()["installer"], folders_of_installer)
         # No manifest: the app is not installed. The plugin service starts without it.
         self.assertEqual(plugins["finance"]["manifest_file"], "/instance/app-packages/finance/manifest.json")
         secrets = {}

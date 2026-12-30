@@ -112,6 +112,39 @@ Finance and the Register are apps. The signed release does not have them. A firm
 
 You need a stack of the [guided setup](DESKTOP.md) with an installed and healthy release, and a licence that includes the app. If an older version of setup made the stack, run setup again first. Run the tool as the owner of the stack folder.
 
+There are two ways to install an app: with a button in the staff app, or with commands.
+
+### Install an app with the button
+
+The staff app downloads the packages. The installer, a service on the server, checks and installs them. Start the installer one time for each stack:
+
+1. Put `linchpin-stack` in a folder that it can stay in, for example `/usr/local/bin`.
+2. Make the systemd unit and read it. The command changes nothing:
+
+   ```sh
+   linchpin-stack installer-unit <stack folder>
+   ```
+
+   > **Warning:** The service can control Docker, and thus this server. Continue only if the unit has the correct owner and stack folder.
+
+3. Install the unit and start it:
+
+   ```sh
+   linchpin-stack installer-unit <stack folder> | sudo tee /etc/systemd/system/linchpin-installer.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now linchpin-installer
+   ```
+
+4. In the staff app, an administrator opens **Settings** > **Manage plugins** > **Available**, and selects **Review and install Finance**.
+5. Read the version and what the app can reach. Select **Approve and install**. This also approves and enables Finance.
+6. Choose who can use Finance.
+
+The installer has no network, in or out. It reads one request file from `data/app-downloads/`, and does the same checks as `app-install`. The staff app cannot write its answer in `data/app-status/`. Two stacks on one server need two units with different names.
+
+If the computer stops during an installation, the installer runs `recover` when it starts. Use `journalctl -u linchpin-installer` if the page says that the installer does not run.
+
+### Install an app with commands
+
 1. Download the app and the packages that it needs. The download folder must not be in the stack folder:
 
    ```sh

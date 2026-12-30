@@ -31,6 +31,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
+linchpin-app-package = { path = "../../crates/app-package" }
 linchpin-assistant = { path = "../../ee/crates/assistant" }
 linchpin-draft-contract = { path = "../../ee/crates/draft-contract" }
 linchpin-guard = { workspace = true }

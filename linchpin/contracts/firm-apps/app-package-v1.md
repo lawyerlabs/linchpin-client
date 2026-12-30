@@ -81,6 +81,19 @@ The image must have `/bin/bash`, because the health check opens the port of the 
 4. Before an installation, refuse a withdrawn package, another host contract, and a revision below the highest one that
    this computer accepted.
 
+## Request to the installer
+
+The staff app and `linchpin-stack serve` of one computer speak through two folders. Each one writes only its own folder.
+
+- `app-downloads/request.json` has `id` (64 new random hexadecimal characters for each request), `app` (`finance`),
+  `package` (the SHA-256 of the signed file that the administrator approved) and `needs` (the same for each package that
+  the app needs). Another member is refused. The packages are beside it.
+- `app-status/status.json` has `seen` (seconds since 1970), `request` (the last `id`), `state` (`waiting`, `installing`,
+  `installed` or `failed`), `reason` and `installed` (`app`, `version` and `revision` of each app).
+
+The installer trusts nothing in the first folder except a correct signature. It ignores a file that
+is older than 5 minutes, and the `id` that it did last.
+
 ## Fixture
 
 `fixtures/app-package-v1-vectors.json` has good and bad envelopes. The public test seed (32 copies of byte 42) signs

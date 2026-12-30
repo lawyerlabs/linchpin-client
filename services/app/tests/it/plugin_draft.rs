@@ -178,7 +178,7 @@ impl Office {
             forward: line.clone(),
         }));
         state.members = Some(Arc::new(Directory));
-        state.licence = Some(Arc::new(LicenceState { authority: licensing.clone(), fingerprint: "synthetic".into() }));
+        state.licence = Some(Arc::new(LicenceState { authority: licensing.clone(), fingerprint: "synthetic".into(), installer: None }));
         Self { dir, state, line, licensing }
     }
     /// An active Draft that Ada can use, without External Plugins.
@@ -577,7 +577,10 @@ async fn finance_is_activated_approved_and_given_to_staff_like_draft() {
     let home = f.get(HOME).await;
     contains_all(main(&home), &["Finance is not activated.", "Activate or renew Finance", "Finance has its own licence."]);
     contains_none(main(&home), &["Draft"]);
-    contains_all(main(&f.get(AVAILABLE).await), &["Finance comes with Linchpin. Staff use it to keep the books of the firm.", &version]);
+    contains_all(
+        main(&f.get(AVAILABLE).await),
+        &["Finance is a separate download for a firm with a licence. Staff use it to keep the books of the firm.", &version],
+    );
 
     // The service refuses the receipt of another module.
     *f.licensing.1.lock().unwrap() = Ok(receipt("draft", 1, 300));

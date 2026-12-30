@@ -247,6 +247,8 @@ pub struct LicenceState {
     pub authority: Arc<dyn LicenceAuthority>,
     /// First 16 hex chars of SHA-256(credential) for operator display.
     pub fingerprint: String,
+    /// `None` when the stack has no folders for the installer.
+    pub installer: Option<Arc<crate::installer::Installer>>,
 }
 
 /// Browser Sign wiring: Auth admission, hosted firm relay and page module.

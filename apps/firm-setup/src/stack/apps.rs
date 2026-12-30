@@ -88,6 +88,15 @@ struct Host {
     gate: String,
 }
 
+/// What a person approved.
+#[derive(Clone, Copy)]
+pub enum Approved<'a> {
+    /// The title of the app. The person made the download folder, so its other packages are also approved.
+    Title(&'a str),
+    /// The SHA-256 of the file of the app, and of each file that it needs.
+    Files { app: &'a str, needs: &'a [String] },
+}
+
 /// A change that is not complete.
 #[derive(Deserialize, Serialize)]
 struct Pending {
@@ -150,12 +159,16 @@ impl Stack {
 
     /// Install an app from a download folder, or replace the installed version. If the app needs a
     /// Register that is absent or too old, the Register in the folder is installed first.
-    pub fn install_app(&self, folder: &Path, approved: &str) -> Result<(), Error> {
+    ///
+    /// It accepts only the packages that a person approved.
+    pub fn install_app(&self, folder: &Path, app: PackageId, approved: Approved<'_>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let (release, host) = self.app_host()?;
-        let app = approved.split(' ').next().and_then(PackageId::parse).ok_or(Error::NotApproved)?;
         let (envelope, package) = self.accept(folder, app)?;
-        if package.title() != approved {
+        if !match approved {
+            Approved::Title(title) => package.title() == title,
+            Approved::Files { app, .. } => linchpin_app_package::sha256_hex(&envelope) == app,
+        } {
             return Err(Error::NotApproved);
         }
         let mut wanted = vec![];
@@ -164,6 +177,9 @@ impl Stack {
                 let (envelope, package) = self.accept(folder, *other)?;
                 if package.revision < *lowest {
                     return Err(Error::Package("the package that it needs is too old"));
+                }
+                if matches!(approved, Approved::Files { needs, .. } if !needs.contains(&linchpin_app_package::sha256_hex(&envelope))) {
+                    return Err(Error::NotApproved);
                 }
                 wanted.push((envelope, package));
             }
@@ -592,7 +608,7 @@ impl Stack {
         self.app_records().join(app.name())
     }
 
-    fn record_of(&self, app: PackageId) -> PathBuf {
+    pub(super) fn record_of(&self, app: PackageId) -> PathBuf {
         self.app_folder(app).join(INSTALLED)
     }
 }
@@ -676,7 +692,7 @@ fn check_data(data: &Data) -> Result<(), Error> {
 }
 
 /// Open a file in a folder that another program can change. A link or a pipe is refused, and does not block.
-fn open_file(path: &Path) -> Result<File, Error> {
+pub(super) fn open_file(path: &Path) -> Result<File, Error> {
     let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed();
     let file = OpenOptions::new().read(true).custom_flags(flags).open(path).map_err(|_| Error::Package("its file is absent"))?;
     if file.metadata().is_ok_and(|metadata| metadata.is_file()) { Ok(file) } else { Err(Error::Package("its file is absent")) }

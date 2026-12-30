@@ -182,6 +182,9 @@ services:
       - ./data/app-config:/instance/config:ro
       - ./data/mail-config:/instance/mail:ro
       - ./data/app-state:/instance/app-state
+      # The app leaves the packages that an administrator approved. The installer on this computer answers.
+      - ./data/app-downloads:/instance/app-downloads
+      - ./data/app-status:/instance/app-status:ro
 
   # External Plugins. It starts after setup, and an administrator activates it in the app.
   plugins:
@@ -335,6 +338,8 @@ services:
       - ./data/draft-package:/instance/draft-package
       - ./data/apps:/instance/apps
       - ./data/app-packages:/instance/app-packages
+      - ./data/app-downloads:/instance/app-downloads
+      - ./data/app-status:/instance/app-status
       - ./data/setup-data:/instance/setup
       - staff-socket:/run/linchpin-tailscale:ro
       - share-socket:/run/linchpin-share-tailscale:ro

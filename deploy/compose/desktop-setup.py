@@ -41,8 +41,11 @@ CANLII, LEGALX = "canlii", "legalx"
 # The settings and the data of the apps that a firm downloads separately, and their signed manifests.
 # Setup always prepares them. linchpin-stack adds an app later, and changes no setting of Linchpin.
 APPS, APP_PACKAGES = Path("/instance/apps"), Path("/instance/app-packages")
+# The staff app downloads an app to the first folder. The installer on this computer answers in the second one.
+APP_DOWNLOADS, APP_STATUS = Path("/instance/app-downloads"), Path("/instance/app-status")
 # The services write to these. Setup only makes them private.
-SERVICE_FOLDERS = (*(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package")), APPS, APP_PACKAGES)
+SERVICE_FOLDERS = (*(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package")),
+                   APPS, APP_PACKAGES, APP_DOWNLOADS, APP_STATUS)
 # The signed Draft package of this image, and the folder where the plugin service reads it.
 SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
@@ -747,6 +750,7 @@ def configure_apps(connection, plugins_origin):
     })
     update_app(finance={"origin": finance_origin,
                         "credential_file": credential(APP / "finance-staff.credential", audience, connection["auth_installation_id"])})
+    update_app(installer={"downloads_dir": str(APP_DOWNLOADS), "status_dir": str(APP_STATUS)})
     (PLUGINS_STATE / "finance-receipt").mkdir(exist_ok=True)
     return {"receipt_file": "/instance/state/finance-receipt/module.lm1",
             "manifest_file": f"{APP_PACKAGES}/finance/manifest.json",

@@ -10,6 +10,7 @@ use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
 pub mod download;
+pub mod request;
 
 const DOMAIN: &[u8] = b"linchpin-app-package-v1\0";
 pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
