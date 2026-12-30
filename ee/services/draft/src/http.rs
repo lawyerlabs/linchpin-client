@@ -313,8 +313,8 @@ fn ok(value: Value) -> Outcome<Reply> {
 enum Size {
     /// IDs and revisions only.
     Small,
-    /// Small, but the reply holds a DOCX or form values.
-    SmallWithLargeReply,
+    /// Small request with large document processing or a large reply.
+    SmallWithLargeWork,
     Values,
     Docx,
 }
@@ -322,7 +322,7 @@ enum Size {
 impl Size {
     fn limit(self) -> usize {
         match self {
-            Self::Small | Self::SmallWithLargeReply => 1024,
+            Self::Small | Self::SmallWithLargeWork => 1024,
             Self::Values => MAX_VALUES_BYTES + 1024,
             Self::Docx => MAX_DOCX_BYTES.div_ceil(3) * 4 + MAX_SOURCES_BYTES + 1024,
         }
@@ -337,23 +337,23 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/staff/v1/owners", route(Size::Small, owners))
         .route("/staff/v1/templates/import", route(Size::Docx, template_import))
         .route("/staff/v1/templates/list", route(Size::Small, template_list))
-        .route("/staff/v1/templates/read", route(Size::SmallWithLargeReply, template_read))
-        .route("/staff/v1/templates/publish", route(Size::Small, template_publish))
+        .route("/staff/v1/templates/read", route(Size::SmallWithLargeWork, template_read))
+        .route("/staff/v1/templates/publish", route(Size::SmallWithLargeWork, template_publish))
         .route("/staff/v1/documents/create", route(Size::Values, document_create))
         .route("/staff/v1/documents/copy", route(Size::Docx, document_copy))
         .route("/staff/v1/documents/list", route(Size::Small, document_list))
-        .route("/staff/v1/documents/read", route(Size::SmallWithLargeReply, document_read))
+        .route("/staff/v1/documents/read", route(Size::SmallWithLargeWork, document_read))
         .route("/staff/v1/documents/save", route(Size::Docx, document_save))
         .route("/staff/v1/documents/apply", route(Size::Values, document_apply))
         .route("/staff/v1/documents/keep-values", route(Size::Small, document_keep_values))
-        .route("/staff/v1/documents/export", route(Size::SmallWithLargeReply, document_export))
+        .route("/staff/v1/documents/export", route(Size::SmallWithLargeWork, document_export))
         .route("/staff/v1/documents/delete", route(Size::Small, document_delete))
         .route("/staff/v1/documents/recover", route(Size::Small, document_recover))
-        .route("/staff/v1/documents/versions/read", route(Size::SmallWithLargeReply, version_read))
+        .route("/staff/v1/documents/versions/read", route(Size::SmallWithLargeWork, version_read))
         .route("/staff/v1/documents/versions/restore", route(Size::Small, version_restore))
         .route("/staff/v1/proceedings/create", route(Size::Values, proceeding_create))
         .route("/staff/v1/proceedings/list", route(Size::Small, proceeding_list))
-        .route("/staff/v1/proceedings/read", route(Size::SmallWithLargeReply, proceeding_read))
+        .route("/staff/v1/proceedings/read", route(Size::SmallWithLargeWork, proceeding_read))
         .route("/staff/v1/proceedings/save", route(Size::Values, proceeding_save))
         .route("/staff/v1/proceedings/delete", route(Size::Small, proceeding_delete))
         .route("/staff/v1/proceedings/recover", route(Size::Small, proceeding_recover))

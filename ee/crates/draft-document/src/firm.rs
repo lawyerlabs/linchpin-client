@@ -60,6 +60,8 @@ struct Control {
     prefix: String,
     /// The formatting of the first run.
     run_props: String,
+    mixed_formatting: bool,
+    keep_content: bool,
     bookmark_starts: String,
     bookmark_ends: String,
 }
@@ -182,12 +184,13 @@ impl Package {
         let after = self.manifest.text(values).map_err(FillError::Values)?.text;
         let keys: BTreeMap<_, _> = self.manifest.fields().map(|field| (field_tag(&field.key), &field.key)).collect();
         let mut edited = BTreeSet::new();
-        for story in &stories {
+        for story in &mut stories {
             let xml = story.xml.strip_prefix(BOM).unwrap_or(&story.xml);
-            for control in &story.controls {
+            for control in &mut story.controls {
                 let Some(&key) = keys.get(&control.tag) else { continue };
                 let now = xml.get(control.content.clone()).and_then(content_text);
-                if now.is_none_or(|now| before.get(key) != Some(&now) && after.get(key) != Some(&now)) {
+                control.keep_content = control.placeholder_flag.is_none() && now.as_ref().is_some_and(|now| after.get(key) == Some(now));
+                if !control.keep_content && (control.mixed_formatting || now.as_ref().is_none_or(|now| before.get(key) != Some(now))) {
                     edited.insert(key.clone());
                 }
             }
@@ -340,6 +343,7 @@ fn content_text(content: &str) -> Option<String> {
                 match name.as_str() {
                     "tab" if open.last().is_some_and(|parent| parent == "r") => out.push('\t'),
                     "br" | "cr" => out.push('\n'),
+                    "softHyphen" => out.push('\u{ad}'),
                     "noBreakHyphen" => out.push('\u{2011}'),
                     _ => {}
                 }
@@ -364,6 +368,9 @@ impl Story {
         };
         let mut edits: Vec<(Range<usize>, String)> = Vec::new();
         for c in &self.controls {
+            if c.keep_content {
+                continue;
+            }
             // `open` accepted each tag, and the manifest gives each field a text.
             let Some(value) = text.get(&c.tag) else { continue };
             if let Some(flag) = &c.placeholder_flag {
@@ -473,6 +480,7 @@ struct Inside {
     depth: usize,
     runs: usize,
     placeholder_style: Option<Range<usize>>,
+    next_run_props: Option<Range<usize>>,
 }
 
 fn scan(xml: &str, part: &str) -> Result<Scan, Refused> {
@@ -584,7 +592,7 @@ impl Scanner<'_> {
         control.prefix = e.name().into_inner().strip_suffix("sdtContent").unwrap_or_default().to_owned();
         // An open bookmark is marked once, so many controls and bookmarks stay fast.
         self.out.marked_bookmarks.extend(std::mem::take(&mut self.bookmarks).into_values());
-        self.inside = Some(Inside { control, depth: self.open.len() + 1, runs: 0, placeholder_style: None });
+        self.inside = Some(Inside { control, depth: self.open.len() + 1, runs: 0, placeholder_style: None, next_run_props: None });
         Ok(())
     }
 
@@ -683,6 +691,11 @@ impl Inside {
                     Some(style) => format!("{}{}", &xml[range.start..style.start], &xml[style.end..range.end]),
                     None => xml[range].to_owned(),
                 };
+            }
+            "rPr" if level == 1 => self.next_run_props = Some(range),
+            "r" if level == 0 && self.runs > 1 => {
+                let props = self.next_run_props.take().map_or("", |at| &xml[at]);
+                self.control.mixed_formatting |= props != self.control.run_props;
             }
             _ => {}
         }

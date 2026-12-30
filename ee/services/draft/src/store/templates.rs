@@ -7,7 +7,7 @@
 
 use chrono::{DateTime, Utc};
 use linchpin_draft_contract::Values;
-use linchpin_draft_contract::firm::{MAX_DOCX_BYTES, MAX_MANIFEST_BYTES, TrustedKey};
+use linchpin_draft_contract::firm::{MAX_DOCX_BYTES, MAX_MANIFEST_BYTES, Manifest, TrustedKey};
 use linchpin_draft_document::firm::{FillError, FilledDocument, Package, Section};
 use linchpin_sealed_store as sealed;
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,8 @@ impl Store {
                 return Err(Error::refused("no_trusted_key"));
             }
             let files = self.read_package(id)?;
-            Package::open(&files.manifest, &files.signature, &files.docx, keys).map_err(package_refused)?;
+            // The immutable package passed the document checks at import.
+            Manifest::read(&files.manifest, &files.signature, &files.docx, keys).map_err(package_refused)?;
             record.published_by = Some(*person);
             record.published_at = Some(self.now());
             self.write_record(&record)
