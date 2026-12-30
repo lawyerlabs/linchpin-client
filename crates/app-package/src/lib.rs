@@ -25,10 +25,15 @@ pub const HOST_CONTRACT: u64 = 1;
 /// A key ID and an Ed25519 public key.
 pub type Key = (&'static str, [u8; 32]);
 
-/// The keys that this build trusts. The operator has not made the package key, so a normal build
-/// accepts no package.
+/// The keys that this build trusts. The rules are in `docs/operations/release-signing-keys.md`.
 #[cfg(not(feature = "synthetic"))]
-pub const KEYS: &[Key] = &[];
+pub const KEYS: &[Key] = &[(
+    "app-package-20261230-facffbd6",
+    [
+        122, 232, 30, 158, 87, 149, 218, 108, 13, 176, 179, 112, 189, 197, 234, 175, 167, 209, 1, 80, 156, 134, 172, 123, 135, 50, 86, 37, 219, 48,
+        84, 23,
+    ],
+)];
 // The public test seed (32 bytes of 42) makes this key, so it protects nothing.
 #[cfg(feature = "synthetic")]
 pub const KEYS: &[Key] = &[(

@@ -76,3 +76,11 @@ fn a_normal_build_does_not_trust_the_public_test_key() {
         assert!(linchpin_app_package::verify(vector.envelope.as_bytes()).is_err(), "{}", vector.name);
     }
 }
+
+#[test]
+fn each_trusted_key_has_the_id_of_its_public_key() {
+    assert!(!linchpin_app_package::KEYS.is_empty());
+    for (id, key) in linchpin_app_package::KEYS {
+        assert!(id.ends_with(&format!("-{}", &linchpin_app_package::sha256_hex(key)[..8])), "{id}");
+    }
+}

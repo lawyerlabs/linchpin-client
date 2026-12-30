@@ -114,7 +114,7 @@ The format is in [app-package-v1](../../linchpin/contracts/firm-apps/app-package
 | Private key | Owner's Bitwarden only. Never in GitHub, CI, a firm stack or a repository. |
 | Public key | `KEYS` in `crates/app-package`, and the key list of the licensing service. No setting of a firm can change it. |
 
-There is no key in `KEYS` yet, so no released program accepts a package. The owner makes the key.
+The present key is `app-package-20261230-facffbd6`. The owner made it on 2026-12-30.
 
 **Sign.** The owner signs by hand. The seed does not show, and it does not enter the shell history:
 
