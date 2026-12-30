@@ -1,11 +1,18 @@
 //! Read-only research through the staff member's approved plugins.
 //! No document, conversation or provider credential belongs in a search.
 
-use super::html_escape;
 use super::plugin_pages::{Client, MAX_TEXT, Notice, Unread, Values, View, build_request, field_name, options_html, result_html};
 use super::plugins::alert;
 use super::ui::Button;
+use super::{AppState, exact_origin, gate, html_escape, session_tag};
 use axum::http::StatusCode;
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, RawQuery, State},
+    http::{HeaderMap, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
 use linchpin_plugin_contract::{
     Effect, Manifest,
     manifest::{Action, App, Control},
@@ -31,11 +38,13 @@ fn searches(manifest: &Manifest) -> impl Iterator<Item = (&str, &Action)> {
 #[derive(Clone, Copy)]
 pub(super) enum Scope {
     Draft,
+    Panel,
 }
 
 impl Scope {
     fn allows(self, view: &View) -> bool {
         match self {
+            Self::Panel => approved(view.manifest.id(), &view.digest),
             Self::Draft => view.manifest.apps().contains(&App::Draft),
         }
     }
@@ -98,7 +107,11 @@ fn plugin(view: &View, at: usize) -> String {
                 .collect();
             let names = if names.is_empty() { "no words".to_owned() } else { format!("only {}", names.join(" and ")) };
             let note = format!("research-{at}-to-{}", action.id());
-            let run = Button::soft(label).attr("data-research-run", action.id()).attr("aria-describedby", &note).disabled(view.setup_required);
+            let run = Button::soft(label)
+                .attr("data-research-run", action.id())
+                .attr("data-inputs", &action.inputs().iter().map(|id| field_name(id)).collect::<Vec<_>>().join(","))
+                .attr("aria-describedby", &note)
+                .disabled(view.setup_required);
             format!("<p>{run} <span id=\"{}\">Sends {names} to <code>{}</code>.</span></p>", html_escape(&note), html_escape(&view.destination))
         })
         .collect();
@@ -131,8 +144,11 @@ pub(super) struct Search {
 pub(super) async fn lookup(plugins: &Client, scope: Scope, search: &Search) -> Result<WireResult, Notice> {
     let changed = |words: &str| Notice::problem(StatusCode::CONFLICT, words);
     let view = plugins.view(&search.package).await.map_err(|why| changed(&format!("{} Nothing was sent.", words(why))))?;
-    if !scope.allows(&view) {
-        return Err(changed("You cannot use this plugin in Draft now. Nothing was sent."));
+    if !scope.allows(&view) || view.setup_required {
+        return Err(changed(match scope {
+            Scope::Draft => "You cannot use this plugin in Draft now. Nothing was sent.",
+            Scope::Panel => "You cannot use this plugin here now. Nothing was sent.",
+        }));
     }
     if view.revision != search.revision {
         return Err(changed("The plugin or its destination changed. Nothing was sent. Check the fields, and then search again."));
@@ -140,6 +156,11 @@ pub(super) async fn lookup(plugins: &Client, scope: Scope, search: &Search) -> R
     let (_, action) = searches(&view.manifest)
         .find(|(_, action)| action.id() == search.action)
         .ok_or_else(|| changed("This search is not available now. Nothing was sent."))?;
+    if matches!(scope, Scope::Panel)
+        && (action.inputs().len() != search.values.len() || !action.inputs().iter().all(|id| search.values.contains_key(&field_name(id))))
+    {
+        return Err(changed("The search fields changed. Nothing was sent."));
+    }
     let request = build_request(&view.manifest, action, &search.values)
         .map_err(|problem| Notice::problem(StatusCode::BAD_REQUEST, &format!("{problem} Nothing was sent.")))?;
     let result = plugins.result(&view, action, request, None).await?;
@@ -162,4 +183,59 @@ pub(super) fn response(result: Result<WireResult, Notice>, beside: impl Fn(&Wire
         }
         Err(Notice { status, html }) => json!({"html": html, "changed": status == StatusCode::CONFLICT}),
     }
+}
+
+const TAG: &str = "x-linchpin-session-tag";
+// A provider must opt in with a reviewed manifest. Older services omit the digest.
+const PROVIDERS: &[(&str, &str)] = &[];
+pub(super) fn approved(package: &str, digest: &str) -> bool {
+    PROVIDERS.contains(&(package, digest))
+}
+
+pub(super) fn routes() -> Router<AppState> {
+    Router::new().route("/app/research", get(discover).post(run).layer(DefaultBodyLimit::max(32 * 1024)))
+}
+
+async fn client(s: &AppState, headers: &HeaderMap, query: Option<String>, post: bool) -> Result<(Client, String), StatusCode> {
+    if query.is_some() || ((post || headers.contains_key(header::ORIGIN)) && !exact_origin(headers, &s.expected_hostname)) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let (session, _) = gate(s, headers).await.map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let tag = session_tag(&session);
+    if headers.get(TAG).and_then(|v| v.to_str().ok()) != Some(tag.as_str()) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok((Client::new(s, session).ok_or(StatusCode::NO_CONTENT)?, tag))
+}
+
+fn unavailable(why: Unread) -> StatusCode {
+    match why {
+        Unread::NotActivated => StatusCode::NO_CONTENT,
+        Unread::Problem(status, _) => status,
+    }
+}
+
+async fn discover(State(s): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery) -> Result<Response, StatusCode> {
+    let (plugins, tag) = client(&s, &headers, query, false).await?;
+    let mut html = String::new();
+    for entry in plugins.usable().await.map_err(unavailable)? {
+        if !PROVIDERS.iter().any(|(id, _)| *id == entry.package) {
+            continue;
+        }
+        let view = plugins.view(&entry.package).await.map_err(unavailable)?;
+        if Scope::Panel.allows(&view) {
+            html += &plugin(&view, html.len());
+        }
+    }
+    if html.is_empty() {
+        return Err(StatusCode::NO_CONTENT);
+    }
+    Ok(([(TAG, tag.as_str()), ("cache-control", "no-store")], Html(html)).into_response())
+}
+
+async fn run(State(s): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery, Json(search): Json<Search>) -> Result<Response, StatusCode> {
+    let (plugins, tag) = client(&s, &headers, query, true).await?;
+    let result = lookup(&plugins, Scope::Panel, &search).await;
+    let reply = response(result, |_, _, _| String::new());
+    Ok(([(TAG, tag.as_str()), ("cache-control", "no-store")], Json(reply)).into_response())
 }

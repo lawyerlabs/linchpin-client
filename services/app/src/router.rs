@@ -388,6 +388,7 @@ pub fn routes_with_assistant_admin(
         .merge(people::routes())
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
+        .merge(research::routes())
         .merge(draft::routes())
         .merge(finance::routes());
     let app = if assistant.is_none() {
@@ -2331,6 +2332,9 @@ fn admin_nav(current: &str) -> String {
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
     let mut placed = chat::placements(shell, current).unwrap_or_else(|| shell.clone());
     assistant_plugin::placement(&mut placed, current);
+    if placed.plugins && placed.tag.is_some() && current != "draft-item" {
+        placed.app_tools.push(RESEARCH_TOOL);
+    }
     let shell = &placed;
     let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
     let in_settings = !sections.is_empty() || current == "admin";
@@ -2461,6 +2465,15 @@ struct AppTool {
     phone_bar: bool,
 }
 
+const RESEARCH_TOOL: AppTool = AppTool {
+    id: "research",
+    label: "Research",
+    glyph: r#"<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>"#,
+    panel: include_str!("../assets/research-tool.html"),
+    status: "",
+    phone_bar: false,
+};
+
 const RECORD_TOOL: AppTool = AppTool {
     id: "record",
     label: "Record",
@@ -2472,13 +2485,14 @@ const RECORD_TOOL: AppTool = AppTool {
 
 impl AppTool {
     fn button(&self, class: &'static str, status: &str) -> String {
-        Button::frame(
+        let button = Button::frame(
             class,
             &format!("<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\">{}</svg><span>{}</span>{status}", self.glyph, html_escape(self.label)),
         )
         .attr("aria-controls", &format!("tool-{}", self.id))
-        .attr("aria-expanded", "false")
-        .to_string()
+        .attr("aria-expanded", "false");
+        let button = if self.id == RESEARCH_TOOL.id { button.hidden() } else { button };
+        button.to_string()
     }
 
     fn more_button(&self) -> String {

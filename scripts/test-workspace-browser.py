@@ -30,6 +30,7 @@ class State:
     broken_boot = False
     plugin_requests = ()
     tools = False
+    research = False
     # The answer of the app about the plugins of this person. None is a fault.
     plugin_apps = '["sign"]'
     items = False
@@ -41,7 +42,7 @@ class State:
 # The real markup of the right strip is in router.rs; the shell needs these parts of it.
 TOOLS = ("<section class='tool-panel' id='tool-record' aria-label='Record' hidden><div class='product-panel-heading'>"
          "<h2 tabindex='-1'>Record</h2></div><p data-status></p></section><aside class='tool-strip' hidden>"
-         "<ul class='strip-app-tools'><li><button type='button' "
+         "<ul class='strip-app-tools'><li class='strip-phone-tool'><button type='button' "
          "class='strip-button' aria-controls='tool-record'><span>Record</span></button></li></ul><div class='strip-item-tools'></div></aside>")
 ITEM = ("<div class='product-grid'><section class='product-preview'></section><section class='product-panel product-tools' "
         "data-product-tabs='item'><h2>Tools</h2><details open data-product-tab><summary>Fields</summary>Kind</details>"
@@ -99,12 +100,19 @@ def render(path, state, query=""):
         main += "<time datetime='2026-12-17T23:30:00Z' data-local>2026-12-17 23:30 UTC</time>"
     if path == "/app/settings":
         main += "<form data-guard><input id='setting'></form>"
+    tools, more = TOOLS if state.tools else "", ""
+    if state.research:
+        panel = (ROOT / "services/app/assets/research-tool.html").read_text()
+        button = "<button type='button' hidden aria-controls='tool-research' class='{}'>Research</button>"
+        more = "<ul class='rail-tools'><li>" + button.format("rail-tool") + "</li></ul>"
+        item = "<li class='strip-desktop-tool'>" + button.format("strip-button") + "</li>"
+        tools = panel + tools.replace("</ul>", item + "</ul>")
     return (f"<!doctype html><html lang='en'><head><title>{PLACES[path]}</title><script src='/app/shell.js' defer></script></head><body>"
             f"<p id='update' hidden><button id='update-now'></button></p><p id='net' role='status'></p>"
             f"<div class='staff-shell' data-session-tag='{state.session}'><nav class='app-rail' data-rail='open'><div class='rail-head'>"
             f"<button type='button' class='rail-toggle' hidden><svg viewBox='0 0 24 24'><path d='M0 0'/></svg><span class='rail-label'>Menu</span></button></div><ul>{links}"
-            f"<li><nav aria-label='Places'><ul><li><a href='/app/sign'>New request</a></li></ul></nav></li></ul></nav>"
-            f"<main id='main' tabindex='-1'>{main}</main>{TOOLS if state.tools else ''}</div></body></html>")
+            f"<li><nav aria-label='Places'><ul><li><a href='/app/sign'>New request</a></li></ul></nav></li></ul>{more}</nav>"
+            f"<main id='main' tabindex='-1'>{main}</main>{tools}</div></body></html>")
 
 
 def serve(state):
@@ -434,6 +442,83 @@ def right_strip(page, origin, state):
     assert not page.evaluate("window.sameDocument")
 
 
+def shared_research(page, origin, state):
+    state.tools = state.research = True
+    posts, held = [], []
+    headers = {"X-Linchpin-Session-Tag": state.session}
+    providers = "".join(f"""
+        <section data-research-plugin="{name}" data-revision="v1"><h3>{name}</h3>
+          <div class="field"><label>Words<input data-research-field="f:q"></label></div>
+          <div class="field"><label>Reference<input data-research-field="f:id"></label></div>
+          <p><button data-research-run="find" data-inputs="f:q">Find</button> Sends words to {name}.example</p>
+          <p><button data-research-run="read" data-inputs="f:id">Read</button> Sends reference to {name}.example</p>
+          <div data-research-result tabindex="-1"></div>
+        </section>""" for name in ("Alpha", "Beta"))
+
+    def respond(route):
+        request = route.request
+        assert request.headers["x-linchpin-session-tag"] == state.session
+        if request.method == "GET":
+            route.fulfill(status=status, body=providers if status == 200 else "", headers=headers)
+        else:
+            posts.append(request.post_data_json)
+            if len(posts) == 2:
+                held.append(route)
+                return
+            route.fulfill(json={"html": "<p>Found it</p>", "changed": False}, headers=headers)
+
+    page.route("**/app/research", respond)
+    launch = page.locator('.strip-app-tools [aria-controls="tool-research"]')
+    panel = page.locator("#tool-research")
+    status = 204
+    with page.expect_response("**/app/research"):
+        page.goto(origin + "/app/sign")
+    assert launch.is_hidden()
+    status = 503
+    page.reload()
+    page.add_style_tag(url="/app/shell.css")
+    launch.click()
+    panel.get_by_role("status").get_by_text("Could not load research providers.").wait_for()
+    status = 200
+    panel.get_by_role("button", name="Reload providers").click()
+    panel.get_by_role("combobox", name="Provider").wait_for()
+    page.keyboard.press("Escape")
+    if page.locator(".product-tools").is_hidden():
+        page.locator(".strip-item-tools").get_by_role("button", name="Fields").click()
+    launch.click()
+    assert panel.locator("h2").evaluate("e => e === document.activeElement")
+    panel.get_by_label("Words").first.fill("secret")
+    page.keyboard.press("Enter")
+    panel.get_by_label("Provider").select_option("Beta")
+    panel.get_by_label("Action").select_option("read")
+    assert panel.locator("input:visible").count() == 1 and "Beta.example" in panel.inner_text()
+    panel.get_by_label("Reference").last.fill("ref-test")
+    assert posts == []
+    panel.get_by_role("button", name="Read", exact=True).click()
+    panel.get_by_text("Found it").wait_for()
+    assert posts == [{"package": "Beta", "revision": "v1", "action": "read", "values": {"f:id": "ref-test"}}]
+    assert "ref-test" not in page.url and "secret" not in page.url
+    page.keyboard.press("Escape")
+    assert launch.evaluate("e => e === document.activeElement") and page.locator(".product-tools").is_visible()
+    launch.click()
+    with page.expect_request("**/app/research"):
+        panel.get_by_role("button", name="Read", exact=True).click()
+    panel.get_by_role("status").get_by_text("Searching…").wait_for()
+    go(page, "Settings")
+    held.pop().fulfill(json={"html": "<p>Found it</p>", "changed": False}, headers=headers)
+    launch.click()
+    assert "Found it" not in panel.inner_text() and panel.locator("input:visible").input_value() == ""
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.reload()
+    page.add_style_tag(url="/app/shell.css")
+    page.locator(".rail-toggle").click()
+    more = page.locator('.rail-tools [aria-controls="tool-research"]')
+    more.click()
+    assert launch.is_hidden() and panel.evaluate("e => e.scrollWidth <= e.clientWidth")
+    panel.get_by_role("button", name="Close Research").click()
+    assert more.evaluate("e => e === document.activeElement") and len(posts) == 2
+
+
 def plugins_learn_nothing(page, origin, state):
     state.tools = True
     page.goto(origin + "/app/sign")
@@ -629,7 +714,7 @@ def the_whole_row_opens_the_item(page, origin, state):
 
 
 CASES = [unfinished_work_is_visible, new_work_asks_first, each_start_page, search_keeps_work, ended_session_discards_work, lost_connection_shows_nothing,
-         other_forms_block_a_switch, failed_start_offers_a_new_tab, a_failed_start_offers_reload, times_are_local, closed_rail_has_places, right_strip,
+         other_forms_block_a_switch, failed_start_offers_a_new_tab, a_failed_start_offers_reload, times_are_local, closed_rail_has_places, right_strip, shared_research,
          the_bar_stays_as_the_person_left_it, the_phone_bar_has_five_places,
          plugins_learn_nothing, a_published_share_keeps_its_tools, rail_starts_closed_on_a_tablet, the_header_shows_its_title,
          a_phone_on_its_side_is_a_phone, a_new_field_shows_on_a_phone, names_in_the_bar_fit_with_large_text,

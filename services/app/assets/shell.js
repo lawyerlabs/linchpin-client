@@ -359,6 +359,130 @@
     };
   }
   var toolStrip = setupStrip();
+  // Discovery only consults the firm. The chosen provider receives values only on a run click.
+  var researchView;
+  function setupResearch(session) {
+    if (researchView) { researchView.abort(); }
+    var panel = document.getElementById('tool-research');
+    if (!panel || !toolStrip) { return; }
+    researchView = new AbortController();
+    var signal = researchView.signal;
+    var provider = panel.querySelector('#research-provider');
+    var action = panel.querySelector('#research-action');
+    var content = panel.querySelector('[data-research-content]');
+    var state = panel.querySelector('[data-research-state]');
+    var retry = panel.querySelector('[data-research-refresh]');
+    var providers = [];
+    var selected, buttons, pending;
+    var tag = 'X-Linchpin-Session-Tag';
+    function show(available) {
+      if (!available && !panel.hidden) { toolStrip.closeTools(); }
+      document.querySelectorAll('[aria-controls="tool-research"]').forEach(function (button) { button.hidden = !available; });
+      toolStrip.sync();
+    }
+    function clear() {
+      if (pending) { pending.abort(); pending = null; }
+      if (selected) { selected.querySelector('[data-research-result]').replaceChildren(); }
+      state.textContent = '';
+    }
+    function reset(keepOpen) {
+      clear();
+      selected = null;
+      providers = [];
+      content.replaceChildren();
+      [provider, action].forEach(function (menu) { menu.replaceChildren(); menu.parentNode.hidden = true; });
+      retry.hidden = true;
+      if (!keepOpen) { show(false); }
+    }
+    function fields() { return Array.from(selected.querySelectorAll('[data-research-field]')); }
+    function chooseAction() {
+      clear();
+      var active = buttons[action.selectedIndex];
+      var inputs = active ? active.dataset.inputs.split(',') : [];
+      buttons.forEach(function (button) { button.closest('p').hidden = button !== active; });
+      fields().forEach(function (field) { field.closest('.field').hidden = !inputs.includes(field.dataset.researchField); });
+    }
+    function chooseProvider() {
+      clear();
+      selected = providers[provider.selectedIndex];
+      providers.forEach(function (section) { section.hidden = section !== selected; });
+      buttons = Array.from(selected.querySelectorAll('[data-research-run]'));
+      action.replaceChildren(...buttons.map(function (button) { return new Option(button.textContent, button.dataset.researchRun); }));
+      action.parentNode.hidden = buttons.length < 2;
+      chooseAction();
+    }
+    async function request(search) {
+      var headers = {[tag]: session};
+      if (document.querySelector('#draft-editor[data-read-only="false"]')) { headers['X-Linchpin-Research-Draft'] = '1'; }
+      var options = {cache: 'no-store', redirect: 'error', headers: headers, signal: pending.signal};
+      if (search) {
+        headers['Content-Type'] = 'application/json';
+        options.method = 'POST';
+        options.body = JSON.stringify(search);
+      }
+      var response = await fetch('/app/research', options);
+      if (options.signal.aborted) { return null; }
+      if ([204, 401, 403].includes(response.status)) { reset(); return null; }
+      if (!response.ok) { throw new Error(); }
+      if (response.headers.get(tag) !== session) { reset(); return null; }
+      return search ? response.json() : response.text();
+    }
+    async function discover(event) {
+      reset(!!event);
+      if (event) { state.textContent = 'Loading providers…'; panel.querySelector('h2').focus(); }
+      pending = new AbortController();
+      var loading = pending.signal;
+      try {
+        var html = await request();
+        if (loading.aborted) { return; }
+        // Host-rendered controls, never HTML from a provider.
+        content.innerHTML = html;
+        providers = Array.from(content.querySelectorAll('[data-research-plugin]'));
+        provider.replaceChildren(...providers.map(function (section) {
+          return new Option(section.querySelector('h3').textContent, section.dataset.researchPlugin);
+        }));
+        provider.parentNode.hidden = providers.length < 2;
+        if (providers.length) { chooseProvider(); }
+        else { state.textContent = 'No research providers could be loaded.'; retry.hidden = false; }
+      } catch (_) {
+        if (loading.aborted) { return; }
+        state.textContent = 'Could not load research providers.';
+        retry.hidden = false;
+      }
+      show(true);
+    }
+    async function run(event) {
+      var button = event.target.closest('[data-research-run]');
+      if (!button || button !== buttons[action.selectedIndex] || button.disabled || pending) { return; }
+      var inputs = fields().filter(function (field) { return !field.closest('.field').hidden; });
+      var values = Object.fromEntries(inputs.map(function (field) { return [field.dataset.researchField, field.value]; }));
+      clear();
+      state.textContent = 'Searching…';
+      pending = new AbortController();
+      var searching = pending.signal;
+      try {
+        var reply = await request({package: provider.value, revision: selected.dataset.revision, action: action.value, values: values});
+        if (searching.aborted) { return; }
+        var result = selected.querySelector('[data-research-result]');
+        result.innerHTML = reply.html;
+        state.textContent = reply.changed ? 'Reload providers before searching again.' : 'Search complete. Review the response.';
+        if (reply.changed) { retry.hidden = false; buttons.forEach(function (item) { item.disabled = true; }); }
+        if (document.activeElement === button) { result.focus(); }
+      } catch (_) {
+        if (!searching.aborted) { state.textContent = 'Could not complete the search. Try again.'; }
+      } finally {
+        if (!searching.aborted) { pending = null; }
+      }
+    }
+    signal.addEventListener('abort', function () { reset(); });
+    provider.addEventListener('change', chooseProvider, {signal: signal});
+    action.addEventListener('change', chooseAction, {signal: signal});
+    content.addEventListener('input', clear, {signal: signal});
+    content.addEventListener('click', run, {signal: signal});
+    retry.addEventListener('click', discover, {signal: signal});
+    discover();
+  }
+
   function productPanels(root) {
     var compact = matchMedia(COMPACT_QUERY);
     var narrow = matchMedia(NARROW_QUERY);
@@ -865,6 +989,8 @@
   if (frame) {
     var session = frame.dataset.sessionTag;
     delete frame.dataset.sessionTag;
+    setupResearch(session);
+    window.addEventListener('pagehide', function () { if (researchView) { researchView.abort(); } });
     var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/sign/drafts', '/app/sign/records', '/app/convert', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
     var current = location.pathname;
@@ -1043,6 +1169,7 @@
         railState = setupRail();
         if (toolStrip) {
           toolStrip.refreshAppTools(view);
+          setupResearch(session);
           toolStrip.showItemTools(main);
         }
         if (push && path !== location.pathname) { history.pushState(null, '', path); }
