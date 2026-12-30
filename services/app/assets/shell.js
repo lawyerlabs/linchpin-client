@@ -622,6 +622,9 @@
       function show(next, status) {
         body.querySelectorAll('form').forEach(function (form) { dirty.delete(form); });
         body.replaceWith(next);
+        delete panel.dataset.stale;
+        status?.querySelector('[data-tool-detail]')?.remove();
+        if (form && panel.id === 'tool-time') changes?.postMessage('refresh');
         enhanceChoices(next, makeButton, offerCreation);
         next.querySelectorAll('form[data-unsaved]').forEach(function (form) { dirty.add(form); });
         strip.querySelector('[aria-controls="' + panel.id + '"] [data-tool-status]').replaceChildren(...(status ? document.importNode(status, true).childNodes : []));
@@ -654,6 +657,7 @@
         show(next, null);
       }).catch(function () {
         if (panel.dataset.turn !== turn) { return; }
+        panel.dataset.stale = '';
         if (form) {
           // The form stays, with its values.
           dirty.add(form);
@@ -680,7 +684,7 @@
         // The answer replaces the contents, so it also clears each other form.
         var other = Array.from(dirty).some(function (item) { return item !== form && panel.contains(item); });
         if (other && !confirm('Another form in ' + panel.getAttribute('aria-label') + ' has values that are not saved. Continue without them?')) { return; }
-        panel.dataset.sending = '';
+        panel.dataset.sending = 'true';
         // Not `form.action`: a button of the form can have that name.
         fillTool(panel, form.getAttribute('action'), true, form, event.submitter);
       });
@@ -693,6 +697,85 @@
       });
       refreshTool(panel);
     }
+    // Only the owning panel can submit an action. The rail never holds a task or recording name.
+    function activity(panel, button) {
+      const timer = panel.id === 'tool-time';
+      if (!timer && panel.id !== 'tool-record') return;
+      const name = panel.getAttribute('aria-label');
+      const trigger = makeButton('quiet-button', '⋯');
+      trigger.setAttribute('aria-label', name + ' quick controls');
+      trigger.classList.add('activity-button');
+      const pop = document.createElement('div');
+      pop.className = 'activity-controls';
+      pop.popover = 'auto';
+      pop.setAttribute('role', 'group');
+      pop.setAttribute('aria-label', name + ' controls');
+      const summary = document.createElement('p');
+      const actions = document.createElement('div');
+      actions.className = 'product-actions';
+      const open = makeButton('quiet-button', 'Open ' + name);
+      open.onclick = () => {
+        pop.hidePopover();
+        if (panel.hidden) button.click();
+        else panel.querySelector('h2').focus();
+      };
+      pop.append(summary, actions, open);
+      button.after(trigger, pop);
+      trigger.popoverTargetElement = pop;
+      function render() {
+        const status = button.querySelector('[data-tool-status]');
+        const stale = timer && (!navigator.onLine || panel.hasAttribute('data-stale') ||
+          panel.querySelector('[data-tool-body="failed"]'));
+        const active = timer ? !!status?.childElementCount : !!document.body.dataset.captureBusy;
+        trigger.hidden = !active && !stale;
+        if (trigger.hidden && pop.matches(':popover-open')) {
+          pop.hidePopover();
+          button.focus();
+        }
+        if (!pop.matches(':popover-open')) return;
+        const text = stale ? 'Timer unavailable. Check Time before retrying.' : timer ?
+          [status?.querySelector('span')?.textContent, status?.querySelector('time')?.textContent].join(' ') :
+          button.querySelector('span').textContent;
+        if (summary.textContent !== text) summary.textContent = text;
+        const controls = stale || panel.hasAttribute('aria-busy') ? [] :
+          Array.from(panel.querySelectorAll(timer ? '[data-timer-action]' : '[data-stop]')).filter(el => !el.disabled && !el.hidden);
+        if (actions.children.length !== controls.length || controls.some((el,i) => actions.children[i].source !== el)) {
+          actions.replaceChildren(...controls.map(el => {
+            const action = makeButton('soft-button', el.textContent);
+            action.source = el;
+            action.onclick = () => {
+              pop.hidePopover();
+              trigger.focus();
+              if (el.isConnected && !el.disabled && !el.hidden) el.click();
+            };
+            return action;
+          }));
+        }
+        const rect = trigger.getBoundingClientRect();
+        pop.style.left = Math.max(4, rect.left - pop.offsetWidth - 8) + 'px';
+        pop.style.top = Math.max(4, Math.min(rect.top, innerHeight - pop.offsetHeight - 4)) + 'px';
+      }
+      pop.ontoggle = render;
+      const observer = new MutationObserver(render);
+      observer.observe(button, {childList:true, subtree:true, attributes:true});
+      observer.observe(panel, {childList:true, subtree:true, attributes:true, attributeFilter:['aria-busy','data-stale','disabled','hidden']});
+      panel.addEventListener('activity-update', render);
+      render();
+    }
+    function updateActivities(event) {
+      for (const panel of panels) {
+        if (panel.id === 'tool-time' && event.type !== 'resize') {
+          panel.dataset.stale = '';
+          if (event.type !== 'offline' && navigator.onLine && !typedIn(panel) && !panel.dataset.sending) {
+            fillTool(panel, panel.dataset.toolSource || location.href);
+          }
+        }
+        panel.dispatchEvent(new Event('activity-update'));
+      }
+    }
+    for (const event of ['resize', 'online', 'offline', 'focus']) window.addEventListener(event, updateActivities);
+    const changes = typeof BroadcastChannel === 'function' ? new BroadcastChannel('timer-changed') : null;
+    if (changes) changes.onmessage = updateActivities;
     function mountPanel(panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
       panel.addEventListener('citation-inserted', function () { dismiss(panel, true); });
@@ -701,6 +784,7 @@
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
       resizePanel(panel, panel.id, panel.id === 'tool-research' ? 480 : 400);
+      activity(panel, button);
       serveTool(panel);
       close.addEventListener('click', function () { dismiss(panel); });
       button.addEventListener('click', function () {

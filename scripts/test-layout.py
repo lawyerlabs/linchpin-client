@@ -134,3 +134,26 @@ for width in (390, 900, 1101, 1440):
     if not checks or not all(checks.values()):
         raise SystemExit(f"panels {width}px: {checks}")
     print(f"panels {width}px passed")
+
+record = """(async () => {
+  const panel = document.querySelector('#tool-record');
+  const stop = panel.querySelector('[data-stop]');
+  const trigger = document.querySelector('[aria-label="Record quick controls"]');
+  const idle = trigger.hidden;
+  document.body.dataset.captureBusy = 'true';
+  stop.hidden = stop.disabled = false;
+  let count = 0;
+  stop.onclick = () => count++;
+  const wait = () => new Promise(resolve => setTimeout(resolve, 50));
+  await wait();
+  trigger.click();
+  await wait();
+  const pop = document.querySelector('.activity-controls:popover-open');
+  const actions = pop.querySelectorAll('.soft-button');
+  actions[0].click();
+  return {idle, exclusive:actions.length === 1, stopped:count === 1, independent:panel.hidden};
+})()"""
+checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/sign", "--script", record]))
+if not checks or not all(checks.values()):
+    raise SystemExit(f"record controls: {checks}")
+print("record controls passed")
