@@ -379,8 +379,8 @@ Put add at the collection and remove beside the affected item. Keep a short visi
 or ambiguous actions. Icon-only controls need a specific accessible name, matching tooltip, visible
 keyboard focus and a touch target that meets the catalogue rules. Never depend on hover alone.
 
-Group each speaker with their message. In a two-party conversation, use a compact right-aligned
-question and a full-width, unboxed answer. Keep the speaker accessible and show names when identity
+Use a right-aligned, softly tinted question bubble and a left-aligned reply bubble with a subtle border.
+Let long replies use the available width. Keep the speaker accessible and show names when identity
 could be ambiguous. Keep citations with the answer. The host owns style, permissions and retention.
 Keep model text inert and build links only from verified sources.
 

@@ -271,13 +271,13 @@ main:has(> .assistant-conversation) { padding: 0; }
 .assistant-conversation summary { min-height: var(--size-button); padding-block: .625rem; cursor: pointer; }
 .assistant-conversation :is(#assistant-latest, dt) { scroll-margin-block: 6px; }
 .assistant-compose [data-chat="composer"] textarea { display: block; min-height: 3rem; resize: vertical; }
-.assistant-message { margin-block: 1.125rem; line-height: 1.55; overflow-wrap: anywhere; }
+.assistant-message { width: fit-content; max-width: 100%; margin-block: .875rem; padding: .625rem .875rem; line-height: 1.5; overflow-wrap: anywhere; background: var(--surface-panel); border: 1px solid var(--line-border); border-radius: var(--radius-message); border-end-start-radius: var(--radius-control); }
 @media screen and (forced-colors: none) {
   .assistant-message [data-chat="speaker"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 .assistant-message:has(+ .assistant-citation) { margin-bottom: 0; }
 .assistant-message [data-chat] { margin: 0; }
-.assistant-self { width: fit-content; max-width: 86%; margin-inline-start: auto; padding: .5625rem .875rem; background: var(--soft); border-radius: var(--radius-message); }
+.assistant-self { max-width: 86%; margin-inline-start: auto; background: var(--state-selected); color: var(--text-on-selected); border-color: transparent; border-radius: var(--radius-message); border-end-end-radius: var(--radius-control); }
 .assistant-citation { font-size: var(--type-caption-size); display: flex; align-items: center; min-height: var(--size-button); overflow-wrap: anywhere; }
 .tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
 .app-rail .rail-tools { display: none; }
@@ -588,7 +588,7 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   .compact-facts .list-table tbody tr { grid-template-columns: 1fr minmax(0, 1fr); }
   .list-table tbody .cell-state, .compact-facts .list-table tbody .cell-fact { grid-area: 1 / 2; }
   .list-table tbody .cell-actions { grid-area: 1 / 2 / span 4; width: auto; }
-  .list-table tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; }
+  .list-table tbody tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; text-align: start; }
   /* A status below the model shares its leading edge regardless of the number of actions. */
   .list-table[aria-labelledby="saved-connections"] tbody .cell-state { text-align: start; }
   /* A question about the item needs the full width. */
@@ -747,7 +747,13 @@ button.workspace-item:hover { background: var(--state-hover); }
 .draft-list > h4 { margin: 0 0 4px; font-size: inherit; font-weight: 500; }
 .draft-row { padding: 0 0 8px 12px; margin: 0 0 12px; border-inline-start: 2px solid var(--line-border); }
 .draft-row > p { margin: 0; }
-.draft-list:not(:has(> h4)) > .draft-row { padding-inline-start: 0; border: 0; }
+.draft-row[data-name] { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 0; border: 0; column-gap: 4px; }
+.draft-row[data-name] > .field { display: contents; }
+.draft-row[data-name] input { min-width: 0; }
+.draft-row[data-name]:last-of-type { margin-bottom: 0; }
+.draft-row[data-name] :is(label, .message) { grid-column: 1 / -1; }
+.draft-row[data-name] .row-actions { grid-area: 2 / 2; gap: 0; }
+.draft-row .icon-button { min-height: 44px; min-width: 44px; }
 .draft-row .field { margin-bottom: 8px; }
 .draft-paragraphs, .draft-versions, .draft-outline { margin: 0; padding: 0; list-style: none; }
 .draft-paragraphs li { display: flex; align-items: flex-start; margin: 0 0 12px; }

@@ -33,6 +33,11 @@ script = """(() => {
       failures.push(`icon-button size ${Math.round(rect.width)}x${Math.round(rect.height)}px, expected at least 36x36px`);
   }
   for (const message of document.querySelectorAll('.assistant-message')) {
+    const style = getComputedStyle(message);
+    if (style.backgroundColor === 'rgba(0, 0, 0, 0)' || !parseFloat(style.borderRadius))
+      failures.push('missing message bubble');
+    if (!message.classList.contains('assistant-self') && !parseFloat(style.borderLeftWidth))
+      failures.push('reply has no visible edge');
     const speaker = message.querySelector('[data-chat=speaker]');
     if (!speaker?.textContent.trim() || speaker.closest('[hidden],[aria-hidden=true]') ||
         getComputedStyle(speaker).display === 'none') failures.push('missing speaker');
@@ -40,12 +45,27 @@ script = """(() => {
     if (message.classList.contains('assistant-self') && message.offsetWidth > message.parentElement.clientWidth * .86 + 1)
       failures.push('question exceeds 86% of transcript');
   }
+  for (const row of document.querySelectorAll('.draft-row[data-name]')) {
+    const field = row.querySelector('input').getBoundingClientRect();
+    for (const button of row.querySelectorAll('button')) {
+      const box = button.getBoundingClientRect();
+      if (box.width < 44 || box.height < 44 || field.right > box.left ||
+          Math.abs(field.top + field.height / 2 - box.top - box.height / 2) > 1)
+        failures.push('misaligned party control: ' + button.title);
+    }
+  }
+  for (const cell of document.querySelectorAll('.list-table tr:has(> .cell-actions:not(:empty)) .cell-state')) {
+    const badge = cell.querySelector('.state');
+    if (badge && badge.offsetWidth && getComputedStyle(cell.parentElement).display === 'grid' &&
+        Math.abs(cell.getBoundingClientRect().left - badge.getBoundingClientRect().left) > 1)
+      failures.push('status offset from mobile row label');
+  }
   return failures;
 })()"""
 
 failures = []
 for scheme in ("light", "dark"):
-    for width in (390, 900, 1440):
+    for width in (320, 390, 900, 1440):
         for page in ("parts", "layout", "chat", "chat-cited", "chat-draft", "sign", "share", "convert", "convert-waiting",
                      "convert-problem", "convert-pdf", "convert-word", "application-assistant", "application-research",
                      "firm-ai", "personal-ai", "plugin"):
