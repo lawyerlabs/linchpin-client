@@ -277,7 +277,9 @@
           const place = form.closest('[data-auth-mail]');
           if (place) {
             const told = response.headers.get('x-linchpin-notice') !== 'failed';
-            window.location.assign(`${window.location.pathname}?done=${told ? 'email' : 'email-no-notice'}`);
+            const setup = window.location.pathname === '/app/admin/email' &&
+              new URLSearchParams(window.location.search).get('from') === 'onboarding';
+            window.location.assign(`${setup ? '/app/admin/onboarding' : window.location.pathname}?done=${told ? 'email' : 'email-no-notice'}`);
             return;
           }
         }

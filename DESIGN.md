@@ -68,7 +68,7 @@ that is not in the catalog, and for a look that is not approved.
 
 - **Background separates regions.** The rail, the panels and the workspace have no line between them.
 - **A line separates only table rows and tabs.** Do not put a border around a group of text. Use a heading and space.
-- **A control has an edge, a group does not.** Inputs keep their edge, because people must see where to type.
+- **Make editable controls identifiable.** Use a fill, a chevron or an edge appropriate to the control.
 - Spacing is 4, 8, 12, 16, 24 or 32 px. Use 24 px or more between groups and 8 px or less inside a group.
 
 ### Buttons
@@ -88,18 +88,36 @@ that is not in the catalog, and for a look that is not approved.
 - A settings page with several forms has one main button at most. The other forms use a soft button.
 - An extra form stays hidden until the person asks for it, for example with **Add recipient**.
 
+### Quiet controls and active states
+
+Give every control room inside its boundary and every group space around it. Keep 16px phone
+gutters, 12px horizontal padding in form fields and 8px in inline editors. Allow at least 8px
+around editable rows and dense cells for focus rings. Leave 6px between labels and fields,
+8px between related controls and 24px between sections. Keep touch targets intact.
+
+Give form fields and dropdowns a subtle flat fill, including empty fields. Omit resting underlines and shadows.
+Keep inline editors, sort controls and editable table cells transparent until hover or focus.
+Show a consistent chevron on dropdowns in both contexts.
+Keep a visible label and a clear cue to where typing starts. Show read-only values as plain text.
+
+Use the shared catalogue tokens for surfaces, corners and interaction states. Give hover a subtle tint
+and focus a distinct ring. Preserve error text and the invalid edge during focus. Keep disabled controls
+distinct from editable ones. Reserve persistent borders for validation, accessibility and controls whose
+bounds would otherwise be unclear. Every action must remain discoverable without hover, in both themes,
+with keyboard, touch and forced colours.
+
 ### Forms
 
-- A label is 6 px above its field, in 14 px text and weight 500. Help or an error is below the field.
+- A data-entry label is 6 px above its field, in 14 px text and weight 500. Help or an error is below the field.
 - An error has the bad colour and starts with a word, so colour is not the only signal.
 - A long text box is at most 640 px wide. On a phone, each field uses the full width.
 - On a touch screen, the text in a field is 16 px, because some phone browsers zoom in on smaller text.
 - Let the person choose from names. Do not ask for an internal ID.
 - Put short fields that belong together in one row, such as a name, a number and an email. When the space is narrow,
   they go one below the other. A long field, such as an address, has its own line.
-- A form has one save for all of its fields. A normal save has no confirmation page.
-- A setup step opens in place, with its fields and one label: Done, Not set up or Needs attention. A long panel uses the
-  same part for its groups. There, a group without required fields shows a count or Optional.
+- When explicit saving is required, use one Save for the form. Confirm consequential actions separately.
+- A setup step shows its status and links to the editor. Keep validation and saving in that editor.
+  A group within a long form may expand in place. A group without required fields shows a count or Optional.
 
 ### Rows, lists and status
 
@@ -109,11 +127,20 @@ Keep related labels, values, statuses and actions together in a single, horizont
 Use catalogue tables and consistent columns to support scanning and comparison. Reveal secondary controls only when needed.
 Stack elements only when space, readability or accessibility requires it.
 
+Allocate space by content. Let names and descriptions grow. Keep dates, amounts and actions compact.
+Size rows to the available container, including when a panel is open. Wrap related controls together
+before they overlap. Keep values near their labels and use horizontal scrolling only inside a dense
+comparison table. Preserve the reading width of long text.
+
+Search authorised records regardless of list length. Use native selectors for simple fixed choices.
+Keep the visible name and the submitted identifier together. A typed query alone is never a selection.
+Preserve labels, keyboard operation, native fallback and server-side permission checks.
+
 - People, files and fields are plain rows, not cards. Put the name first.
 - A list shows its count beside the title. The search box is above the list.
-- A status label has an icon and a word. The icon never replaces the word.
-- The whole row opens the item. The actions in the row stay separate.
-- When space is tight, move extra details below the name. A list never hides a column or an action past its edge.
+- Use status words even when an icon or a semantic pill reinforces the meaning.
+- The name opens the item. A read-only row may extend that target. Keep actions separate.
+- When space is tight, move extra details below the name. Keep collapsed details and actions reachable.
 - When a phone needs a stacked layout, a row shows the name, then the details, then the status, with an icon for its action. The column titles are
   hidden from view, not from a screen reader.
 - Use a table to compare items that have the same facts, such as lawyers or people. Do not use one for a form, or for
@@ -121,6 +148,23 @@ Stack elements only when space, readability or accessibility requires it.
 - The status is at the right edge of a list or a setup step, before the actions. It has the same place in each list.
 - **Edit** in a row opens the fields below that row. The form around the list still has one save.
 - An empty list says what is missing and what makes it appear.
+
+### Scrollable data tables
+
+Use a scrollable data table when people compare values across rows and need the column headings to stay in view.
+Keep simple lists and short label/value pairs in responsive rows. Give the identifying column a short, readable name.
+Keep the most important value close to it. Preserve signs, currency, units and every displayed digit.
+
+- Use a named, keyboard-focusable region. Only the table scrolls. Show an edge shadow in each direction with more columns.
+- Keep the first column and header visible. Use a row heading for each item and column headings for the values.
+- Centre headings by default. Align numeric values on the right with tabular figures. The caller formats the values and owns calculations and validation.
+- Give each editable field a name that identifies both its row and its column. Keep it visible when tabbing or scrolling.
+- Replace unavailable data with the appropriate empty, loading or error message. Do not put an empty scroller in the tab order.
+
+The catalogue example uses `ui::data::table`. Services that supply their own HTML can use the same structure.
+Inside `.data-frame`, put a `.data-scroll` region with `tabindex="0"` and a native `table.data-table`.
+Label both from the same visible heading. Use `thead`, `tbody`, scoped headings and `.data-number` on numeric headings
+and cells. A row has one cell per column. Never apply list rearrangement or whole-row navigation to an editable table.
 
 ### Type and icons
 
@@ -131,6 +175,16 @@ Stack elements only when space, readability or accessibility requires it.
 - Icons are our own paths: 24 by 24 units, a 1.6 stroke, round ends and no fill. Do not add an icon package or a font.
 
 ### Settings and messages
+
+**One setting, one home**
+
+Give each persistent setting one editing home for the person, firm, application or company it belongs to.
+Other screens may show its current value and link directly to that editor. Onboarding shows progress and guides
+people to the same editor. Keep personal preferences separate from firm policy and company permissions.
+
+Use the shared application settings pattern for application-specific controls. Keep authorisation and validation
+with the service that owns the setting. A temporary choice in a task must never silently change a saved preference.
+During review, trace every way to change the same value, including installation, onboarding and in-task controls.
 
 - A message has an icon, a tinted ground and no edge. Its four colours are good, info, warn and bad. It is in the
   workspace, below the header. It never covers the page, and a screen reader announces it.
@@ -174,7 +228,7 @@ as the person left it, on every page, for the session.
 | Tablet | 701 to 1100 px wide | Starts closed | One side panel open at a time |
 | Desktop | More than 1100 px wide | Starts open | Both can be open |
 
-- The open rail is 240 px wide and the closed rail is 72 px. A panel is 296 px, an icon strip is 72 px and the
+- The open rail is 240 px wide and the closed rail is 72 px. The left panel is 296 px. See decision 11 for right panel widths. An icon strip is 72 px and the
   workspace header is 64 px high.
 - When the header is narrow, the title has its own row and the buttons go below it.
 - A phone header uses short names: Setup, Fields, Save draft and Review. The two panel buttons are quiet.
@@ -297,8 +351,7 @@ update the plugin and the staff app at different times.
   the workspace header. A change to what will go out still invalidates the
   review. Each send needs its own review; there is no bulk send.
 - **The workspace header has one main action.** Other actions are soft or quiet.
-- **The right strip has two groups.** App-wide tools, such as Record and later the
-  Assistant, are above the separator and stay the same everywhere. Tools for the
+- **The right strip has two groups.** App-wide tools, such as Record and Assistant, are above the separator and stay the same everywhere. Tools for the
   open task or document, such as Fields, are below it. Show a tool only when it
   works.
 - **No content means no panel.** Do not fill a side for symmetry.
@@ -322,3 +375,90 @@ update the plugin and the staff app at different times.
 
 [ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md), decisions 6 and 9, governs the
 panels of Draft and how a document gets its case.
+
+## Collection actions and conversations
+
+Use a plus for adding an item, a minus for removing a row or association without deleting its record,
+and a cross to clear a selection or dismiss a surface. Use the bin for deletion. Keep confirmations for
+destructive actions and explicit wording for access, payment, posting and other consequential changes.
+Put add at the collection and remove beside the affected item. Keep a short visible label for primary
+or ambiguous actions. Icon-only controls need a specific accessible name, matching tooltip, visible
+keyboard focus and a touch target that meets the catalogue rules. Never depend on hover alone.
+
+Use a right-aligned, softly tinted question bubble and a left-aligned reply bubble with a subtle border.
+Let long replies use the available width. Keep the speaker accessible and show names when identity
+could be ambiguous. Keep citations with the answer. The host owns style, permissions and retention.
+Keep model text inert and build links only from verified sources.
+
+## Shared design decisions
+
+These are the target behaviours for all applications. A design decision does not establish that a feature
+is available. Use the catalogue for shared controls. The service that owns a record enforces access and validation.
+
+### Editing and selection
+
+1. **Horizontal layout.** Fit related fields on one row when readable. On a wide invoice, show client, matter,
+   reference, date and due date together. Move both dates to the next row together when space runs short.
+2. **Document editing.** Arrange editable fields where they appear on the finished document. Use catalogue
+   controls and reveal internal accounting details on demand. Keep those details off the client copy.
+3. **Search by meaning.** Make clients, matters, accounts, staff and models searchable even for a short list.
+   Show identifying context such as matter number and name. Use compact selectors for fixed choices such as
+   currency, tax treatment and status. Use switches or checkboxes for binary choices.
+4. **Create in context.** Where permitted, offer creation from search results in the right panel. Reuse the
+   record editor. On success select the new authorised record. On cancellation or failure preserve the original task.
+5. **Editable surfaces.** Use flat filled forms, transparent inline and table editors, and visible dropdown
+   chevrons. Show calculated and read-only values as text. Preserve visible focus and errors.
+6. **Saving.** Autosave reversible drafts and preferences. Show Saving, Saved or Unable to save and retain failed
+   edits for retry. Explicitly save firm policy, permissions and spending limits. Confirm posting and payments.
+7. **Multiple selections.** Search choices, show removable names inline and collapse overflow into a count.
+   Expand to review or remove all selections, including filtered ones. Keep short comparable permission lists visible.
+
+### Tables and workspace
+
+8. **Actions and alignment.** Centre headings by default. Left-align names and descriptions, right-align amounts,
+   quantities and percentages with tabular numerals, and centre dates, statuses, checkboxes and actions.
+   Open a record from its name. Show up to three frequent actions as catalogue icons with accessible names,
+   tooltips and generous targets. Put the rest in an overflow menu. Identify and confirm destructive actions.
+9. **Wide data.** Scroll comparison tables internally with sticky headings and a pinned identifier. Collapse
+   secondary list details when needed. Reflow settings and administration rows. Never scroll the page sideways.
+10. **Workspace width.** Let ledgers and tables use the available workspace. Size inputs by expected content,
+    align settings in columns and preserve readable document lines. Reflow when a panel changes width.
+11. **Right panel.** Show one resizable panel with an expanded view. Start around 360 px for creation, 400 px for
+    Assistant, 480 px for Research and 520 px for detailed editing. Remember preferred widths by task. Preserve
+    unfinished work on switching and restore workspace width on close.
+12. **Desktop right rail.** Keep the rail visible independently of the panel. Group available global tools above
+    a subtle separator and relevant contextual tools below it. Indicate the active tool. Respect installation and access.
+13. **Activity widgets.** Time and Record show quiet state and elapsed time on the rail. One anchored popover
+    provides immediate actions without replacing the panel. Keep private details out of the rail. Support keyboard
+    activation, Escape and focus return. Reconcile state with the owning service. No floating or pinned widgets.
+14. **Page header.** Align the title, count or contextual status on the left and actions on the right. Emphasise
+    one primary action. Add a compact filter row only where useful.
+15. **Filtering.** Search as the user types. Keep frequent filters inline, including searchable entities and compact
+    date ranges. Reveal extra filters on demand. Use named icons, removable filter pills and Clear all. Restore
+    the list state on return from a record.
+16. **Pills.** Use restrained semantic tokens with explicit words for meaningful states. Use positive for paid,
+    approved or connected, neutral for draft or pending, warning for attention and negative for overdue or failed.
+    Make filter and selection pills visibly removable. Keep ordinary metadata and amounts as plain text.
+17. **Labels.** Place labels above entry fields and beside settings values. In tables use visible column headings
+    and accessible names that identify each control's row and column. Align baselines and avoid duplicate labels.
+
+### Invoice design
+
+18. **Identity.** Show a provisional next number on a draft. Assign a unique permanent number at issuance.
+    Support firm format, prefix and starting sequence, authorised pre-issue overrides and an audit trail for
+    overrides and voids. Preserve issued numbers.
+19. **Inherited details.** Draw client name, billing contact, email and address from Register. Use matter number,
+    description, responsible lawyer and agreed rates. Resolve terms and tax defaults from matter, then client,
+    then firm. Include firm identity, address and HST registration, reference, invoice and due dates and currency.
+    Allow invoice-only overrides and explicit draft refresh. Protect edits from silent replacement. Freeze the
+    issued details and never write an override back to Register implicitly.
+20. **Charges and totals.** Group professional fees and disbursements in one editable table. Import eligible
+    unbilled Time entries or enter charges manually. Show date, description, lawyer where applicable, billing
+    method, amount and a visible HST selector on every line. Hourly fees use hours and rate. Flat fees use
+    one fee without hours. Show the disbursement amount directly. At the bottom put notes and payment instructions
+    beside fees, disbursements, subtotal, discounts, HST by applicable treatment, total, payments, authorised
+    trust applications and balance due. Only reflect trust already applied by a separately authorised transaction.
+21. **Lifecycle.** Let the firm require approval. Keep document state (draft, pending approval, approved, issued,
+    voided), delivery (unsent, sent, delivery failed) and payment (unpaid, partially paid, paid, overdue) distinct.
+    Preserve partial payments when showing overdue balances. Keep issued content immutable. Correct through
+    appropriate credit notes, reversals or replacement invoices.

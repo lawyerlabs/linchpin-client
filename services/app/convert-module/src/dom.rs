@@ -12,7 +12,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, Document, DragEvent, Element, Event, EventTarget, File, FileList, HtmlAnchorElement, HtmlButtonElement, HtmlCanvasElement,
+    AbortController, Document, Element, Event, EventTarget, File, FileList, HtmlAnchorElement, HtmlButtonElement, HtmlCanvasElement,
     HtmlDialogElement, HtmlElement, HtmlInputElement, HtmlTemplateElement, Request, RequestCache, RequestCredentials, RequestInit, RequestRedirect,
     Response,
 };
@@ -74,7 +74,6 @@ struct Page {
     start: HtmlElement,
     problem: HtmlElement,
     choose: HtmlElement,
-    drop: HtmlElement,
     drop_words: HtmlElement,
     input: HtmlInputElement,
     file_row: HtmlElement,
@@ -144,7 +143,6 @@ impl Page {
             start: by(&doc, "convert-start")?,
             problem: by(&doc, "convert-problem")?,
             choose: by(&doc, "convert-choose")?,
-            drop: by(&doc, "convert-drop")?,
             drop_words: by(&doc, "convert-drop-words")?,
             input: by(&doc, "convert-input")?,
             file_row: by(&doc, "convert-file")?,
@@ -206,7 +204,6 @@ impl Page {
             // The same file can then be chosen again.
             page.input.set_value("");
         })?;
-        self.wire_drop()?;
         self.click(&self.remove, |page| {
             page.forget_file();
             page.clear_problem();
@@ -259,24 +256,6 @@ impl Page {
             page.ask.close();
             page.start_again();
         })
-    }
-
-    fn wire_drop(self: &Rc<Self>) -> Result<(), JsValue> {
-        for (name, over) in [("dragenter", true), ("dragover", true), ("dragleave", false), ("drop", false)] {
-            let page = self.clone();
-            listen(&self.choose, name, move |event| {
-                let Some(files) = event.dyn_ref::<DragEvent>().and_then(DragEvent::data_transfer) else { return };
-                if !files.types().includes(&JsValue::from_str("Files"), 0) {
-                    return;
-                }
-                event.prevent_default();
-                let _ = page.drop.class_list().toggle_with_force("is-dragging", over);
-                if event.type_() == "drop" {
-                    page.take(files.files());
-                }
-            })?;
-        }
-        Ok(())
     }
 
     // ── The page's parts ──────────────────────────────────────────────────────

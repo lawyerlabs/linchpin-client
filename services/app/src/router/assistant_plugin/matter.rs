@@ -153,8 +153,8 @@ pub(super) fn controls(selection: Option<&Selection>, fields: &str) -> String {
         r#"{status}<details><summary>Choose a synthetic Register matter</summary>
         <form method="post" action="{}">{fields}
         <input type="hidden" name="question" value=""><input type="hidden" name="source" value="">
-        <label>Company ID <input name="company" maxlength="32" required></label>
-        <label>Matter ID <input name="matter" maxlength="36" required></label>
+        <div class="field-row"><label>Company ID <input name="company" maxlength="32" required></label>
+        <label>Matter ID <input name="matter" maxlength="36" required></label></div>
         <p>Starts an empty chat. Only sample excerpts are sent to the model.</p>{button}</form></details>"#,
         super::PANEL
     )

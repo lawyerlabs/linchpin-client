@@ -1,4 +1,5 @@
 //! Admin gateway for the signed Assistant runtime. Browser requests cannot carry model input.
+pub(super) mod tasks;
 use super::{
     AppState, HeaderMap, StatusCode, admin_gate,
     ai::dollars,
@@ -8,6 +9,7 @@ use super::{
 };
 use crate::{
     assistant::TestAccess,
+    router::html_escape,
     share::{HttpForward, Method, ShareForward, Upstream, is_loopback_origin},
 };
 use linchpin_auth_client::{
@@ -77,6 +79,10 @@ impl AssistantAdminGateway {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Action {
+    SetTaskPolicy {
+        current: String,
+        rules: tasks::Rules,
+    },
     SelectModel {
         current: String,
         model: String,
@@ -107,6 +113,7 @@ struct Request<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Summary {
+    tasks: Option<tasks::Policy>,
     local: Option<Local>,
     local_configured: bool,
     cloud: Option<Cloud>,
@@ -165,6 +172,14 @@ pub(super) fn change(body: &[u8]) -> Option<Action> {
     let mut fields = url::form_urlencoded::parse(body);
     let mut next = |name: &str| fields.next().filter(|(key, _)| key == name).map(|(_, v)| v.into_owned());
     let action = match next("kind")?.as_str() {
+        "set_task_policy" => {
+            let current = next("current")?;
+            if !revision(&current) {
+                return None;
+            }
+            return tasks::parse(fields).map(|rules| Action::SetTaskPolicy { current, rules });
+        }
+        _ if body.len() > 512 => return None,
         "review_disconnect" => Action::Summary { review_disconnect: true },
         "select_model" => {
             let current = next("current")?;
@@ -211,14 +226,17 @@ struct Local {
     selected: String,
 }
 impl Local {
+    fn selected_alias(&self) -> Option<&str> {
+        (self.models.contains(&self.selected) && self.models.iter().all(|s| alias(s))).then_some(self.selected.as_str())
+    }
     fn selector(&self) -> Option<String> {
-        if !self.models.contains(&self.selected) || !self.models.iter().all(|s| alias(s)) {
-            return None;
-        }
+        let selected = self.selected_alias()?;
         let options =
-            self.models.iter().map(|s| format!("<option{}>{s}</option>", if *s == self.selected { " selected" } else { "" })).collect::<String>();
-        let model = format!(r#"<div><label for="local-model">Local model</label><select id="local-model" name="model">{options}</select></div>"#);
-        Some(form("select_model", &format!(r#"<input type="hidden" name="current" value="{}">{model}"#, self.selected), Button::soft("Save model")))
+            self.models.iter().map(|s| format!("<option{}>{s}</option>", if s.as_str() == selected { " selected" } else { "" })).collect::<String>();
+        let model = format!(
+            r#"<div><label for="local-model">Local model</label><select data-combobox id="local-model" name="model">{options}</select></div>"#
+        );
+        Some(form("select_model", &format!(r#"<input type="hidden" name="current" value="{selected}">{model}"#), Button::soft("Save model")))
     }
 }
 
@@ -229,16 +247,41 @@ impl Integration {
             return (code, "<p>Assistant AI management is not configured.</p>".to_owned());
         };
 
-        let result = request(gateway, state, headers, token, staff, action.clone()).await.and_then(|bytes| parse(action, &bytes));
+        let result = async {
+            let submitted = match &action {
+                Action::SetTaskPolicy { current, rules } => Some((current, rules)),
+                _ => None,
+            };
+            let invalid = submitted.is_some_and(|(_, rules)| rules.invalid());
+            let response = if invalid { Err(StatusCode::BAD_REQUEST) } else { request(gateway, state, headers, token, staff, action.clone()).await };
+            if let Some((current, rules)) = submitted
+                && (invalid || matches!(response, Err(StatusCode::CONFLICT)))
+            {
+                // Read through the normal admission checks. Never retry a write on a new revision.
+                let bytes = request(gateway, state, headers, token, staff, Action::Summary { review_disconnect: false }).await?;
+                let mut summary: Summary = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_GATEWAY)?;
+                let policy = summary.tasks.as_mut().ok_or(StatusCode::CONFLICT)?;
+                if &policy.revision != current {
+                    return Ok((StatusCode::CONFLICT, policy.compare(rules)?));
+                }
+                if invalid {
+                    policy.rules = rules.clone();
+                    return Ok((StatusCode::BAD_REQUEST, summary.render()?));
+                }
+            }
+            let bytes = response?;
+            Ok((StatusCode::OK, parse(action, &bytes)?))
+        }
+        .await;
         match result {
-            Ok(body) => (StatusCode::OK, body),
+            Ok(response) => response,
             Err(code) => {
                 let notice = match code {
                     StatusCode::CONFLICT => Message::warn("AI settings changed or a test is running. Reload Firm AI and try again."),
                     StatusCode::FORBIDDEN => Message::bad("AI management access is required."),
                     _ => Message::bad("AI management is unavailable. Try again later."),
                 };
-                (code, notice.focused().to_string())
+                (code, format!(r#"{}<a href="/app/admin/ai">Reload Firm AI</a>"#, notice.focused()))
             }
         }
     }
@@ -274,7 +317,7 @@ async fn request(
         Action::LocalTest => AiOperation::TestModel,
         Action::Connect { .. } => AiOperation::ConnectProvider,
         Action::Disconnect { .. } => AiOperation::DisconnectProvider,
-        Action::SelectModel { .. } => AiOperation::UpdateModel,
+        Action::SetTaskPolicy { .. } | Action::SelectModel { .. } => AiOperation::UpdateModel,
     };
     let session = Secret::from_string(token.to_owned());
     let actor = staff.to_owned();
@@ -319,8 +362,8 @@ async fn request(
     reply
 }
 
-fn test_form() -> String {
-    let test = Button::soft("Test local model").submit();
+fn test_form(primary: bool) -> String {
+    let test = if primary { Button::main("Test local model") } else { Button::soft("Test local model") }.submit();
     format!(r#"<form method="post" action="{TEST_PATH}">{test}</form>"#)
 }
 
@@ -334,7 +377,7 @@ fn parse(action: Action, bytes: &[u8]) -> Result<String, StatusCode> {
             }
             summary.render()
         }
-        Action::SelectModel { .. } | Action::Connect { .. } | Action::Disconnect { .. } => {
+        Action::SetTaskPolicy { .. } | Action::SelectModel { .. } | Action::Connect { .. } | Action::Disconnect { .. } => {
             if serde_json::from_slice::<serde_json::Value>(bytes).map_err(bad)? != serde_json::json!({"updated":true}) {
                 return Err(StatusCode::BAD_GATEWAY);
             }
@@ -353,14 +396,27 @@ fn parse(action: Action, bytes: &[u8]) -> Result<String, StatusCode> {
 
 impl Summary {
     fn render(&self) -> Result<String, StatusCode> {
-        let mut body = "<h2>Local model</h2>".to_owned();
+        let mut body = match &self.tasks {
+            Some(tasks) => tasks.render()?,
+            None => String::new(),
+        };
+        body.push_str("<h2>Local model</h2>");
         if self.local_configured {
             let selector = match &self.local {
+                Some(local) if self.tasks.is_some() => {
+                    let selected = local.selected_alias().ok_or(StatusCode::BAD_GATEWAY)?;
+                    format!(r#"<span>Fixed test model: {}</span>"#, html_escape(selected))
+                }
                 Some(local) => local.selector().ok_or(StatusCode::BAD_GATEWAY)?,
                 None => String::new(),
             };
             let status = state_html("Local model configured.", Icon::Check, Tone::Good);
-            body.push_str(&format!(r#"{status}<div class="list-filter">{selector}{}</div><p>The test sends fixed text to the saved model. Changing models ends active conversations.</p>"#, test_form()));
+            let help = if self.tasks.is_some() {
+                "The test sends fixed text to the model shown above. It does not change task settings."
+            } else {
+                "The test sends fixed text to the saved model. Changing models ends active conversations."
+            };
+            body.push_str(&format!(r#"<div class="property-row">{status}{selector}{}</div><p>{help}</p>"#, test_form(self.tasks.is_none())));
         } else {
             body.push_str(&state_html("No local model is configured", Icon::Info, Tone::Plain));
         }
@@ -406,7 +462,7 @@ impl Cloud {
         let budget =
             table("cloud-budget", &[Column::Name("Spending"), Column::Fact("Amount")], rows.map(|(metric, amount)| vec![metric.into(), usd(amount)]));
         let mut body = format!(
-            r#"<h2 id="cloud-budget">Cloud test budget</h2><p>OpenAI GPT-4o mini · Requests {}</p>{budget}<p>Maximum per test {} · Per input token {} · Per output token {}</p>"#,
+            r#"<h2 id="cloud-budget">Cloud test budget</h2><p>Firm usage for fixed tests only. Personal usage is separate.</p><p>OpenAI GPT-4o mini · Requests {}</p>{budget}<p>Maximum per test {} · Per input token {} · Per output token {}</p>"#,
             self.count,
             usd(self.maximum_per_test_nusd),
             usd(price.input_nusd),
@@ -423,14 +479,14 @@ impl Cloud {
             };
             let cap = |id, label, name, value| {
                 format!(
-                    r#"<div><label for="{id}">{label}</label><input id="{id}" required name="{name}" inputmode="decimal" value="{}"></div>"#,
+                    r#"<div><label for="{id}">{label}</label><input id="{id}" required name="{name}" size="12" inputmode="decimal" value="{}"></div>"#,
                     dollars(value)
                 )
             };
             let firm = cap("firm-cap", "Firm cap (USD)", "firm", price.firm_limit_nusd);
             let staff = cap("staff-cap", "Staff cap (USD)", "staff", price.staff_limit_nusd);
             let fields = format!(r#"<input type="hidden" name="control" value="{control}">{firm}{staff}"#);
-            let save = form("connect", &fields, Button::main(if connected { "Save caps" } else { "Connect provider" }));
+            let save = form("connect", &fields, Button::soft(if connected { "Save caps" } else { "Connect provider" }));
             let remove = if connected { form("review_disconnect", "", Button::danger("Disconnect provider")) } else { String::new() };
             body.push_str(&format!(r#"{status}<p>Caps cover cumulative spending. Reconnect after the server credential changes.</p><div class="list-filter">{save}{remove}</div>"#));
         } else {
@@ -443,6 +499,7 @@ impl Cloud {
 #[cfg(any(test, feature = "catalog"))]
 pub(super) fn catalogue_example() -> String {
     let summary = Summary {
+        tasks: Some(tasks::example()),
         local_configured: true,
         local: Some(Local { models: vec!["sample".into(), "alternate".into()], selected: "sample".into() }),
         cloud: Some(Cloud {

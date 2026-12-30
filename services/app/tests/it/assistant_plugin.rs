@@ -497,7 +497,16 @@ async fn personal_ai_connections() {
                 if action == "options" && options_down.load(Ordering::SeqCst) { return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))); }
                 let current = { let a = active.lock().unwrap(); if a.is_null() { Value::Null } else { json!({"id":a["id"],"endpoint_id":a["endpoint_id"],"model":a["model"]}) } };
                 let answer = match action.as_str() {
-                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a","vendor/model-b"],"active":current,"profiles":profiles.lock().unwrap().clone()}),
+                    "options" => { let mut view=json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a","vendor/model-b"],"active":current,"profiles":profiles.lock().unwrap().clone()});
+                        if current["model"]=="model-b" || current["model"]=="vendor/model-b" {
+                            let provider=if current["endpoint_id"]=="openrouter" {"OpenRouter"}else{"Firm Shared"};
+                            view["tasks"]=json!({"revision":"b".repeat(64),"choices":(["general","writer"].map(|task|json!({
+                                "task":task,"model":"a".repeat(64),"label":current["model"],"provider":provider,
+                                "local":false,"default":true,"available":true
+                            })))});
+                        }
+                        view
+                    },
                     "connect_custom" => {
                         let id = if body["action"]["endpoint_id"] == "firm_a" { "1".repeat(32) } else { "2".repeat(32) };
                         let profile = json!({"id":id,"endpoint_id":body["action"]["endpoint_id"],"model":body["action"]["model"],"available":true});
@@ -552,6 +561,8 @@ async fn personal_ai_connections() {
         staff: Some(Arc::new(AnySession)),
         forward: admission.clone(),
     }));
+    let recordings = tempfile::tempdir().unwrap();
+    app_state.capture = super::capture::capture_state(recordings.path()).capture;
     let app = routes_with_assistant_gateway(app_state, false, Some(gateway));
     if let Ok(port) = std::env::var("ASSISTANT_PERSONAL_BROWSER_PORT") {
         let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await.unwrap();
@@ -563,14 +574,26 @@ async fn personal_ai_connections() {
     let (status, settings) = ask(&app, "/app/settings", "", &origin).await;
     assert_eq!(status, 200);
     assert!(settings.contains("AI connections"));
+    let mine = settings.split_once("<h2>My settings</h2>").unwrap().1.split_once("</section>").unwrap().0;
+    assert_eq!(mine.matches("data-settings-destination").count(), 2);
+    assert!(mine.contains("My AI connections") && mine.contains("My recordings") && !mine.contains("<form"));
     let (status, page) = ask(&app, "/app/settings/ai", "", &origin).await;
     assert_eq!(status, 200);
     assert!(page.contains("<h1>My AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
     assert!(page.find("OpenRouter").unwrap() < page.find("Custom endpoint").unwrap());
     assert_eq!(page.matches("type=\"password\"").count(), 1);
     assert!(page.contains("Usage and spending") && page.contains("USD 1.20") && !page.contains("1.200000000") && page.contains("Firm limit"));
+    let (status, correction) = ask(&app, "/app/settings/ai", "action=set_limit&limit=-2%22%3C", &origin).await;
+    assert_eq!(status, 400);
+    assert!(correction.contains("-2&quot;&lt;"));
+    for (raw, expected) in [("0", json!(0)), ("", json!(null))] {
+        assert_eq!(ask(&app, "/app/settings/ai", &format!("action=set_limit&limit={raw}"), &origin).await.0, 303);
+        assert_eq!(calls.lock().unwrap().last().unwrap()["action"]["limit_nusd"], expected);
+    }
     assert_eq!(ask(&app, "/app/settings/ai", "action=set_limit&limit=1.25", &origin).await.0, 303);
-    assert_eq!(calls.lock().unwrap().iter().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
+    assert_eq!(calls.lock().unwrap().iter().rev().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
+    let (_, reloaded) = ask(&app, "/app/settings/ai", "", &origin).await;
+    assert!(reloaded.contains(r#"aria-describedby="limit-help" value="1.25""#));
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 200);
     bad_models.store(true, Ordering::SeqCst);
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 502);
@@ -606,13 +629,16 @@ async fn personal_ai_connections() {
     assert!(profiles_page.contains("model-a") && profiles_page.contains("model-b"));
     assert_eq!(ask(&app, "/app/settings/ai", &format!("action=select_profile&profile_id={}", "2".repeat(32)), &origin).await.0, 303);
     options_down.store(true, Ordering::SeqCst);
+    let (_, settings) = ask(&app, "/app/settings", "", &origin).await;
+    assert!(settings.contains("My AI connections") && settings.contains("Unavailable · Retry"));
+    assert!(settings.contains("My recordings"));
     let (_, unavailable_panel) = ask(&app, PANEL, "", &origin).await;
     assert!(!unavailable_panel.contains("Connection and model"));
     options_down.store(false, Ordering::SeqCst);
     let stale_send = submit(&unavailable_panel, "agreement-v1-p2", "not+silently+switched", "send");
     assert_eq!(ask(&app, PANEL, &stale_send, &origin).await.0, 409);
     let (_, panel) = ask(&app, PANEL, "", &origin).await;
-    assert!(panel.contains("Connection and model") && panel.contains("Firm Local") && panel.contains("Firm Shared"));
+    assert!(panel.contains("Task and model") && panel.contains("Firm Shared") && !panel.contains("Use connection"));
     let switch = format!(
         "thread={}&request={}&revision={}&source=&question=&action=select_profile&profile_id={}",
         field(&panel, "thread"),
@@ -620,7 +646,24 @@ async fn personal_ai_connections() {
         field(&panel, "revision"),
         "1".repeat(32)
     );
-    assert_eq!(ask(&app, PANEL, &switch, &origin).await.0, 303);
+    assert_eq!(ask(&app, PANEL, &switch, &origin).await.0, 400);
+    let current = submit(&panel, "agreement-v1-p2", "first+question", "send");
+    let (_, answered) = ask(&app, PANEL, &current, &origin).await;
+    assert!(answered.contains("first question"));
+    let count = turns.lock().unwrap().len();
+    let change = |page: &str, index: usize| format!("{}&choice={index}", submit(page, "", "", "switch_task"));
+    assert_eq!(ask(&app, PANEL, &change(&answered, 99), &origin).await.0, 403);
+    let (_, writer) = ask(&app, PANEL, &change(&answered, 1), &origin).await;
+    assert!(!writer.contains("first question"));
+    assert_eq!(ask(&app, PANEL, &change(&answered, 1), &origin).await.0, 409);
+    assert_eq!(turns.lock().unwrap().len(), count);
+    let (_, written) = ask(&app, PANEL, &submit(&writer, "agreement-v1-p2", "second+question", "send"), &origin).await;
+    assert_eq!(turns.lock().unwrap().last().unwrap()["pin"]["task"], "writer");
+    let (_, returned) = ask(&app, PANEL, &change(&written, 0), &origin).await;
+    assert!(returned.contains("first question") && !returned.contains("second question"));
+    assert_eq!(ask(&app, PANEL, &change(&answered, 1), &origin).await.0, 409);
+    assert_eq!(turns.lock().unwrap().len(), count + 1);
+    assert_eq!(ask(&app, "/app/settings/ai", &format!("action=select_profile&profile_id={}", "1".repeat(32)), &origin).await.0, 303);
     let (_, panel) = ask(&app, PANEL, "", &origin).await;
     let send = submit(&panel, "agreement-v1-p2", "pinned+question", "send");
     assert_eq!(ask(&app, PANEL, &send, &origin).await.0, 200);

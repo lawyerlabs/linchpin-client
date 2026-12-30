@@ -145,7 +145,7 @@ fn start_view() -> String {
          <div class=\"product-preview-content\"><div id=\"convert-problem\" tabindex=\"-1\"></div>\
          <div id=\"convert-choose\"><ul id=\"convert-file\" class=\"rows\" hidden><li class=\"row\">{document}\
          <span class=\"grow\"><span id=\"convert-file-name\"></span><small id=\"convert-file-size\"></small></span>{remove}</li></ul>\
-         <label id=\"convert-drop\" class=\"sign-drop-zone\" for=\"convert-input\"><span><span id=\"convert-drop-words\" class=\"sign-drop-link\">Choose a file</span>, or drop one here</span>\
+         <label id=\"convert-drop\" class=\"sign-drop-zone\" for=\"convert-input\"><span><span id=\"convert-drop-words\" class=\"sign-drop-link\">Choose a file</span><span class=\"sign-drop-hint\">, or drop one here</span></span>\
          <input type=\"file\" id=\"convert-input\" class=\"visually-hidden\" aria-describedby=\"convert-limits\" \
          accept=\".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document\"></label>\
          <p id=\"convert-limits\" class=\"muted\">PDF or Word (.docx), up to 32 MB and 200 pages. Linchpin does not read scans or pictures yet.</p>\
@@ -211,6 +211,7 @@ pub(super) fn example(view: &str) -> String {
     let incomplete =
         "<p>Page 3 was not read. The download has a mark in its place. The text is not redacted. It can contain names and private details.</p>";
     match view {
+        "convert" => {}
         "convert-waiting" => {
             set("convert-waiting-name", &format!("Reading {name}"));
             set("convert-waiting", "");
@@ -258,6 +259,7 @@ pub(super) fn example(view: &str) -> String {
             set("convert-file-name", name);
             set("convert-file-size", "2.3 MB");
             set("convert-go", "");
+            html = html.replace("Choose a file</span>", "Choose a different file</span>");
         }
     }
     if view != "convert-pdf" && view != "convert-word" {

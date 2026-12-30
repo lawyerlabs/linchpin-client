@@ -45,7 +45,7 @@ function show() {
   let words;
   if (busy) { words = working; }
   else if (conflict) { words = 'Conflict. Your changes are not saved.'; }
-  else if (unsaved()) { words = problem ? 'Not saved. ' + problem : 'Not saved'; }
+  else if (unsaved()) { words = problem ? 'Unable to save. ' + problem : 'Not saved'; }
   else if (savedAt) { words = 'Saved ' + savedAt.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}); }
   if (words && !readOnly) { setText(byId('draft-state'), words); }
   // Save case also puts the other fields in, so only one of these shows.
@@ -57,6 +57,7 @@ function show() {
   // A new case always has its buttons.
   root.querySelectorAll('[data-draft-case-save]').forEach((place) => { place.hidden = !caseEdited && fields.elements.case_id.value !== ''; });
   byId('draft-conflict').hidden = !conflict;
+  if (byId('draft-save')) setText(byId('draft-save'), problem && unsaved() ? 'Retry save' : 'Save');
   const stop = busy || conflict || locked;
   for (const [name, off] of [['draft-save', stop || !opened], ['draft-apply', stop || !(opened || failed)], ['draft-copy', busy], ['draft-newer', busy]]) {
     if (byId(name)) { byId(name).disabled = off; }
@@ -841,7 +842,7 @@ if (!readOnly) {
     if (unsaved() && !conflict && !locked && !working) { run('Saving…', () => save('autosave')); }
   }, AUTOSAVE_MS);
   window.addEventListener('online', () => {
-    if (pending !== null && !conflict && !locked) { run('Saving…', () => save('autosave')); }
+    if (unsaved() && !working && !conflict && !locked) { run('Saving…', () => save('autosave')); }
   });
 } else {
   fields.addEventListener('submit', (event) => event.preventDefault());

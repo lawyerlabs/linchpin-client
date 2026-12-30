@@ -20,7 +20,7 @@ use linchpin_auth_client::{
 use serde::Deserialize;
 use std::sync::Arc;
 
-use crate::firm_settings::MemberInvite;
+use crate::firm_settings::{FirmSettings, MemberInvite};
 use crate::firm_sign::valid_hex32 as valid_id;
 use crate::member_invite::MemberInvitation;
 use crate::people::{Members, ShareAdd, ShareDevice, ShareManagement, ShareManagementError, ShareSender};
@@ -198,6 +198,18 @@ async fn find_link(
     Ok(links.into_iter().find(|link| link.caller_id == caller_id))
 }
 
+/// An enabled sender must still belong to an active member of this firm.
+pub(super) async fn has_sender(s: &AppState, token: &str, members: &[Member]) -> Option<bool> {
+    let share = s.share_management.clone()?;
+    let session = Secret::from_string(token.to_owned());
+    let senders = share_call(move || share.senders(session)).await.ok()?;
+    Some(senders.iter().any(|sender| {
+        sender.linked
+            && sender.disabled_at.is_none()
+            && members.iter().any(|person| person.active && Some(person.id.as_str()) == sender.auth_user_id.as_deref())
+    }))
+}
+
 async fn owned_sender(
     share: Arc<dyn ShareManagement>,
     token: &str,
@@ -270,6 +282,8 @@ fn unavailable_page(shell: &Shell) -> Response {
 fn done_message(key: &str) -> Option<&'static str> {
     match key {
         "role_saved" => Some("Role saved."),
+        "solo" => Some("Solo setup confirmed."),
+        "team" => Some("Solo setup cleared. Add your team when ready."),
         "member_added" => Some("Member added."),
         "member_invited" => Some("Member added and invited."),
         "invite_sent" => Some("Invitation sent."),
@@ -293,7 +307,7 @@ pub(super) fn added_message(key: &str) -> Option<Message> {
             Some(Message::warn("Member added, but the invitation was not sent. Check email, then open the member and send it again."))
         }
         "invite_failed" => Some(Message::warn("The invitation was not sent. Check email, then send it again.")),
-        "member_added" | "member_invited" | "invite_sent" => done_message(key).map(Message::good),
+        "solo" | "team" | "member_added" | "member_invited" | "invite_sent" => done_message(key).map(Message::good),
         _ => None,
     }
 }
@@ -379,12 +393,88 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
 
 #[derive(Deserialize)]
 pub struct DoneQuery {
+    from: Option<String>,
     done: Option<String>,
 }
 
+fn sole_admin(members: &[Member]) -> Option<&str> {
+    let mut active = members.iter().filter(|m| m.active);
+    let first = active.next()?;
+    (first.is_admin && active.next().is_none()).then_some(first.id.as_str())
+}
+
+pub(super) fn solo_confirmed(members: &[Member], settings: &FirmSettings) -> bool {
+    settings.solo_setup.as_ref().is_some_and(|(id, size)| *size == members.len() && sole_admin(members) == Some(id.as_str()))
+}
+
+fn solo_form(confirmed: bool, from: From) -> String {
+    let (action, description, label) = if confirmed {
+        ("team", "You confirmed that you work alone.", "Set up a team")
+    } else {
+        ("solo", "Only you are active. Complete People without adding anyone.", "I work alone")
+    };
+    format!(
+        r#"<form method="post" action="/app/admin/people/solo">{}<input type="hidden" name="choice" value="{action}"><p>{description} {}</p></form>"#,
+        from.field(),
+        Button::soft(label).submit()
+    )
+}
+
+#[derive(Deserialize)]
+struct SoloForm {
+    choice: String,
+    from: Option<String>,
+}
+
+async fn solo(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<SoloForm>) -> Response {
+    let (token, admin) = match admin_post_by(&s, &headers).await {
+        Ok(admin) => admin,
+        Err(response) => return *response,
+    };
+    let shell = admin_shell(&s).await.signed_in(&token);
+    let error = |status, message| {
+        page(
+            status,
+            "People",
+            "/app/admin/people",
+            &shell,
+            &format!(r#"<h1>People</h1>{}<p><a href="/app/admin/people">Back to People</a></p>"#, Message::warn(message)),
+        )
+    };
+    let enabled = match form.choice.as_str() {
+        "solo" => true,
+        "team" => false,
+        _ => return error(StatusCode::BAD_REQUEST, "Choose a setup option."),
+    };
+    let Some(list) = members(&s, &token).await else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "Cannot check active members. Try again later.");
+    };
+    if sole_admin(&list) != Some(admin.as_str()) {
+        return error(StatusCode::CONFLICT, "The list of active members changed. Review People and try again.");
+    }
+    let failed = || error(StatusCode::SERVICE_UNAVAILABLE, "Cannot save the setup choice. Try again later.");
+    let Some(store) = s.firm_settings.clone() else { return failed() };
+    let choice = enabled.then_some((admin, list.len()));
+    if !matches!(
+        tokio::task::spawn_blocking(move || store.update(|mut settings| {
+            settings.solo_setup = choice;
+            settings
+        }))
+        .await,
+        Ok(Ok(_))
+    ) {
+        return failed();
+    }
+    let owner = match From::read(form.from.as_deref()) {
+        From::Page => "people",
+        From::Onboarding => "onboarding",
+    };
+    redirect(&format!("/app/admin/{owner}?done={}", form.choice))
+}
+
 pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query<DoneQuery>) -> Response {
-    let token = match admin_gate(&s, &headers).await {
-        Ok((t, _)) => t,
+    let (token, admin) = match admin_gate(&s, &headers).await {
+        Ok(pair) => pair,
         Err(r) => return *r,
     };
     let shell = admin_shell(&s).await.signed_in(&token);
@@ -407,17 +497,27 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     };
     let (policy_state, policy_action, policy_next) = if strict { ("On", "Turn off", "0") } else { ("Off", "Turn on", "1") };
 
-    let status_msg = done_html(q.done.as_deref());
+    let from = From::read(q.from.as_deref());
+    let status_msg = done_html(q.done.as_deref()) + &from.back("people");
 
     let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
-    let members = member_table("h-people", &members, &invites(&s).await);
+    let settings = super::read_firm_settings(&s).await;
+    let solo = if sole_admin(&members) == Some(&admin) {
+        match &settings {
+            Ok(settings) => solo_form(solo_confirmed(&members, settings), from),
+            Err(_) => Message::warn("Solo setup is unavailable. Check the firm settings.").to_string(),
+        }
+    } else {
+        String::new()
+    };
+    let members = member_table("h-people", &members, &settings.map(|s| s.member_invites).unwrap_or_default());
 
     let body = format!(
         "<h1 id=\"h-people\">People</h1>\
          {status_msg}{email_warning}\
          <section class=\"card\">\
-         {members}\
+         {members}{solo}\
          </section>\
          <div class=\"card\">{add}</div>\
          <section class=\"card\" aria-labelledby=\"h-policy\">\
@@ -425,7 +525,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          <p>Strict new-device policy: <strong>{policy_state}</strong>.</p>\
          <p><a href=\"/app/admin/people/policy/confirm?enabled={policy_next}\">{policy_action} strict new-device policy</a></p>\
          </section>",
-        add = add_form(s.mail_on(), From::Page)
+        add = add_form(s.mail_on(), from)
     );
     page(StatusCode::OK, "People", "/app/admin/people", &shell, &body)
 }
@@ -504,11 +604,6 @@ pub(super) async fn members(s: &AppState, token: &str) -> Option<Vec<Member>> {
     auth_call(move || m.list(&session)).await.ok()
 }
 
-async fn invites(s: &AppState) -> Vec<MemberInvite> {
-    let Some(store) = s.firm_settings.clone() else { return Vec::new() };
-    tokio::task::spawn_blocking(move || store.read()).await.ok().and_then(Result::ok).map(|settings| settings.member_invites).unwrap_or_default()
-}
-
 fn member_state(member: &Member, invites: &[MemberInvite]) -> String {
     match invites.iter().find(|invite| invite.user_id == member.id) {
         _ if !member.active => state_html("Disabled", Icon::Cross, Tone::Plain),
@@ -530,12 +625,7 @@ fn member_table(label: &str, members: &[Member], invites: &[MemberInvite]) -> St
     table(label, &[Column::Name("Name"), Column::Detail("Email"), Column::Fact("Role"), Column::State("State")], rows)
 }
 
-/// The members, for Get started.
-pub(super) async fn summary(s: &AppState, members: &[Member]) -> String {
-    format!("<h3 id=\"h-team\">People in Linchpin</h3>{}", member_table("h-team", members, &invites(s).await))
-}
-
-pub(super) fn add_form(mail_on: bool, from: From) -> String {
+fn add_form(mail_on: bool, from: From) -> String {
     let invite = if mail_on {
         "<p><label><input type=\"checkbox\" name=\"invite\" value=\"1\" checked> Send an email invitation</label></p>\
          <p class=\"muted\">The person must already be on your Tailscale network. The email tells them how to sign in.</p>"
@@ -544,13 +634,12 @@ pub(super) fn add_form(mail_on: bool, from: From) -> String {
         Message::info("Email is not set up. The person cannot sign in until it is, and Linchpin cannot send an invitation.").to_string()
     };
     format!(
-        "<details class=\"reveal\"{open}><summary class=\"quiet-button\">{plus}Add member</summary>\
+        "<details class=\"reveal\"><summary class=\"quiet-button\">{plus}Add member</summary>\
          <form method=\"post\" action=\"/app/admin/people/add\" data-guard>{from}<div class=\"field-row\">{name}{email}</div>\
          <fieldset><legend>Role</legend>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"0\" checked> Staff</label></p>\
          <p><label><input type=\"radio\" name=\"is_admin\" value=\"1\"> Administrator</label></p>\
          </fieldset>{invite}<p>{add_member}</p></form></details>",
-        open = if from == From::Onboarding { " open" } else { "" },
         plus = icon(Icon::Plus),
         from = from.field(),
         name = field(
@@ -561,7 +650,7 @@ pub(super) fn add_form(mail_on: bool, from: From) -> String {
         ),
         email =
             field("add-email", "Email", "<input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\">", ""),
-        add_member = Button::soft("Add member").submit()
+        add_member = Button::soft("Add member").with_plus().submit()
     )
 }
 
@@ -660,7 +749,7 @@ async fn invite_section(s: &AppState, token: &str, admin: &str, member: &Member,
     if !member.active {
         return String::new();
     }
-    let invites = invites(s).await;
+    let invites = super::read_firm_settings(s).await.map(|s| s.member_invites).unwrap_or_default();
     let waits = invites.iter().any(|invite| invite.user_id == member.id);
     let state = if waits { format!("<p>{}</p>", member_state(member, &invites)) } else { String::new() };
     let send = if s.mail_on() {
@@ -733,7 +822,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     let name_e = html_escape(&member.display_name);
     let email_e = html_escape(&member.email);
 
-    let share_section = share_section(s.share_management.clone(), &token, &user_id, &id_e).await;
+    let share_section = share_section(s.share_management.clone(), &token, &user_id, &id_e, From::read(q.from.as_deref())).await;
 
     let role_section = role_section(member.is_admin, &id_e, &name_e);
     let invite_section = invite_section(&s, &token, &admin, &member, &id_e).await;
@@ -837,16 +926,18 @@ fn passkeys_section(passkeys: &[MemberPasskey], id_e: &str) -> String {
 }
 
 /// A failed Share read must not hide the rest of the member page.
-async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, user_id: &str, id_e: &str) -> String {
+async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, user_id: &str, id_e: &str, from: From) -> String {
+    let back = from.back("sharing");
+    let origin = if from == From::Onboarding { "&amp;from=onboarding" } else { "" };
     let content = match share {
         None => Message::info("Share sender management is not configured.").to_string(),
         Some(share) => match owned_sender(share.clone(), token, user_id, None).await {
             Err(_) => Message::info("Share sender management is unavailable. Auth member data remains available.").to_string(),
             Ok(None) => format!(
-                "<p>This member is not a Share sender.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=add\">Add Share sender</a></p>"
+                "<p>This member is not a Share sender.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=add{origin}\">Add Share sender</a></p>"
             ),
             Ok(Some(sender)) if sender.disabled_at.is_some() => format!(
-                "<p>Share sender is <strong>Disabled</strong>.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=enable&amp;sender_id={}\">Enable Share sender</a></p>",
+                "<p>Share sender is <strong>Disabled</strong>.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=enable{origin}&amp;sender_id={}\">Enable Share sender</a></p>",
                 html_escape(&sender.sender_id)
             ),
             Ok(Some(sender)) => {
@@ -865,7 +956,7 @@ async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, use
             }
         },
     };
-    format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2>{content}</section>")
+    format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2>{back}{content}</section>")
 }
 
 fn share_device_table(devices: &[ShareDevice], id_e: &str) -> String {
@@ -1344,6 +1435,7 @@ pub async fn recovery(State(s): State<AppState>, Path(user_id): Path<String>, he
 
 #[derive(Deserialize)]
 pub struct ShareSenderForm {
+    from: Option<String>,
     action: String,
     sender_id: Option<String>,
     confirm: Option<String>,
@@ -1408,6 +1500,7 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
     })
     .await;
     match result {
+        Ok(()) if From::read(form.from.as_deref()) == From::Onboarding => redirect("/app/admin/onboarding?done=share_sender_saved"),
         Ok(()) => redirect(&member_done(&user_id, "share_sender_saved")),
         Err(error) => share_error(error, &shell),
     }
@@ -1415,6 +1508,7 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
 
 #[derive(Deserialize)]
 pub struct ShareSenderConfirmQuery {
+    from: Option<String>,
     action: Option<String>,
     sender_id: Option<String>,
 }
@@ -1482,7 +1576,12 @@ pub async fn share_sender_confirm(
     let user_e = html_escape(&user_id);
     let sender_e = html_escape(sender_id);
     let fields = format!("<input type=\"hidden\" name=\"action\" value=\"{action}\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\">");
-    let form = confirm_form(&format!("/app/admin/people/{user_e}/share/sender"), &fields, &confirm, button, &format!("/app/admin/people/{user_e}"));
+    let from = From::read(query.from.as_deref());
+    let cancel = match from {
+        From::Page => format!("/app/admin/people/{user_e}"),
+        From::Onboarding => "/app/admin/onboarding?step=sharing#step-sharing".to_owned(),
+    };
+    let form = confirm_form(&format!("/app/admin/people/{user_e}/share/sender"), &(fields + from.field()), &confirm, button, &cancel);
     let sender_detail = if sender_e.is_empty() { String::new() } else { format!("<p>Share sender: <strong>{sender_e}</strong></p>") };
     let body = format!(
         "<h1>{heading}</h1>{}{sender_detail}<p>State: <strong>{transition}</strong></p><p>{effect}</p>{form}",
@@ -1759,6 +1858,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/app/admin/people", get(list))
         .route("/app/admin/people/{user_id}/invite", post(send_invite).layer(DefaultBodyLimit::max(1024)))
+        .route("/app/admin/people/solo", post(solo).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/add", post(add).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/people/policy/confirm", get(policy_confirm))
         .route("/app/admin/people/policy", post(set_policy).layer(DefaultBodyLimit::max(4096)))

@@ -504,8 +504,13 @@ impl View<'_> {
             Some(word) => format!("{word} {}", row + 1),
             None => format!("{}, {}", field.label, row + 1),
         };
-        let heading = if party.is_some() { String::new() } else { format!("<h4>{}{}</h4>", html_escape(&field.label), self.optional(field)) };
-        let mut out = format!("<div class=\"draft-list\" id=\"f-{name}\">{heading}{}", help(name, field));
+        let names = field.kind == FieldType::Names && count > 0;
+        let heading =
+            if names || party.is_some() { String::new() } else { format!("<h4>{}{}</h4>", html_escape(&field.label), self.optional(field)) };
+        let mut out = format!("<div class=\"draft-list\" id=\"f-{name}\">{heading}");
+        if !names {
+            out += &help(name, field);
+        }
         out += &self.error(&field.key);
         for row in 0..count {
             let value = rows.get(row);
@@ -521,32 +526,32 @@ impl View<'_> {
                     .map(|c| self.control(&format!("{at}.{}", c.key), &format!("{path}.{}", c.key), c, value.and_then(|v| v.get(&c.key))))
                     .collect()
             };
-            let button = |step: &str, words: &str, on: bool| {
+            let button = |step: &str, words: &str, icon: Icon, on: bool| {
                 if on && !self.read_only {
-                    let button = if step == "remove" { Button::danger(words) } else { Button::soft(words) };
-                    let button = button.sends("do", &format!("{step}:{name}:{row}")).named(&format!("{words}: {}", named(row)));
-                    format!("{button} ")
+                    Button::icon(icon, &format!("{words}: {}", named(row))).sends("do", &format!("{step}:{name}:{row}")).to_string()
                 } else {
                     String::new()
                 }
             };
-            let buttons = format!(
+            let mut buttons = format!(
                 "{}{}{}",
-                button("up", "Move up", row > 0),
-                button("down", "Move down", row + 1 < count),
-                button("remove", "Remove", party.is_none() || count > 1)
+                button("up", "Move up", Icon::Up, row > 0),
+                button("down", "Move down", Icon::Down, row + 1 < count),
+                button("remove", "Remove", Icon::Minus, party.is_none() || count > 1)
             );
-            let buttons = if buttons.is_empty() { buttons } else { format!("<p>{buttons}</p>") };
-            let _ = write!(out, "<div class=\"draft-row\">{body}{buttons}</div>");
+            if names && row + 1 == count && count < limit && !self.read_only {
+                let add = party.map_or_else(|| format!("Add to {}", field.label), |word| format!("Add {}", lower_first(word)));
+                buttons += &Button::icon(Icon::Plus, &add).sends("do", &format!("add:{name}")).to_string();
+            }
+            let buttons = if buttons.is_empty() { buttons } else { format!("<p class=\"row-actions\">{buttons}</p>") };
+            let kind = if field.kind == FieldType::Names { " data-name" } else { "" };
+            let _ = write!(out, "<div class=\"draft-row\"{kind}>{body}{buttons}</div>");
         }
-        if count < limit && !self.read_only {
-            let _ = write!(
-                out,
-                "<p>{add_to_list}</p>",
-                add_to_list = party
-                    .map_or_else(|| Button::soft(&format!("Add to {}", field.label)), |word| Button::quiet(&format!("Add {}", lower_first(word))))
-                    .sends("do", &format!("add:{name}"))
-            );
+        if names {
+            out += &help(name, field);
+        } else if count < limit && !self.read_only {
+            let add = Button::add(&format!("Add to {}", field.label)).sends("do", &format!("add:{name}"));
+            let _ = write!(out, "<p>{add}</p>");
         }
         out + "</div>"
     }
@@ -991,6 +996,9 @@ mod tests {
         let action = show(Some("action"));
         for words in [">Plaintiff</label>", ">Defendant</label>", ">Defendant 2</label>", "Add defendant", ">All plaintiffs<"] {
             assert!(action.contains(words), "{words}: {action}");
+        }
+        for label in ["Move down: Defendant", "Move up: Defendant 2", "Remove: Defendant 2"] {
+            assert!(action.contains(&format!(r#"aria-label="{label}" title="{label}""#)));
         }
         assert!(!action.contains("Plaintiffs or applicants"));
         assert!(show(Some("application")).contains(">Respondent 2</label>"));

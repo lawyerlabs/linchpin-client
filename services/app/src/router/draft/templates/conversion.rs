@@ -1,5 +1,6 @@
 //! Staff-facing conversion of a placeholder Word file into a signed template.
 use super::*;
+use crate::router::ui::data::{self, Column::Text};
 
 const BASE: &str = "/app/draft/templates/conversion";
 
@@ -173,7 +174,8 @@ fn show(staff: &Staff, id: &str, conversion: &Value, said: &str, correction: &st
                 main += "<p>The converter suggested these fields. Review them before accepting.</p>";
             }
             main += "<div class=\"product-grid\"><section class=\"product-preview\" aria-label=\"Proposed fields\">";
-            main += "<h2>Fields found</h2><table><thead><tr><th>Group</th><th>Field</th><th>Found in your document</th></tr></thead><tbody>";
+            main += r#"<h2 id="fields-found">Fields found</h2>"#;
+            let mut rows = Vec::new();
             for group in groups {
                 let label = group["label"].as_str().unwrap_or("");
                 let fields = group["fields"].as_array().ok_or_else(|| staff.fail(&Fail::Unexpected))?;
@@ -200,15 +202,20 @@ fn show(staff: &Staff, id: &str, conversion: &Value, said: &str, correction: &st
                                 .join("; ")
                         })
                         .unwrap_or_default();
-                    main += &format!(
-                        "<tr><td>{}</td><td>{}<br><span class=\"muted\">{}{required} {options}</span></td><td>{found}</td></tr>",
+                    let name = html_escape(field["label"].as_str().unwrap_or(""));
+                    let kind = html_escape(kind);
+                    rows.push([
+                        format!(r#"{name}<br><span class="muted">{kind}{required} {options}</span>"#),
                         html_escape(label),
-                        html_escape(field["label"].as_str().unwrap_or("")),
-                        html_escape(kind)
-                    );
+                        format!(r#"<div class="document-text">{found}</div>"#),
+                    ]);
                 }
             }
-            main += "</tbody></table>";
+            if rows.is_empty() {
+                main += &empty("No fields found.");
+            } else {
+                main += &data::table("fields-found", [Text("Field"), Text("Group"), Text("Found in your document")], rows);
+            }
             let blanks = conversion["table"]["left_as_text"].as_array().ok_or_else(|| staff.fail(&Fail::Unexpected))?;
             if !blanks.is_empty() {
                 main += "<h2>Left as text</h2><ul>";

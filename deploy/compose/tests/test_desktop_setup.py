@@ -517,6 +517,8 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
 
     def test_assistant_setup_keeps_the_gateway_on_loopback_and_the_credential_private(self):
+        # This test calls setup helpers directly, bypassing the private umask in main().
+        self.addCleanup(os.umask, os.umask(0o077))
         plugins = self.plugins()
         config = desktop_setup.APPS / "assistant" / "config"
         runtime = json.loads((config / "assistant.json").read_text())

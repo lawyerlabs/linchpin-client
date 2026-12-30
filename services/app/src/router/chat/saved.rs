@@ -1,8 +1,8 @@
 //! Private copies of completed synthetic turns. This database belongs to one firm.
 use super::{
-    Button, Code, Thread, html_escape,
+    Button, Code, Thread, chat_message, html_escape,
     samples::{SAMPLES, Sample},
-    session_tag, utterance,
+    session_tag,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
@@ -199,8 +199,8 @@ impl Archive {
         let turns: Vec<(String, String)> = serde_json::from_str(&row.get::<_, String>(1)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
         let mut transcript = "<p role=\"status\">Fresh chat opened with the original sample. Saved messages stay out of new requests.</p><details open><summary>Read-only saved transcript</summary>".to_owned();
         for (question, answer) in turns {
-            transcript.push_str(&utterance("You", &question));
-            transcript.push_str(&utterance("Assistant", &answer));
+            transcript.push_str(&chat_message("You", &question));
+            transcript.push_str(&chat_message("Assistant", &answer));
         }
         transcript.push_str("</details>");
         Ok(Outcome::Resume { sample, transcript })
@@ -351,8 +351,8 @@ impl Archive {
             };
             html.push_str(&format!("<details><summary>{title}{status} · expires {expires} UTC</summary>"));
             for (q, a) in turns {
-                html.push_str(&utterance("You", &q));
-                html.push_str(&utterance("Assistant", &a));
+                html.push_str(&chat_message("You", &q));
+                html.push_str(&chat_message("Assistant", &a));
             }
             let rename = Button::soft("Rename").sends("action", &format!("rename-{target}"));
             let archive = if archived {

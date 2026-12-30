@@ -328,25 +328,37 @@ async fn opening_and_typing_send_nothing_to_the_backend() {
     assert_eq!(desk.backend.requests(), [json!({"version": 2, "operation": "demo.find", "inputs": {"query": PRIVATE}}).to_string()]);
 }
 
-/// The shell script must not send a form by itself.
+/// Generic plugin actions must still require a native, explicit submission.
 #[test]
-fn the_shell_script_never_submits_a_form() {
+fn the_shell_script_never_submits_a_plugin_action() {
     let script = include_str!("../../assets/shell.js");
     for absent in [".submit(", "requestSubmit", "sendBeacon", "XMLHttpRequest"] {
         assert!(!script.contains(absent), "{absent}");
     }
-    // Limit fetch to app tools, Research and workspace navigation.
+    // Keep the complete list of requests. Only scoped records, lists and drafts may use the new handlers.
     let targets: Vec<_> = script.split("fetch(").skip(1).map(|call| call.split_once(',').unwrap().0).collect();
-    assert_eq!(targets, ["address", "'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]);
+    assert_eq!(
+        targets,
+        ["url", "listURL", "draftURL", "address", "'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]
+    );
     assert!(script.contains("var assisted = '/app/research/assisted';"));
-    assert_eq!(script.matches("'POST'").count(), 4);
+    assert_eq!(script.matches("'POST'").count(), 7);
+    for guard in [
+        "options ? url !== path",
+        "listURL.origin !== location.origin",
+        "draftURL.origin !== location.origin",
+        "next?.[1] !== route[1]",
+        "!form.elements.draft_scope?.value",
+    ] {
+        assert!(script.contains(guard), "{guard}");
+    }
     assert_eq!(script.matches("{method: query ? 'POST' : 'GET', body: query,").count(), 1);
     assert_eq!(script.matches("if (form) { Object.assign(request, {method: 'POST',").count(), 1);
     let sends = "fillTool(panel, form.getAttribute('action'), true, form, event.submitter);";
     let (_, handler) = script.split_once("panel.addEventListener('submit', function (event) {").unwrap();
     assert!(handler.split_once("\n      });").unwrap().0.contains(sends));
-    // The definition, that call, a link of the tool, and the first reading.
-    assert_eq!(script.matches("fillTool(").count(), 4);
+    // The definition, that call, a link of the tool, the first reading and an activity refresh.
+    assert_eq!(script.matches("fillTool(").count(), 5);
     assert_eq!(script.matches(sends).count(), 1);
     assert!(!script.contains("/app/plugins"));
 }
@@ -599,6 +611,81 @@ async fn rows_grow_to_their_maximum_without_a_script_and_keep_values() {
     assert!(full.contains("Parties, row 3") && !full.contains("name=\"add\"") && full.contains("This is the maximum of 3 rows."));
     let more = desk.submit(&[("n:parties", "99999999999"), ("add", "parties")]).await.body;
     assert!(!more.contains("Parties, row 4"));
+    // A single row has no remove button. Enter uses the first, hidden submit button, not a row action.
+    assert!(!first.contains("name=\"remove\""));
+    let two = seen;
+    assert!(
+        two.contains("name=\"remove\" value=\"parties:0\"")
+            && two.contains("aria-label=\"Remove Parties, row 1\"")
+            && two.contains("title=\"Remove Parties, row 1\"")
+    );
+    assert!(two.contains("name=\"remove\" value=\"parties:1\""));
+    assert!(two.find("name=\"do\" value=\"refresh\"").unwrap() < two.find("name=\"remove\"").unwrap());
+    let refreshed = desk
+        .submit(&[
+            ("f:query", PRIVATE),
+            ("n:parties", "2"),
+            ("r:parties:0:name", "Ada"),
+            ("r:parties:0:court", "onca"),
+            ("r:parties:1:name", "Bo"),
+            ("r:parties:1:court", "onsc"),
+            ("do", "refresh"),
+        ])
+        .await;
+    assert_eq!(refreshed.status, StatusCode::OK);
+    assert!(refreshed.body.contains("value=\"Ada\"") && refreshed.body.contains("Parties, row 2"));
+    // Removing the middle row compacts the rows below it and keeps every other value.
+    let removed = desk
+        .submit(&[
+            ("f:query", PRIVATE),
+            ("f:court", "onsc"),
+            ("n:parties", "3"),
+            ("r:parties:0:name", "Ada"),
+            ("r:parties:0:court", "onca"),
+            ("r:parties:1:name", "Bo"),
+            ("r:parties:1:court", "onsc"),
+            ("r:parties:2:name", "Cy"),
+            ("r:parties:2:court", "onca"),
+            ("remove", "parties:1"),
+        ])
+        .await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    assert!(removed.body.contains("name=\"n:parties\" value=\"2\"") && !removed.body.contains("Parties, row 3"));
+    assert!(removed.body.contains("value=\"Ada\"") && removed.body.contains("id=\"r:parties:1:name\""));
+    let cy = removed.body.find("id=\"r:parties:1:name\"").unwrap();
+    assert!(removed.body[cy..].split_once('>').unwrap().0.contains("value=\"Cy\""));
+    assert!(removed.body.contains(&format!("value=\"{PRIVATE}\"")) && removed.body.contains("<option value=\"onsc\" selected>"));
+    assert!(desk.backend.requests().is_empty() && desk.action_count() == 0);
+    // Removing the first row shifts the remaining rows up.
+    let first_removed = desk
+        .submit(&[
+            ("n:parties", "2"),
+            ("r:parties:0:name", "Ada"),
+            ("r:parties:0:court", "onca"),
+            ("r:parties:1:name", "Bo"),
+            ("r:parties:1:court", "onsc"),
+            ("remove", "parties:0"),
+        ])
+        .await
+        .body;
+    assert!(first_removed.contains("name=\"n:parties\" value=\"1\"") && !first_removed.contains("name=\"remove\""));
+    let bo = first_removed.find("id=\"r:parties:0:name\"").unwrap();
+    assert!(first_removed[bo..].split_once('>').unwrap().0.contains("value=\"Bo\""));
+    // Malformed, out-of-scope and sole-row removals are refused and send nothing.
+    for fields in [
+        &[("n:parties", "1"), ("remove", "parties:0")][..],
+        &[("n:parties", "2"), ("remove", "query:0")][..],
+        &[("n:parties", "2"), ("remove", "parties:2")][..],
+        &[("n:parties", "2"), ("remove", "parties:01")][..],
+        &[("n:parties", "2"), ("remove", "parties:-1")][..],
+        &[("n:parties", "2"), ("remove", "parties:0:extra")][..],
+        &[("n:parties", "2"), ("remove", "parties:")][..],
+        &[("n:parties", "2"), ("remove", "parties:0"), ("run", "find")][..],
+        &[("do", "other")][..],
+    ] {
+        assert_eq!(desk.submit(fields).await.status, StatusCode::BAD_REQUEST, "{fields:?}");
+    }
+    assert!(desk.backend.requests().is_empty() && desk.action_count() == 0);
 }
 
 #[tokio::test]

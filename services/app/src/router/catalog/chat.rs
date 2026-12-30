@@ -1,5 +1,5 @@
 //! Synthetic walkthrough. Relative links keep the selected catalogue theme.
-use super::super::assistant_plugin::message;
+use super::super::ui::chat_message as message;
 use super::{Button, Message};
 use linchpin_html::conversation::composer;
 

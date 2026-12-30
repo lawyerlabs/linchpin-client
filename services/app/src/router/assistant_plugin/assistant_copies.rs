@@ -71,6 +71,8 @@ struct Exchange {
 #[derive(Serialize)]
 struct Request<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pin: Option<&'a super::tasks::Pin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     profile_id: Option<&'a str>,
     firm: &'a str,
     staff: &'a str,
@@ -160,12 +162,14 @@ struct Access<'a> {
     headers: &'a HeaderMap,
     staff: Staff,
     matter: Option<super::matter::Selection>,
+    pin: Option<super::tasks::Pin>,
     profile_id: Option<String>,
 }
 
 impl Access<'_> {
     async fn call<T: DeserializeOwned + Send + 'static>(&self, thread: &str, source: &str, action: Action<'_>) -> Result<T, Code> {
         let body = serde_json::to_vec(&Request {
+            pin: self.pin.as_ref(),
             profile_id: self.profile_id.as_deref(),
             firm: &self.state.auth_installation_id,
             staff: &self.staff.actor,
@@ -220,6 +224,7 @@ pub(super) async fn open(State(state): State<AppState>, Extension(gateway): Exte
             headers: &headers,
             staff,
             matter: thread.matter.clone(),
+            pin: thread.pin.clone(),
             profile_id: thread.profile_id.clone(),
         };
         let source = thread.source.as_deref().or_else(|| sources().next().map(|(id, _)| id)).ok_or(Code::SERVICE_UNAVAILABLE)?;
@@ -261,6 +266,7 @@ pub(super) async fn change(
             headers: &headers,
             staff,
             matter: thread.matter.clone(),
+            pin: thread.pin.clone(),
             profile_id: thread.profile_id.clone(),
         };
         apply(&access, &mut thread, form).await

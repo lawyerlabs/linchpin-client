@@ -4,6 +4,12 @@ use super::html_escape;
 use super::icons::{Icon, icon};
 use std::fmt;
 
+/// Only the host supplies the speaker. The shared renderer escapes both values and preserves line breaks.
+pub(super) fn chat_message(speaker: &str, text: &str) -> String {
+    let class = if speaker == "You" { "assistant-message assistant-self" } else { "assistant-message" };
+    format!(r#"<div class="{class}">{}</div>"#, linchpin_html::conversation::utterance(speaker, text))
+}
+
 /// A button. The kind sets the look: one `main` button for each screen, `soft` for other actions, `quiet` for the
 /// least prominent ones, `danger` for one that removes something, and `icon` for a common action with no room for words.
 /// It sends no form unless `submit` says so. Text and values are plain text; this type escapes them.
@@ -29,6 +35,14 @@ impl Button {
     }
     pub(crate) fn danger(label: &str) -> Self {
         Self::new("danger-button", label)
+    }
+    /// A labelled add action: the Plus icon and the text, as plain text.
+    pub(crate) fn add(label: &str) -> Self {
+        Self::quiet(label).with_plus()
+    }
+    pub(crate) fn with_plus(mut self) -> Self {
+        self.content.insert_str(0, &icon(Icon::Plus));
+        self
     }
     /// Looks like a link. In a list it is the name of the item, and it opens the item.
     pub(crate) fn link(label: &str) -> Self {
@@ -146,6 +160,50 @@ pub(crate) fn empty(html: &str) -> String {
     format!("<p class=\"empty\">{html}</p>")
 }
 
+/// Dense comparisons retain their column order at every width. Other apps can
+/// emit the same HTML without depending on this crate.
+pub(crate) mod data {
+    use super::html_escape;
+    use std::fmt::Write;
+
+    pub(crate) enum Column<'a> {
+        Text(&'a str),
+        #[cfg(any(test, feature = "catalog"))]
+        Number(&'a str),
+    }
+
+    /// The heading ID and column titles are plain text. As in a list, cells
+    /// contain finished HTML. The first cell identifies the row.
+    pub(crate) fn table<const N: usize>(heading: &str, columns: [Column<'_>; N], rows: impl IntoIterator<Item = [String; N]>) -> String {
+        let label = html_escape(heading);
+        let mut html = format!(
+            r#"<div class="data-frame"><div class="data-scroll" role="region" aria-labelledby="{label}" tabindex="0"><table class="data-table" aria-labelledby="{label}"><thead><tr>"#
+        );
+        let columns = columns.map(|column| match column {
+            Column::Text(title) => (title, ""),
+            #[cfg(any(test, feature = "catalog"))]
+            Column::Number(title) => (title, r#" class="data-number""#),
+        });
+        for (title, class) in columns {
+            write!(html, r#"<th scope="col"{class}>{}</th>"#, html_escape(title)).unwrap();
+        }
+        html.push_str("</tr></thead><tbody>");
+        for row in rows {
+            html.push_str("<tr>");
+            for (at, ((_, class), cell)) in columns.iter().zip(row).enumerate() {
+                if at == 0 {
+                    write!(html, r#"<th scope="row">{cell}</th>"#).unwrap();
+                } else {
+                    write!(html, "<td{class}>{cell}</td>").unwrap();
+                }
+            }
+            html.push_str("</tr>");
+        }
+        html.push_str("</tbody></table></div></div>");
+        html
+    }
+}
+
 /// What a list column holds. The kind decides where the cell goes when the list is narrow.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Column {
@@ -258,6 +316,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn data_table_preserves_the_order_and_precision_of_finished_cells() {
+        use data::Column::{Number, Text};
+        let html = data::table("work", [Text("File & owner"), Number("Hours"), Text("Note")], [["A".into(), "-1,234.5000".into(), "<input>".into()]]);
+        assert!(html.contains(r#"<th scope="col">File &amp; owner</th><th scope="col" class="data-number">Hours</th>"#));
+        assert!(html.contains(r#"<th scope="row">A</th><td class="data-number">-1,234.5000</td><td><input></td>"#));
+    }
+
+    #[test]
     fn a_button_sends_a_form_only_when_the_page_asks() {
         assert!(Button::soft("Save").to_string().starts_with("<button type=\"button\""));
         assert!(Button::soft("Save").submit().to_string().starts_with("<button type=\"submit\""));
@@ -272,6 +338,24 @@ mod tests {
         let html = Button::soft(hostile).short(hostile).named(hostile).sends("do", hostile).to_string();
         assert!(!html.contains("<script"), "{html}");
         assert!(!Button::icon(Icon::Bin, hostile).to_string().contains("<script"));
+    }
+
+    #[test]
+    fn an_add_button_escapes_its_text_and_sends_only_when_asked() {
+        let hostile = "\"><script>";
+        let html = Button::add(hostile).to_string();
+        assert!(!html.contains("<script"), "{html}");
+        assert!(html.starts_with("<button type=\"button\" class=\"quiet-button\""), "{html}");
+        assert!(Button::add("Add a row").submit().to_string().starts_with("<button type=\"submit\""));
+        let sends = Button::add("Add a row to Items").sends("add", "items").to_string();
+        assert!(sends.contains("type=\"submit\"") && sends.contains("name=\"add\" value=\"items\""), "{sends}");
+    }
+
+    #[test]
+    fn an_icon_button_with_minus_has_its_name_as_tooltip() {
+        let html = Button::icon(Icon::Minus, "Remove row").to_string();
+        assert!(html.starts_with("<button type=\"button\" class=\"icon-button\""), "{html}");
+        assert!(html.contains("aria-label=\"Remove row\"") && html.contains("title=\"Remove row\""), "{html}");
     }
 
     #[test]

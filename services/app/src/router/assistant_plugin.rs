@@ -1,4 +1,5 @@
 //! Staff gateway for the optional, first-party Assistant right panel.
+use super::ui::chat_message;
 use super::{AppState, AppTool, Button, Shell, exact_origin, host_ok, html, html_escape, identity, plugins, session_tag};
 use crate::{
     config::AssistantPluginConfig,
@@ -13,13 +14,14 @@ use axum::{
     routing::get,
 };
 use linchpin_auth_client::Secret;
-use linchpin_html::conversation::{composer, utterance};
+use linchpin_html::conversation::composer;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod assistant_copies;
 mod context;
 mod matter;
 pub(super) mod mcp;
 mod personal;
+mod tasks;
 #[cfg(any(test, feature = "catalog"))]
 pub(super) use personal::example as personal_example;
 mod proposal;
@@ -52,7 +54,7 @@ const TOOL: AppTool = AppTool {
 };
 
 tokio::task_local! { static AVAILABLE: String; }
-tokio::task_local! { static PERSONAL_AVAILABLE: bool; }
+tokio::task_local! { static PERSONAL_SETTINGS: (String, &'static str); }
 
 type Sessions = Mutex<HashMap<String, (Instant, String, u64, Arc<AsyncMutex<Thread>>)>>;
 
@@ -257,13 +259,8 @@ pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
     app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
 }
 
-pub(super) fn personal_settings_link(token: &str) -> String {
-    if PERSONAL_AVAILABLE.try_with(|value| *value).unwrap_or(false) && AVAILABLE.try_with(|tag| *tag == session_tag(token)).unwrap_or(false) {
-        let list = super::settings_list(&[("/app/settings/ai", "My AI connections", "Models and spending")]);
-        format!(r#"<section class="card"><h2>My settings</h2>{list}</section>"#)
-    } else {
-        String::new()
-    }
+pub(super) fn personal_settings_status(token: &str) -> Option<&'static str> {
+    PERSONAL_SETTINGS.try_with(|(tag, status)| (*tag == session_tag(token)).then_some(*status)).ok().flatten()
 }
 
 pub(super) fn placement(shell: &mut Shell, current: &str) {
@@ -288,19 +285,27 @@ pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<Assistant
         && !path.starts_with(PANEL)
         && !path.starts_with("/app/research");
     if (page || editor) && host_ok(headers, &state.expected_hostname) {
-        let availability = async {
-            let staff = admit_current(&state, headers, &gateway).await.ok()?;
-            let health = gateway.clone();
-            if !tokio::task::spawn_blocking(move || ready(&health)).await.ok()? {
-                return None;
-            }
-            Some(staff)
-        };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(750);
-        if let Ok(Some(staff)) = tokio::time::timeout_at(deadline, availability).await {
-            let personal = matches!(path, "/app/settings" | "/app/admin")
-                && tokio::time::timeout_at(deadline, personal::available(&state, &gateway, headers, &staff)).await.unwrap_or(false);
-            return AVAILABLE.scope(staff.shell_tag, PERSONAL_AVAILABLE.scope(personal, next.run(request))).await;
+        if let Ok(Ok(staff)) = tokio::time::timeout_at(deadline, admit_current(&state, headers, &gateway)).await {
+            let health = gateway.clone();
+            let healthy = matches!(tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || ready(&health))).await, Ok(Ok(true)));
+            // A service outage after admission must not hide the route to retry or enable the chat panel.
+            let status = if !matches!(path, "/app/settings" | "/app/admin") {
+                None
+            } else if !healthy {
+                Some("Unavailable · Retry")
+            } else {
+                match tokio::time::timeout_at(deadline, personal::available(&state, &gateway, headers, &staff)).await {
+                    Ok(Ok(true)) => Some("Models and spending"),
+                    Ok(Ok(false) | Err(StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED)) => None,
+                    _ => Some("Unavailable · Retry"),
+                }
+            };
+            let render = async { if healthy { AVAILABLE.scope(staff.shell_tag.clone(), next.run(request)).await } else { next.run(request).await } };
+            return match status {
+                Some(status) => PERSONAL_SETTINGS.scope((staff.shell_tag.clone(), status), render).await,
+                None => render.await,
+            };
         }
     }
     next.run(request).await
@@ -315,6 +320,9 @@ fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstre
 }
 
 struct Thread {
+    pin: Option<tasks::Pin>,
+    tasks: Option<tasks::Options>,
+    parked: Vec<Thread>,
     profile_id: Option<String>,
     profiles: Vec<personal::PanelProfile>,
     personal_settings: bool,
@@ -327,7 +335,7 @@ struct Thread {
     request: String,
     revision: u64,
     turns: Vec<(String, String)>,
-    pending: Option<Question>,
+    pending: Option<(Question, String)>,
     source: Option<String>,
     copy: Option<assistant_copies::Saved>,
     copy_id: String,
@@ -339,6 +347,9 @@ struct Thread {
 impl Thread {
     fn new(source: Option<String>) -> Result<Self, StatusCode> {
         Ok(Self {
+            pin: None,
+            tasks: None,
+            parked: Vec::new(),
             profile_id: None,
             profiles: Vec::new(),
             personal_settings: false,
@@ -361,6 +372,8 @@ impl Thread {
         })
     }
     fn carry_profiles(&self, target: &mut Self) {
+        target.pin.clone_from(&self.pin);
+        target.tasks.clone_from(&self.tasks);
         target.profile_id.clone_from(&self.profile_id);
         target.profiles.clone_from(&self.profiles);
         target.personal_settings = self.personal_settings;
@@ -375,7 +388,7 @@ impl Thread {
         staff: &Staff,
     ) -> Result<bool, StatusCode> {
         match personal::panel_options(state, gateway, headers, staff).await {
-            Ok((profiles, active, personal_settings)) => {
+            Ok((profiles, active, personal_settings, tasks)) => {
                 let changed = (self.profiles_known || self.profiles_unavailable_seen) && self.profile_id != active;
                 if changed {
                     let matter = self.matter.take();
@@ -387,12 +400,13 @@ impl Thread {
                         self.source = Some(context::SOURCE.into());
                     }
                 }
+                let task_changed = self.update_tasks(tasks)?;
                 self.profile_id = active;
                 self.profiles = profiles;
                 self.personal_settings = personal_settings;
                 self.profiles_known = true;
                 self.profiles_unavailable_seen = false;
-                Ok(changed)
+                Ok(changed || task_changed)
             }
             Err(StatusCode::SERVICE_UNAVAILABLE) if !self.profiles_known => {
                 self.profiles_unavailable_seen = true;
@@ -439,7 +453,7 @@ struct Submission {
     action: Option<String>,
     company: Option<String>,
     matter: Option<String>,
-    profile_id: Option<String>,
+    choice: Option<usize>,
 }
 
 #[derive(PartialEq, Eq, Clone, Serialize)]
@@ -450,6 +464,8 @@ struct Question {
 
 #[derive(Serialize)]
 struct Run<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin: Option<&'a tasks::Pin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     profile_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -517,15 +533,20 @@ async fn send(
         if form.thread != thread.id || form.request != thread.request || form.revision != thread.revision {
             return Err(StatusCode::CONFLICT);
         }
-        if form.action.as_deref() == Some("select_profile") {
-            let id = form.profile_id.as_deref().ok_or(StatusCode::BAD_REQUEST)?;
-            thread.check_matter(&gateway, &headers, &staff).await?;
-            thread.check_context(&state, &headers, &staff).await?;
-            personal::select(&state, &gateway, &headers, &staff, id).await?;
-            return Ok((StatusCode::SEE_OTHER, [(header::LOCATION, PANEL)]).into_response());
-        }
         if thread.refresh_profiles(&state, &gateway, &headers, &staff).await? {
             return Err(StatusCode::CONFLICT);
+        }
+        if form.action.as_deref() == Some("switch_task") {
+            thread.check_matter(&gateway, &headers, &staff).await?;
+            thread.check_context(&state, &headers, &staff).await?;
+            thread.switch_task(form.choice.ok_or(StatusCode::BAD_REQUEST)?)?;
+            thread.check_matter(&gateway, &headers, &staff).await?;
+            thread.check_context(&state, &headers, &staff).await?;
+            confirm_access(&state, &headers, &gateway, &staff).await?;
+            return Ok(render(&thread, "Task selected. No question was sent.", &gateway));
+        }
+        if !thread.allowed_task() && form.action.as_deref() != Some("clear") {
+            return Err(StatusCode::FORBIDDEN);
         }
         if !thread.profiles.is_empty() && thread.profile_id.is_none() && matches!(form.action.as_deref(), None | Some("send")) {
             return Err(StatusCode::FORBIDDEN);
@@ -553,6 +574,8 @@ async fn turn(
         Some("clear") => {
             let mut next = Thread::new(None)?;
             thread.carry_profiles(&mut next);
+            next.pin = None;
+            next.update_tasks(thread.tasks.clone())?;
             *thread = next;
             return Ok("Started a new temporary chat.");
         }
@@ -568,6 +591,8 @@ async fn turn(
             confirm_access(state, headers, gateway, staff).await?;
             let mut next = Thread::new(None)?;
             thread.carry_profiles(&mut next);
+            next.pin = None;
+            next.update_tasks(thread.tasks.clone())?;
             *thread = next;
             thread.matter = Some(selection);
             return Ok("Started a temporary matter chat.");
@@ -596,12 +621,13 @@ async fn turn(
         thread.draft = Some(question.question);
         return Ok("Shorten your question. Some characters take more than one byte of the 2,048-byte limit.");
     }
-    if thread.pending.as_ref().is_some_and(|pending| pending != &question) {
+    if thread.pending.as_ref().is_some_and(|(pending, _)| pending != &question) {
         return Err(StatusCode::CONFLICT);
     }
     if thread.source.as_ref().is_some_and(|source| source != &question.source) {
         let mut next = Thread::new(Some(question.source.clone()))?;
         thread.carry_profiles(&mut next);
+        next.parked = std::mem::take(&mut thread.parked);
         next.matter = thread.matter.take();
         *thread = next;
     } else {
@@ -609,6 +635,7 @@ async fn turn(
     }
     let next_request = opaque_id()?;
     let body = serde_json::to_vec(&Run {
+        pin: thread.pin.as_ref(),
         profile_id: thread.profile_id.as_deref(),
         draft: thread.context.as_deref().map(context::DraftContext::evidence),
         project: thread.matter.as_ref().map(|m| m.project.as_str()),
@@ -616,12 +643,12 @@ async fn turn(
         staff: &staff.actor,
         session: &staff.session,
         thread: &thread.id,
-        request: &thread.request,
+        request: thread.pending.as_ref().map_or(&thread.request, |(_, id)| id),
         revision: thread.revision,
         question: &question,
     })
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    thread.pending = Some(question.clone());
+    thread.pending.get_or_insert_with(|| (question.clone(), thread.request.clone()));
     thread.draft = None;
     let remote = Arc::clone(gateway);
     let reply = tokio::task::spawn_blocking(move || forward_json::<TurnReply>(&remote, "/v1/turn", body))
@@ -684,14 +711,9 @@ fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::chat::sample_options()
 }
 
-pub(super) fn message(speaker: &str, text: &str) -> String {
-    let class = if speaker == "You" { "assistant-message assistant-self" } else { "assistant-message" };
-    format!(r#"<div class="{class}">{}</div>"#, utterance(speaker, text))
-}
-
 // Only the host's numbered excerpts can supply a link. Keep all model text inert.
 fn cited_answer(answer: &str, passages: &[(&str, &str)]) -> String {
-    let mut html = message("Assistant", answer);
+    let mut html = chat_message("Assistant", answer);
     for (index, (label, _)) in passages.iter().enumerate() {
         let number = index + 1;
         if answer.contains(&format!("[{number}]")) {
@@ -718,7 +740,7 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
         .unwrap_or_default();
     let mut turns = String::new();
     for (index, (question, answer)) in thread.turns.iter().enumerate() {
-        turns.push_str(&message("You", question));
+        turns.push_str(&chat_message("You", question));
         let response = cited_answer(answer, passages);
         if notice == ANSWER_READY && index + 1 == thread.turns.len() {
             turns.push_str(&format!(r#"<div id="assistant-latest" tabindex="-1">{response}</div>"#));
@@ -734,7 +756,9 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
          <input type=\"hidden\" name=\"revision\" value=\"{}\">",
         thread.id, thread.request, thread.revision
     );
-    let controls = if thread.turns.len() == MAX_TURNS {
+    let controls = if !thread.allowed_task() {
+        String::new()
+    } else if thread.turns.len() == MAX_TURNS {
         format!(
             "<p>This temporary chat is full.</p><input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"
         )
@@ -745,7 +769,7 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
                 format!("<option value=\"{id}\"{}>{}</option>", if selected == Some(id) { " selected" } else { "" }, html_escape(label))
             })
             .collect();
-        let draft = thread.pending.as_ref().map(|question| question.question.as_str()).or(thread.draft.as_deref()).unwrap_or("");
+        let draft = thread.pending.as_ref().map(|(question, _)| question.question.as_str()).or(thread.draft.as_deref()).unwrap_or("");
         let input = composer("question", "Question", draft, MAX_QUESTION, 2);
         let send = Button::main("Send").sends("action", "send").attr("formaction", &format!("{PANEL}#assistant-latest"));
         if thread.context.is_some() {
@@ -762,26 +786,16 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     } else {
         ""
     };
-    let profile = if thread.profiles.is_empty() {
-        connections.to_owned()
+    let profile = if thread.tasks.is_some() {
+        thread.task_picker(&fields) + connections
     } else {
-        let mut choices = String::new();
-        if thread.profile_id.is_none() {
-            choices.push_str("<option value=\"\" selected disabled>Choose a connection</option>");
-        }
-        for item in &thread.profiles {
-            choices.push_str(&format!(
-                "<option value=\"{}\"{}{}>{}</option>",
-                html_escape(&item.id),
-                if thread.profile_id.as_deref() == Some(item.id.as_str()) { " selected" } else { "" },
-                if item.available { "" } else { " disabled" },
-                html_escape(&item.label)
-            ));
-        }
-        format!(
-            "<form method=\"post\" action=\"{PANEL}\">{fields}<input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\"><label>Connection and model <select name=\"profile_id\" required>{choices}</select></label><div class=\"product-actions\">{}{connections}</div></form>",
-            Button::quiet("Use connection").sends("action", "select_profile")
-        )
+        let active = thread
+            .profiles
+            .iter()
+            .find(|p| p.available && Some(&p.id) == thread.profile_id.as_ref())
+            .map(|p| format!("<p>{}</p>", html_escape(&p.label)))
+            .unwrap_or_default();
+        active + connections
     };
     let form = format!("<form method=\"post\" action=\"{PANEL}\">{fields}{controls}</form>");
     let excerpts = if let Some([(title, text)]) = draft_passage {

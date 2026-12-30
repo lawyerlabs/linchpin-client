@@ -337,7 +337,7 @@ def open_from_list(page, name="Statement of Claim"):
 def refused(page, words):
     """Saves, and the server refuses. The page says so and keeps the text."""
     page.locator("#draft-save").click()
-    expect(page.locator("#draft-state")).to_contain_text("Not saved.", timeout=60_000)
+    expect(page.locator("#draft-state")).to_contain_text("Unable to save.", timeout=60_000)
     expect(page.locator("#draft-state")).to_contain_text(words)
 
 

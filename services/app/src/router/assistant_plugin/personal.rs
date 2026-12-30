@@ -86,6 +86,7 @@ enum Action<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Options {
+    tasks: Option<super::tasks::Options>,
     endpoints: Vec<Endpoint>,
     openrouter_models: Vec<String>,
     active: Option<Active>,
@@ -170,6 +171,9 @@ fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))
 }
 fn options_valid(o: &Options) -> bool {
+    if o.tasks.as_ref().is_some_and(|t| !t.valid()) {
+        return false;
+    }
     o.endpoints.len() <= 64
         && o.openrouter_models.len() <= 128
         && o.openrouter_models.iter().all(|m| model_id(m))
@@ -219,8 +223,12 @@ impl Options {
     }
 }
 
-pub(super) async fn available(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff) -> bool {
-    call::<Options>(state, gateway, headers, staff, Action::Options).await.is_ok_and(|o| options_valid(&o) && o.visible())
+pub(super) async fn available(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff) -> Result<bool, Code> {
+    let options: Options = call(state, gateway, headers, staff, Action::Options).await?;
+    if !options_valid(&options) {
+        return Err(Code::BAD_GATEWAY);
+    }
+    Ok(options.visible())
 }
 #[derive(Clone)]
 pub(super) struct PanelProfile {
@@ -233,7 +241,7 @@ pub(super) async fn panel_options(
     gateway: &Arc<AssistantGateway>,
     headers: &HeaderMap,
     staff: &Staff,
-) -> Result<(Vec<PanelProfile>, Option<String>, bool), Code> {
+) -> Result<(Vec<PanelProfile>, Option<String>, bool, Option<super::tasks::Options>), Code> {
     let options: Options = call(state, gateway, headers, staff, Action::Options).await?;
     if !options_valid(&options) {
         return Err(Code::BAD_GATEWAY);
@@ -247,26 +255,7 @@ pub(super) async fn panel_options(
         })
         .collect();
     let visible = options.visible();
-    Ok((choices, options.active.map(|a| a.id), visible))
-}
-pub(super) async fn select(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff, id: &str) -> Result<(), Code> {
-    if !profile_id(id) {
-        return Err(Code::BAD_REQUEST);
-    }
-    let (profiles, active, _) = panel_options(state, gateway, headers, staff).await?;
-    if !profiles.iter().any(|p| p.id == id && p.available) {
-        return Err(Code::FORBIDDEN);
-    }
-    if active.as_deref() == Some(id) {
-        return Ok(());
-    }
-    gateway.invalidate_actor(&staff.actor)?;
-    let staff = admit(state, headers, gateway).await?;
-    let response: Updated = call(state, gateway, headers, &staff, Action::SelectProfile { profile_id: Some(id) }).await?;
-    if !response.updated || response.profile_id.as_deref().is_some_and(|id| !profile_id(id)) {
-        return Err(Code::BAD_GATEWAY);
-    }
-    gateway.invalidate_actor(&staff.actor)
+    Ok((choices, options.active.map(|a| a.id), visible, options.tasks))
 }
 fn secured(mut r: Response) -> Response {
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -341,7 +330,7 @@ fn saved_connections(o: &Options) -> String {
         actions += &form(&fields, "review_remove_profile", Button::danger("Remove").named(&format!("Remove {label}")));
         let editor = if selected && p.endpoint_id == "openrouter" && o.openrouter_models.iter().any(|m| m != &p.model) {
             let alternatives: String = o.openrouter_models.iter().filter(|m| *m != &p.model).map(|m| choice(m)).collect();
-            let controls = format!(r#"<label>New OpenRouter model <select name="model" required><option value="" selected disabled>Choose a model</option>{alternatives}</select></label>"#);
+            let controls = format!(r#"<div><label>New OpenRouter model <select data-combobox name="model" required><option value="" selected disabled>Choose a model</option>{alternatives}</select></label></div>"#);
             let fields = form(&controls, "openrouter_start", Button::soft("Change model"));
             Some(Editor {name: html_escape(&label), fields, open: false})
         } else { None };
@@ -370,10 +359,21 @@ fn connection_controls(models: &[String], endpoint: &str, provider: &str, key: &
     format!(
         r#"<form id="{refresh_id}" method="post" action="{PAGE}" hidden>{fields}<input type="hidden" name="action" value="discover_models"></form>
         <form class="list-filter" method="post" action="{PAGE}">{target}<input type="hidden" name="action" value="{action}">
-        <label>Model <select aria-label="Model for {}" name="model">{models}</select></label>{key}
+        <div><label>Model <select data-combobox aria-label="Model for {}" name="model">{models}</select></label></div>{key}
         <div class="product-actions">{}{refresh}</div></form>"#,
         html_escape(provider),
         submit.submit()
+    )
+}
+
+fn limit_form(value: &str) -> String {
+    form(
+        &format!(
+            r#"<label>Personal spending limit (USD) <input name="limit" inputmode="decimal" maxlength="30" aria-describedby="limit-help" value="{}"></label>"#,
+            html_escape(value)
+        ),
+        "set_limit",
+        Button::soft("Save limit"),
     )
 }
 
@@ -387,16 +387,12 @@ fn spending(u: &Usage) -> String {
         ("Firm limit", u.firm_limit_nusd.map_or_else(|| "Not configured".into(), dollars)),
     ];
     let amounts = table("usage", &[Column::Name("Measure"), Column::Fact("Value")], rows.map(|(label, value)| vec![label.into(), value]));
-    let save = form(
-        r#"<label>Personal spending limit (USD) <input name="limit" inputmode="decimal" maxlength="30" aria-describedby="limit-help"></label>"#,
-        "set_limit",
-        Button::soft("Save limit"),
-    );
+    let save = limit_form(&u.limit_nusd.map(super::super::ai::dollars).unwrap_or_default());
     format!(
-        r#"{amounts}<p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
+        r#"<div class="compact-facts">{amounts}<div><p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
         <details class="reveal"><summary>How spending is calculated</summary>
         <p>Usage is cumulative across your connections. Settled amounts use provider-reported token counts and policy prices.
-        Reserved amounts are maximums for requests without verified usage. Provider charges can differ.</p></details>"#
+        Reserved amounts are maximums for requests without verified usage. Provider charges can differ.</p></details></div></div>"#
     )
 }
 
@@ -414,7 +410,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
         } else {
             ""
         };
-        let controls = connection_controls(&e.models, &e.id, &e.name, key, "connect_custom", Button::soft("Add connection"));
+        let controls = connection_controls(&e.models, &e.id, &e.name, key, "connect_custom", Button::soft("Add connection").with_plus());
         choices.push_str(&format!(r#"<details class="reveal"><summary>Custom endpoint · {}</summary>{controls}</details>"#, html_escape(&e.name)));
     }
     if !choices.is_empty() {
@@ -431,7 +427,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
     });
     let usage = usage.map_or_else(|| "<p>Usage is unavailable.</p>".to_owned(), spending);
     format!(
-        r#"<h1>My AI connections</h1><p>Choose a connection for Assistant. Adding one selects it and starts a new chat. Your provider may charge you for use. Saving a connection does not test it.</p>
+        r#"<h1>My AI connections</h1><p>Choose a connection for Assistant. Adding or switching connections or models ends your temporary chats. Saved conversations stay with their original model. Your provider may charge you for use. Saving a connection does not test it.</p>
         <h2 id="saved-connections">Saved connections</h2>{profiles}
         {discovered}{choices}<h2 id="usage">Usage and spending</h2>{usage}"#
     )
@@ -441,6 +437,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
 pub(crate) fn example() -> String {
     let active = Active { id: "1".repeat(32), endpoint_id: "openrouter".into(), model: "example/research".into() };
     let options = Options {
+        tasks: None,
         endpoints: vec![Endpoint { id: "firm".into(), name: "Firm server".into(), models: vec!["example-local".into()], key_required: true }],
         openrouter_models: vec![active.model.clone(), "example/alternate".into()],
         profiles: vec![
@@ -579,7 +576,12 @@ async fn change(
             }
             "set_limit" if input.endpoint_id.is_none() && input.model.is_none() && input.profile_id.is_none() && secret.is_empty() => {
                 let raw = input.limit.as_deref().ok_or(Code::BAD_REQUEST)?.trim();
-                let limit_nusd = if raw.is_empty() { None } else { Some(parse_dollars(raw).ok_or(Code::BAD_REQUEST)?) };
+                let limit_nusd = if raw.is_empty() { None } else if let Some(limit) = parse_dollars(raw) { Some(limit) } else {
+                    let correction = format!(r#"<h1>Personal spending limit</h1><p id="limit-help" role="alert">Enter a non-negative USD amount with up to nine decimal places, or leave blank for the firm limit.</p>{}<a href="{PAGE}">Cancel</a>"#, limit_form(raw));
+                    let mut response = render_settings(&state, &gateway, &headers, &staff, &correction).await?;
+                    *response.status_mut() = Code::BAD_REQUEST;
+                    return Ok(response);
+                };
                 let value: Updated = call(&state, &gateway, &headers, &staff, Action::SetLimit { limit_nusd }).await?;
                 if !value.updated || value.profile_id.as_deref().is_some_and(|id| !profile_id(id)) { return Err(Code::BAD_GATEWAY); }
                 redirect(PAGE)
@@ -833,7 +835,7 @@ mod tests {
 
     #[test]
     fn unavailable_profiles_remain_visible_for_removal_but_cannot_be_selected() {
-        let mut o = Options { endpoints: vec![], openrouter_models: vec![], active: None, profiles: vec![] };
+        let mut o = Options { tasks: None, endpoints: vec![], openrouter_models: vec![], active: None, profiles: vec![] };
         assert!(!o.visible());
         o.endpoints.push(Endpoint { id: "local".into(), name: "Local".into(), models: vec!["example".into()], key_required: false });
         assert!(o.visible());

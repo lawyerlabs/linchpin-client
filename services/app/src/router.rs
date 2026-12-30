@@ -12,7 +12,7 @@
 //! | `GET /app/` | session | Home |
 //! | `GET /app/profile` | session | Signed-in profile |
 //! | `GET /app/admin` | admin | Settings directory only (no forms) |
-//! | `GET /app/settings` | session | Admin: same Settings directory; staff: placeholder |
+//! | `GET /app/settings` | session | Personal settings and, for administrators, firm settings |
 //! | `GET /app/admin/firm` | admin | Firm details (firm-name form) |
 //! | `GET /app/admin/plan` | admin | Plan and usage + licence controls |
 //! | `GET /app/admin/onboarding` | admin | Setup guidance |
@@ -346,7 +346,7 @@ pub fn routes_with_assistant_admin(
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
         .route("/app/admin/ai", get(ai::settings))
-        .route("/app/admin/ai/configure", post(ai::configure).layer(DefaultBodyLimit::max(512)))
+        .route("/app/admin/ai/configure", post(ai::configure).layer(DefaultBodyLimit::max(8192)))
         .route("/app/admin/ai/test", post(ai::test).layer(DefaultBodyLimit::max(256)))
         .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.
@@ -542,7 +542,14 @@ fn missing(shell: &Shell) -> Response {
 
 const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
-const SHELL_JS: &str = include_str!("../assets/shell.js");
+const SHELL_JS: &str = concat!("(function () {\n", include_str!("../assets/choices.js"), "\n", include_str!("../assets/shell.js"), "\n})();");
+// Browser chrome needs literal colours even though the page uses CSS variables.
+static CANVAS_COLOURS: std::sync::LazyLock<[&str; 2]> = std::sync::LazyLock::new(|| {
+    let mut colours = include_str!("../../../assets/browser-tokens.css")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("--surface-canvas: ")?.split_once(';').map(|(value, _)| value));
+    [colours.next().expect("light canvas"), colours.next().expect("dark canvas")]
+});
 const SHELL_CSS: &str = concat!(include_str!("../../../assets/browser-tokens.css"), "\n", include_str!("../assets/shell.css"));
 const OFFLINE: &str = include_str!("../assets/offline.html");
 const BRAND_MARK: &str = include_str!("../assets/linchpin-favicon.svg");
@@ -582,26 +589,6 @@ async fn public(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::
 
 // ── session pages ────────────────────────────────────────────────────────────
 
-/// The next step of the setup checklist, for administrators. Empty when no step is left. A step
-/// that cannot be read is not counted and is never named as the next one.
-async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
-    let session = Secret::from_string(token.to_owned());
-    let people = match s.members.clone() {
-        Some(members) => tokio::task::spawn_blocking(move || members.list(&session).ok()).await.ok().flatten(),
-        None => None,
-    };
-    let items = settings_items(s, firm);
-    let steps = [
-        (items.firm, onboarding::firm_done(s).await),
-        (items.email, Some(onboarding::email_done(s).await)),
-        (items.people, people.map(|people| people.iter().filter(|person| person.active).count() > 1)),
-        (items.sharing, Some(s.share_management.is_some())),
-    ];
-    let done = steps.iter().filter(|(_, done)| *done == Some(true)).count();
-    let Some(((href, label, _), _)) = steps.iter().find(|(_, done)| *done == Some(false)) else { return String::new() };
-    format!("<p class=\"setup-next\">Setup: {done} of {} done. Next: <a href=\"{href}\">{label}</a></p>", steps.len())
-}
-
 async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, user, is_admin) = match identity(&s, &headers).await {
         Ok(identity) => identity,
@@ -635,7 +622,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
     let search = search::search_box("", "");
-    let setup = if is_admin { setup_next(&s, &shell.firm, &token).await } else { String::new() };
+    let setup = if is_admin { onboarding::next(&s, &token).await } else { String::new() };
     let main = format!("<h1>Linchpin</h1>{search}{setup}<h2>What do you want to do?</h2>{tasks}{missing}");
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
@@ -672,31 +659,51 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
         &format!(
             "<h1>Profile</h1><p>You are signed in.</p>\
              <p><a href=\"/\">Manage your account, passkeys and sign out</a></p>{}",
-            if is_admin { "<p><a href=\"/app/admin\">Settings</a></p>" } else { "" }
+            if is_admin { "<p><a href=\"/app/settings\">Settings</a></p>" } else { "" }
         ),
     );
     navigation(response, &headers, &session_tag(&token))
 }
 
 async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, user_id, is_admin) = match identity(&s, &headers).await {
+    let (token, is_admin) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let recordings = capture::settings_section(&s, user_id).await;
-    // Admins get the same Settings directory here (rendered, not redirected:
-    // shell navigation fetches with redirect:error). Staff keep the ordinary
-    // placeholder and gain no administrator access.
-    if is_admin {
-        // Already gated above with the verified is_admin flag; render directly
-        // so the session exchange runs exactly once.
-        return render_admin_directory(&s, &headers, token, "/app/settings", &recordings).await;
+    render_settings(&s, &headers, token, is_admin).await
+}
+
+// Shell navigation rejects redirects. Keep the old address behind its admin gate.
+async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(identity) => identity,
+        Err(r) => return *r,
+    };
+    render_settings(&s, &headers, token, true).await
+}
+
+async fn render_settings(s: &AppState, headers: &HeaderMap, token: String, is_admin: bool) -> Response {
+    let firm = read_firm_name(s).await;
+    let mut personal = Vec::new();
+    if let Some(status) = assistant_plugin::personal_settings_status(&token) {
+        personal.push(("/app/settings/ai", "My AI connections", status));
     }
-    let shell = Shell::read(&s).await.signed_in(&token);
-    let recordings = assistant_plugin::personal_settings_link(&token) + &recordings;
-    let personal = if recordings.is_empty() { "<p>Workspace settings are not available yet.</p>" } else { &recordings };
-    let response = page(StatusCode::OK, "Settings", "settings", &shell, &format!("<h1>Settings</h1>{personal}"));
-    navigation(response, &headers, &session_tag(&token))
+    if s.capture.is_some() {
+        personal.push((capture::RETENTION_PAGE, "My recordings", "Audio retention"));
+    }
+    let mut body = String::new();
+    if !personal.is_empty() {
+        body = format!(r#"<section class="card"><h2>My settings</h2>{}</section>"#, settings_list(&personal));
+    }
+    if is_admin {
+        body += &settings_directory(s, &firm);
+    } else if body.is_empty() {
+        body += "<p>Workspace settings are not available yet.</p>";
+    }
+    let current = if is_admin { "/app/settings" } else { "settings" };
+    let shell = Shell::new(s, firm).signed_in(&token);
+    let main = format!("<h1>Settings</h1>{body}");
+    navigation(page(StatusCode::OK, "Settings", current, &shell, &main), headers, &session_tag(&token))
 }
 
 const SIGN_UNAVAILABLE: &str = "<h1>Sign</h1><p>Sign is not available yet. It is not set up on this server.</p>";
@@ -878,7 +885,7 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          {next_file}</div>\
          <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
          <p id=\"share-file-description\" role=\"status\"></p></div>\
-         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\"><span class=\"sign-drop-link\">Choose files</span>, or drop them here</span>\
+         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\"><span class=\"sign-drop-link\">Choose files</span><span class=\"sign-drop-hint\">, or drop them here</span></span>\
          <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\" aria-label=\"Choose files\" class=\"visually-hidden\"></label>\
          </div>\
          <section id=\"share-reviewed\" class=\"product-preview-content\" hidden aria-labelledby=\"share-reviewed-h\">\
@@ -1141,30 +1148,6 @@ fn slug(p: PlanProduct) -> &'static str {
 
 type Observation = Result<PlanSnapshot, PlanBridgeError>;
 
-/// Settings directory only: no editable forms and no downstream service
-/// fanout beyond the local firm-name read.
-/// Render the Settings directory after auth has already been resolved.
-/// `current` is the request path. The rail marks exactly one link current for
-/// that URL, so `/app/settings` and `/app/admin` never mark each other's link.
-async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str, personal: &str) -> Response {
-    let firm = read_firm_name(s).await;
-    let connections = assistant_plugin::personal_settings_link(&token);
-    let main = format!("<h1>Settings</h1>{connections}{personal}{}", settings_directory(s, &firm));
-    navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm).signed_in(&token), &main), headers, &session_tag(&token))
-}
-
-async fn admin_directory(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match admin_gate(&s, &headers).await {
-        Ok(t) => t,
-        Err(r) => return *r,
-    };
-    render_admin_directory(&s, &headers, token, "/app/admin", "").await
-}
-
-async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    admin_directory(State(s), headers).await
-}
-
 async fn admin_plan(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -1336,14 +1319,21 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
 const ADMIN_PLACES: [(&str, &[(&str, &str)]); 3] = [
-    ("Firm", &[("/app/admin/onboarding", "Get started"), ("/app/admin/firm", "Firm details"), ("/app/admin/people", "People")]),
+    (
+        "Firm",
+        &[
+            ("/app/admin/onboarding", "Get started"),
+            ("/app/admin/firm", "Firm details"),
+            ("/app/admin/people", "People"),
+            ("/app/admin/email", "Email"),
+        ],
+    ),
     (
         "Tools",
         &[
             ("/app/admin/signing", "Signing"),
             ("/app/admin/sharing", "Sharing"),
             ("/app/admin/recording", "Recording"),
-            ("/app/admin/email", "Email"),
             ("/app/admin/plugins", "Manage plugins"),
             ("/app/admin/ai", "Firm AI"),
         ],
@@ -1369,7 +1359,7 @@ async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Respons
     };
     let shell = Shell::read(&s).await.signed_in(&token);
     let (destination, destination_checked_at) = read_destination(&s, &headers).await;
-    let invite = read_invite_settings(&s).await;
+    let invite = read_firm_settings(&s).await;
     let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
     let main = format!("<h1>Signing</h1>{body}");
     navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), &headers, &session_tag(&token))
@@ -1401,7 +1391,8 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap, Query(q): Qu
     let warning = sign_in_email_warning(status.as_ref());
     let setting = mail_setting_html(&s, status.as_ref());
     let note = q.done.as_deref().and_then(mail_changed_message).map(|message| message.to_string()).unwrap_or_default();
-    let main = format!("<h1>Email</h1>{note}<section class=\"card\">{warning}{setting}</section>");
+    let back = firm_details::From::read(q.from.as_deref()).back("email");
+    let main = format!("<h1>Email</h1>{note}{back}<section class=\"card\">{warning}{setting}</section>");
     navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
 }
 
@@ -1867,7 +1858,7 @@ async fn invite_write(
 /// Re-renders the invitation form with an error. Used for 409/422/503.
 /// shortcut: the error page omits the plan results; reconsider if UX needs them.
 async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str)>, why: &str) -> Response {
-    let settings = read_invite_settings(s).await;
+    let settings = read_firm_settings(s).await;
     let firm = read_firm_name(s).await;
     let body = format!("<h1>Signing</h1><section class=\"card\">{}</section>", invite_html(&settings, typed, Some(why)));
     page(status, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
@@ -1875,7 +1866,7 @@ async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str
 
 /// Success page after a saved invitation change, shown with the current invitation section.
 async fn invite_saved(s: &AppState) -> Response {
-    let settings = read_invite_settings(s).await;
+    let settings = read_firm_settings(s).await;
     let firm = read_firm_name(s).await;
     let body = format!(
         "<h1>Signing</h1>{message}\
@@ -1886,16 +1877,16 @@ async fn invite_saved(s: &AppState) -> Response {
     page(StatusCode::OK, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
 }
 
-/// Reads the firm invitation settings off the async thread.
+/// Reads the firm settings off the async thread.
 /// `Err` when the store is absent or unreadable; the caller must not show the built-in preview then.
-async fn read_invite_settings(s: &AppState) -> Result<crate::firm_settings::FirmSettings, InviteReadError> {
-    let store = s.firm_settings.clone().ok_or(InviteReadError::NotConfigured)?;
-    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| InviteReadError::Unavailable)?.map_err(|_| InviteReadError::Unavailable)
+async fn read_firm_settings(s: &AppState) -> Result<crate::firm_settings::FirmSettings, FirmReadError> {
+    let store = s.firm_settings.clone().ok_or(FirmReadError::NotConfigured)?;
+    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| FirmReadError::Unavailable)?.map_err(|_| FirmReadError::Unavailable)
 }
 
-/// Why the invitation settings could not be read. Never confused with the built-in default.
+/// Why the firm settings could not be read. Never confused with the built-in default.
 #[derive(Debug)]
-enum InviteReadError {
+enum FirmReadError {
     NotConfigured,
     Unavailable,
 }
@@ -1942,7 +1933,7 @@ fn sign_section_html(
     s: &AppState,
     destination: &DestinationStatus,
     checked_at: Option<u64>,
-    invite: &Result<crate::firm_settings::FirmSettings, InviteReadError>,
+    invite: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
 ) -> String {
     let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
@@ -1969,7 +1960,7 @@ fn sign_section_html(
 
 /// Invitation form with a synthetic preview of the saved text. After a refusal,
 /// `typed` is what the admin typed and `error` is the reason; the preview still shows the saved text.
-fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
+fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
     use crate::invite_template::{DEFAULT_MESSAGE, DEFAULT_SUBJECT, Fields, MESSAGE_MAX_CHARS, SUBJECT_MAX_CHARS, fill};
     let error_html = error.map_or(String::new(), |why| Message::bad(&html_escape(why)).id("invite-error").to_string());
     let aria = if error.is_some() { " aria-describedby=\"invite-error invite-fields\"" } else { " aria-describedby=\"invite-fields\"" };
@@ -1978,8 +1969,8 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
         // No saved preview over an unreadable or unset store. Show the operation error and any typed values only.
         Err(e) => {
             let status = match e {
-                InviteReadError::NotConfigured => "Invitation text is not available: the firm settings store is not configured.",
-                InviteReadError::Unavailable => "Invitation text is unavailable. Try again later; it is not reset.",
+                FirmReadError::NotConfigured => "Invitation text is not available: the firm settings store is not configured.",
+                FirmReadError::Unavailable => "Invitation text is unavailable. Try again later; it is not reset.",
             };
             // Kept values are read-only: this store cannot save, so they must not look editable.
             let describedby = if error.is_some() { "invite-error invite-status" } else { "invite-status" };
@@ -2161,13 +2152,15 @@ fn settings_list(items: &[SettingsItem]) -> String {
     let rows: String = items
         .iter()
         .map(|(href, label, status)| {
-            format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
+            // Keep old bookmarks to the inline recording preference useful.
+            let anchor = if *href == capture::RETENTION_PAGE { r#" id="recordings""# } else { "" };
+            format!("<li><a href=\"{href}\"{anchor} data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
         })
         .collect();
     format!("<ul class=\"settings-list\">{rows}</ul>")
 }
 
-/// Grouped Settings directory for `/app/admin`. Every link stays usable regardless of status.
+/// Administrator sections of Settings. Every link stays usable regardless of status.
 fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     let items = settings_items(s, firm);
     let list = settings_list;
@@ -2176,8 +2169,8 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
          <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2>{}</section>\
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2>{}</section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2>{}</section>",
-        list(&[items.firm, items.people]),
-        list(&[items.signing, items.sharing, items.recording, items.email, items.plugins, items.ai]),
+        list(&[items.firm, items.people, items.email]),
+        list(&[items.signing, items.sharing, items.recording, items.plugins, items.ai]),
         list(&[items.plan, items.system]),
     )
 }
@@ -2417,6 +2410,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         "draft-item" => tool_strip(false, app_tools),
         _ => String::new(),
     };
+    let [light_canvas, dark_canvas] = *CANVAS_COLOURS;
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
@@ -2426,8 +2420,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <title>{title} — Linchpin</title>\
              <link rel=\"icon\" href=\"/app/linchpin-favicon.svg\" type=\"image/svg+xml\">\
              <link rel=\"manifest\" href=\"/app/manifest.webmanifest\">\
-             <meta name=\"theme-color\" content=\"#f4f6f8\">\
-             <meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">\
+             <meta name=\"theme-color\" content=\"{light_canvas}\">\
+             <meta name=\"theme-color\" content=\"{dark_canvas}\" media=\"(prefers-color-scheme: dark)\">\
              <link rel=\"stylesheet\" href=\"/app/shell.css\">\
              <script src=\"/app/shell.js\" defer></script></head><body>\
              <a class=\"skip\" href=\"#main\">Skip to content</a>\

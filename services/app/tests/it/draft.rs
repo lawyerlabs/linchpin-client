@@ -119,7 +119,15 @@ impl ShareForward for Wire {
                 (409, json!({"error": {"code": "revision_conflict", "message": "Read the latest fields."}}))
             } else if request.path.ends_with("/templates/conversions/read") {
                 let state = if body["id"].as_str().is_some_and(|id| id.ends_with('2')) { "accepted" } else { "ready" };
-                (200, json!({"id": body["id"], "state": state, "revision": 2, "proposed_by": "model", "table": {"groups": [], "left_as_text": []}}))
+                let groups = if state == "ready" {
+                    json!([{"label":"People","fields":[{"label":"<Name>","type":"text","found":[{"text":"<value>","where":"title"}]}]}])
+                } else {
+                    json!([])
+                };
+                (
+                    200,
+                    json!({"id": body["id"], "state": state, "revision": 2, "proposed_by": "model", "table": {"groups": groups, "left_as_text": []}}),
+                )
             } else if request.path.ends_with("/templates/publish") {
                 (409, json!({"error": {"code": "conflict"}}))
             } else if request.path.ends_with("/templates/read") {
@@ -288,10 +296,14 @@ async fn template_conflicts_keep_the_correction_and_offer_current_publish_choice
     assert!(conflict.text().contains("&#10;"));
     let current = desk.post("/app/draft/templates/conversion/read", &[("id", conversion), ("text", text)]).await;
     current.says(200, "Move &lt;synthetic&gt;\nto Client");
+    current.says(200, r#"<th scope="row">&lt;Name&gt;"#);
+    current.says(200, r#"<td>People</td><td><div class="document-text">&lt;value&gt; (title)</div></td>"#);
     assert_eq!(hidden(current.text(), "revision"), "2");
     assert_eq!(desk.calls("conversions/message").len(), 1, "reading does not resend the correction");
     let accepted = desk.post("/app/draft/templates/conversion/read", &[("id", "11111111-1111-1111-1111-111111111112"), ("text", text)]).await;
     accepted.says(200, "This correction was not sent");
+    accepted.says(200, "No fields found.");
+    assert!(!accepted.text().contains(r#"class="data-scroll""#));
     accepted.says(200, "Move &lt;synthetic&gt;\nto Client");
 }
 

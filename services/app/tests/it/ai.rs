@@ -542,12 +542,14 @@ data: [DONE]
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = socket.local_addr().unwrap();
     drop(socket);
+    let models = tempfile::tempdir().unwrap();
     let config = tempfile::NamedTempFile::new().unwrap();
     serde_json::to_writer(
         config.as_file(),
         &json!({
             "listen":address,"firm":PRIVATE_ASSISTANT_FIRM,"credential_file":staff_file.path(),
             "admin":{"credential_file":admin_file.path()},"model":"sample","model_origin":model_origin,
+            "local_models":{"directory":models.path().join("models"),"aliases":["sample","other"]},
         }),
     )
     .unwrap();
@@ -576,6 +578,38 @@ data: [DONE]
     let (status, summary) = private_admin_http(app.clone(), "/app/admin/ai", "GET", &browser, "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(summary.contains("Local model configured.") && !summary.contains("The local model answered."));
+    assert!(!summary.contains("Save model"));
+    let revision = summary.split_once(r#"name="current" value=""#).unwrap().1.split('"').next().unwrap();
+    let id = summary
+        .split_once(r#"name="general""#)
+        .unwrap()
+        .1
+        .split_once(r#"<option value="off">Off</option><option value=""#)
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let path = "/app/admin/ai/configure";
+    let form = format!("kind=set_task_policy&current={revision}&general={id}&general_allow={id}&research=off&writer={id}&confirm=yes");
+    assert_eq!(private_admin_http(app.clone(), path, "POST", "https://other.invalid", &form).await.0, StatusCode::FORBIDDEN);
+    for invalid in [form.replace("&confirm=yes", ""), form.replace("research=off", "research=off&research=off"), format!("{form}&extra=1")] {
+        assert_eq!(private_admin_http(app.clone(), path, "POST", &browser, &invalid).await.0, StatusCode::BAD_REQUEST);
+    }
+    assert!(summary.contains("Fixed test model: sample"));
+    let invalid = form.replace("research=off", &format!("research=off&research_allow={id}"));
+    let (code, recovery) = private_admin_http(app.clone(), path, "POST", &browser, &invalid).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(recovery.contains("Research: Choose a default") && recovery.contains(r#"class="reveal" open"#));
+    assert_eq!(recovery.matches(&format!(r#"<option value="{id}" selected"#)).count(), 2);
+    assert_eq!(private_admin_http(app.clone(), path, "POST", &browser, &form).await.0, StatusCode::OK);
+    let stale = form.replace(&format!("writer={id}"), "writer=off");
+    let (code, conflict) = private_admin_http(app.clone(), path, "POST", &browser, &stale).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(conflict.contains("Compare task settings") && conflict.contains("Your changes</strong> Off"));
+    assert!(!conflict.contains("Save task policy") && !conflict.contains(revision));
+    let (_, saved) = private_admin_http(app.clone(), "/app/admin/ai", "GET", &browser, "").await;
+    assert_eq!(saved.matches(&format!(r#"<option value="{id}" selected"#)).count(), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let (status, result) = private_admin_http(app, "/app/admin/ai/test", "POST", &browser, "").await;
     assert_eq!(status, StatusCode::OK);

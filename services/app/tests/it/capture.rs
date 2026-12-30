@@ -61,7 +61,7 @@ fn synthetic_wav(data_len: usize) -> Vec<u8> {
     wav
 }
 
-fn capture_state(dir: &std::path::Path) -> AppState {
+pub(super) fn capture_state(dir: &std::path::Path) -> AppState {
     for file in ["config.json", "tokenizer.json", "model.safetensors"] {
         std::fs::File::create(dir.join(file)).unwrap();
     }
@@ -105,7 +105,11 @@ async fn an_administrators_own_setting_is_above_the_firms() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = capture_state(dir.path());
     state.bridge = Arc::new(Stub(true));
-    let settings = app_page(&routes(state), "/app/settings").await;
+    let app = routes(state);
+    let settings = app_page(&app, "/app/settings").await;
+    assert_eq!(settings, app_page(&app, "/app/admin").await);
+    assert!(!settings.contains("capture-retention"));
+    assert!(app_page(&app, "/app/settings/recordings").await.contains("Keep audio for"));
     assert!(settings.find("My recordings").unwrap() < settings.find("id=\"h-settings-firm\"").unwrap());
 }
 
@@ -116,6 +120,12 @@ async fn retention_is_a_personal_setting() {
     let app = routes(capture_state(dir.path()));
     let origin = format!("https://{HOST}");
     let other = "a".repeat(64);
+    let directory = app_page(&app, "/app/settings").await;
+    assert!(directory.contains(r#"href="/app/settings/recordings" id="recordings""#));
+    assert!(!directory.contains("capture-retention"));
+    let editor = "/app/settings/recordings";
+    assert_eq!(request(&app, Method::GET, editor, None, None).await.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&routes(make_staff_state()), Method::GET, editor, Some(SESSION), None).await.status(), StatusCode::NOT_FOUND);
     let save = |token: Option<&str>, origin: Option<&str>, form: &'static str| {
         let mut request = Request::builder()
             .method(Method::POST)
@@ -134,17 +144,19 @@ async fn retention_is_a_personal_setting() {
     assert_eq!(save(Some(SESSION), None, "days=30").await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(save(Some(SESSION), Some("https://other.example"), "days=30").await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(save(Some(SESSION), Some(&origin), "days=-1").await.unwrap().status(), StatusCode::BAD_REQUEST);
-    assert!(app_page(&app, "/app/settings").await.contains("<option value=\"90\" selected>"), "a refused change keeps the setting");
+    assert!(app_page(&app, editor).await.contains("<option value=\"90\" selected>"), "a refused change keeps the setting");
 
-    assert_eq!(save(Some(SESSION), Some(&origin), "days=30").await.unwrap().status(), StatusCode::SEE_OTHER);
-    let mine = app_page(&app, "/app/settings").await;
+    let saved = save(Some(SESSION), Some(&origin), "days=30").await.unwrap();
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    assert_eq!(saved.headers()[header::LOCATION], editor);
+    let mine = app_page(&app, editor).await;
     assert!(mine.contains("<option value=\"30\" selected>") && !mine.contains("Settings sections") && !mine.contains("Admin sections"));
-    let theirs = request(&app, Method::GET, "/app/settings", Some(&other), None).await;
+    let theirs = request(&app, Method::GET, editor, Some(&other), None).await;
     let theirs = String::from_utf8(to_bytes(theirs.into_body(), 128 * 1024).await.unwrap().to_vec()).unwrap();
     assert!(theirs.contains("<option value=\"90\" selected>"), "one person's choice must not change another's");
 
     assert_eq!(save(Some(SESSION), Some(&origin), "days=45").await.unwrap().status(), StatusCode::SEE_OTHER);
-    assert!(app_page(&app, "/app/settings").await.contains("<option value=\"45\" selected>45 days</option>"));
+    assert!(app_page(&app, editor).await.contains("<option value=\"45\" selected>45 days</option>"));
 }
 
 async fn app_page(app: &Router, path: &str) -> String {
