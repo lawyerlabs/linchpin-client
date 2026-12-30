@@ -229,6 +229,11 @@
       heading.nextElementSibling?.matches('[role=status]') && heading.nextElementSibling.remove();
       heading.after(status);
     }
+    function clearResults() {
+      results.replaceChildren();
+      form.parentElement.querySelector('.list-head [role=status]')?.replaceChildren();
+      if (heading?.nextElementSibling?.matches('[role=status]')) heading.nextElementSibling.remove();
+    }
     alignCount();
     const chips = document.createElement('div');
     chips.dataset.selections = '';
@@ -274,15 +279,12 @@
           if (tag !== scope || reply.status === 401 || reply.status === 403) {
             // The filter options and displaced count also belong to the old viewer.
             try { sessionStorage.removeItem(key); } catch (_) {}
-            form.parentElement.querySelector('.list-head [role=status]')?.remove();
-            if (heading?.nextElementSibling?.matches('[role=status]')) heading.nextElementSibling.remove();
+            clearResults();
             form.remove();
             chips.remove();
             notice.textContent = 'Access changed. Reload the page.';
-            results.replaceChildren();
             return;
           }
-          results.replaceChildren();
           throw new Error();
         }
         results.replaceChildren(...next.childNodes);
@@ -294,7 +296,10 @@
         notice.textContent = '';
         try { sessionStorage.setItem(key, body.toString()); } catch (_) {}
       } catch (_) {
-        if (pending === request) notice.textContent = 'Could not refresh results. Retry or reload the page.';
+        if (pending === request && form.isConnected) {
+          clearResults();
+          notice.textContent = 'Could not refresh results. Retry or reload the page.';
+        }
       } finally {
         if (pending === request) results.removeAttribute('aria-busy');
       }
@@ -306,6 +311,7 @@
       render();
       results.removeAttribute('aria-busy');
       if (!form.checkValidity()) {
+        clearResults();
         notice.textContent = 'Choose a result or clear the field.';
         return;
       }

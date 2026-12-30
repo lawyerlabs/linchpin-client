@@ -524,11 +524,25 @@ lists = """(async () => {
   await wait(50);
   const results = doc.querySelector('[data-list-results]');
   const current = results.textContent === 'latest' && sessionStorage.getItem(key)?.includes('latest');
+  const fetchList = frame.contentWindow.fetch;
+  frame.contentWindow.fetch = async () => { throw Error('offline'); };
+  form.elements.q.value = 'retry';
+  form.requestSubmit();
+  await wait(320);
+  const offline = !results.textContent && !doc.querySelector('.product-taskbar [role=status]') &&
+    !results.hasAttribute('aria-busy') && doc.body.textContent.includes('Could not refresh') && form.elements.q.value === 'retry';
+  frame.contentWindow.fetch = fetchList;
+  form.requestSubmit();
+  await wait(320);
+  replies[2]('original','recovered');
+  await wait(50);
+  const recovered = results.textContent === 'recovered' && doc.querySelector('.product-taskbar [role=status]')?.textContent === '1' &&
+    !doc.body.textContent.includes('Could not refresh');
   doc.querySelector('[data-selections] button').click();
   await wait(320);
-  replies[2]('other','wrong');
+  replies[3]('other','wrong');
   await wait(50);
-  return {current, erased:!results.textContent && !doc.querySelector('form,[data-selections],.product-taskbar [role=status]') &&
+  return {current, offline, recovered, erased:!results.textContent && !doc.querySelector('form,[data-selections],.product-taskbar [role=status]') &&
     !sessionStorage.getItem(key) && doc.body.textContent.includes('Access changed')};
 })()"""
 checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", lists]))
