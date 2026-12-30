@@ -538,8 +538,8 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .list-table .cell-actions { width: 1%; text-align: end; }
 .list-table td.cell-actions { white-space: nowrap; }
 /* The state of each item stands at the right edge, so that there is one place to look. */
-.list-table .cell-state, .list-table[aria-labelledby="usage"] :is(th:last-child, .cell-fact) { text-align: end; }
-.list-table[aria-labelledby="usage"] .cell-fact { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.list-table .cell-state, .compact-facts .list-table :is(th:last-child, .cell-fact) { text-align: end; }
+.compact-facts .list-table .cell-fact { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .list-filter label:has(input[name="limit"]) { flex: 1 1 12rem; min-width: 0; max-width: 20rem; margin-bottom: 0; }
 .list-filter input[name="limit"] { display: block; width: 100%; }
 .list-table .cell-state .state { text-align: start; }
@@ -570,8 +570,8 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   .list-table :is(.narrow, .cell-fact, .cell-name > div) { font-size: var(--type-caption-size); }
   .list-table .cell-fact { color: var(--text-muted); }
   .list-table .row-editor > td { display: block; padding: 0 0 16px; }
-  .list-table[aria-labelledby="usage"] tbody tr { grid-template-columns: 1fr minmax(0, 1fr); }
-  .list-table tbody .cell-state, .list-table[aria-labelledby="usage"] tbody .cell-fact { grid-area: 1 / 2; }
+  .compact-facts .list-table tbody tr { grid-template-columns: 1fr minmax(0, 1fr); }
+  .list-table tbody .cell-state, .compact-facts .list-table tbody .cell-fact { grid-area: 1 / 2; }
   .list-table tbody .cell-actions { grid-area: 1 / 2 / span 4; width: auto; }
   .list-table tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; }
   /* A status below the model shares its leading edge regardless of the number of actions. */
@@ -795,3 +795,8 @@ select[data-combobox][hidden] { display: none; }
 :is([data-combobox], label:has([data-combobox])) + [role=listbox] > :hover { background: var(--state-hover); }
 :is([data-combobox], label:has([data-combobox])) + [role=listbox] > [aria-selected=true] { font-weight: 600; }
 :is([data-combobox], label:has([data-combobox])) + [role=listbox] > [data-active] { background: var(--state-selected); color: var(--text-on-selected); }
+.compact-facts { display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: flex-start; }
+.compact-facts > * { flex: 1 1 20rem; min-width: 0; max-width: 36rem; }
+.compact-facts .list-table td { white-space: normal; }
+[data-choices] :is(p, legend) { white-space: normal; overflow-wrap: anywhere; }
+[data-choices] p[hidden] { display: none; }

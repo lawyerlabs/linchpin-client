@@ -389,7 +389,7 @@ fn spending(u: &Usage) -> String {
     let amounts = table("usage", &[Column::Name("Measure"), Column::Fact("Value")], rows.map(|(label, value)| vec![label.into(), value]));
     let save = limit_form(&u.limit_nusd.map(super::super::ai::dollars).unwrap_or_default());
     format!(
-        r#"{amounts}<p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
+        r#"<div class="compact-facts">{amounts}</div><p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
         <details class="reveal"><summary>How spending is calculated</summary>
         <p>Usage is cumulative across your connections. Settled amounts use provider-reported token counts and policy prices.
         Reserved amounts are maximums for requests without verified usage. Provider charges can differ.</p></details>"#

@@ -19,15 +19,27 @@ pub(super) fn example() -> String {
     let client = field("client", "Client", client_control, "");
     let reference = field("reference", "Reference", reference_control, "");
     let date = field("invoice-date", "Invoice date", date_control, "");
+    let facts = super::table(
+        "example-usage",
+        &[super::Column::Name("Measure"), super::Column::Fact("Value")],
+        [("Settled", "USD 12.00"), ("Reserved", "USD 2.00"), ("Limit", "USD 40.00")].map(|(name, value)| vec![name.into(), value.into()]),
+    );
     format!(
         r##"<h1>Editable rows</h1><h2>Invoice</h2>
         <form method="post"><div class="field-row" data-mixed>{client}{reference}{date}</div></form>
         <h2>Settings</h2>
-        <div class="property-row"><strong>Access</strong><span>3 permissions available</span><a href="#permissions">Review</a></div>
-        <fieldset id="permissions"><legend>Permissions</legend>
+        <form method="post"><div class="property-row"><strong>Access</strong>
+        <details class="reveal" data-choices><summary>Permissions (<span data-count>1</span>)</summary>
+        <fieldset><legend>Permissions</legend>
         <p><label><input type="checkbox" name="role" value="read" checked> Read</label></p>
         <p><label><input type="checkbox" name="role" value="edit"> Edit</label></p>
-        <p><label><input type="checkbox" name="role" value="approve"> Approve</label></p></fieldset>
-        <h2>Usage</h2><dl><dt>Settled</dt><dd>USD 12.00</dd><dt>Reserved</dt><dd>USD 2.00</dd><dt>Limit</dt><dd>USD 40.00</dd></dl>"##
+        <p><label><input type="checkbox" name="role" value="approve"> Approve</label></p>
+        <p><label><input type="checkbox" name="role" value="archive"> Archive</label></p>
+        <p><label><input type="checkbox" name="role" value="publish"> Publish</label></p>
+        <p><label><input type="checkbox" name="role" value="export"> Export</label></p>
+        <p><label><input type="checkbox" name="role" value="assign"> Assign</label></p>
+        <p><label><input type="checkbox" name="role" value="review"> Review</label></p>
+        </fieldset></details></div></form>
+        <h2 id="example-usage">Usage</h2><div class="compact-facts">{facts}</div>"##
     )
 }

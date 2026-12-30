@@ -97,4 +97,28 @@
     select.form?.addEventListener('reset', () => setTimeout(sync, 0));
     sync();
   });
+
+  document.querySelectorAll('details[data-choices]').forEach(function (details) {
+    const boxes = Array.from(details.querySelectorAll('input[type=checkbox]'));
+    const count = details.querySelector('summary [data-count]');
+    const search = document.createElement('input');
+    function update() {
+      count.textContent = boxes.filter(box => box.checked).length;
+      const query = search.value.trim().toLowerCase();
+      for (const box of boxes) {
+        box.closest('p').hidden = !box.labels[0].textContent.toLowerCase().includes(query);
+      }
+    }
+    if (boxes.length >= 8) {
+      search.type = 'search';
+      search.autocomplete = 'off';
+      search.placeholder = 'Filter choices';
+      search.setAttribute('aria-label', 'Filter ' + details.querySelector('legend').textContent);
+      details.querySelector('fieldset').before(search);
+      search.oninput = update;
+    }
+    details.addEventListener('change', update);
+    boxes[0]?.form?.addEventListener('reset', () => setTimeout(update, 0));
+    update();
+  });
 })();
