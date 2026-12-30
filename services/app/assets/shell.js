@@ -271,16 +271,13 @@
         const next = view.querySelector('[data-list-results]');
         const tag = view.querySelector('[data-list-scope]')?.dataset.listScope || reply.headers.get('X-Linchpin-Session-Tag');
         if (!reply.ok || !next || tag !== scope) {
-          if (tag !== scope) {
-            form.removeEventListener('change', schedule);
-            form.removeEventListener('input', schedule);
-            for (const el of fields) {
-              el.value = defaults.get(el);
-              if (el.hidden) el.dispatchEvent(new Event('change'));
-            }
-            render();
+          if (tag !== scope || reply.status === 401 || reply.status === 403) {
+            // The filter options and displaced count also belong to the old viewer.
             try { sessionStorage.removeItem(key); } catch (_) {}
-            form.inert = true;
+            form.parentElement.querySelector('.list-head [role=status]')?.remove();
+            if (heading?.nextElementSibling?.matches('[role=status]')) heading.nextElementSibling.remove();
+            form.remove();
+            chips.remove();
             notice.textContent = 'Access changed. Reload the page.';
             results.replaceChildren();
             return;

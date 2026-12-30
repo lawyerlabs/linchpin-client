@@ -430,3 +430,45 @@ for field in ("contact", "matter"):
     if not checks or not all(checks.values()):
         raise SystemExit(f"Register {field}: {checks}")
     print(f"Register {field} passed")
+
+# A late list response must never restore the previous viewer's filters.
+lists = """(async () => {
+  const frame = document.createElement('iframe');
+  frame.src = '/app/shell.css';
+  await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+  const doc = frame.contentDocument;
+  const url = '/app/finance/c/' + 'a'.repeat(32) + '/invoices';
+  doc.body.innerHTML = '<div class="product-preview"><div class="product-taskbar"><h1>Invoices</h1></div>' +
+    '<form method="post" action="' + url + '" data-list-scope="original"><label>Find<input name="q"></label>' +
+    '<select name="party"><option value="">All</option><option value="p">Example</option></select></form>' +
+    '<div data-list-results><p role="status">2</p></div></div>';
+  const replies = [];
+  frame.contentWindow.fetch = () => new Promise(resolve => replies.push((scope, word) => resolve(
+    new Response('<form data-list-scope="' + scope + '"></form><div data-list-results><p role="status">1</p>' + word + '</div>'))));
+  const script = doc.createElement('script');
+  script.src = location.origin + '/app/shell.js';
+  await new Promise((resolve, reject) => { script.onload = resolve; script.onerror = reject; doc.body.append(script); });
+  const form = doc.querySelector('form');
+  const key = 'list:original:' + form.action;
+  const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  for (const term of ['first','latest']) {
+    form.elements.q.value = term;
+    form.elements.q.dispatchEvent(new frame.contentWindow.Event('input', {bubbles:true}));
+    await wait(320);
+  }
+  replies[1]('original','latest');
+  replies[0]('original','first');
+  await wait(50);
+  const results = doc.querySelector('[data-list-results]');
+  const current = results.textContent === 'latest' && sessionStorage.getItem(key)?.includes('latest');
+  doc.querySelector('[data-selections] button').click();
+  await wait(320);
+  replies[2]('other','wrong');
+  await wait(50);
+  return {current, erased:!results.textContent && !doc.querySelector('form,[data-selections],.product-taskbar [role=status]') &&
+    !sessionStorage.getItem(key) && doc.body.textContent.includes('Access changed')};
+})()"""
+checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", lists]))
+if not checks or not all(checks.values()):
+    raise SystemExit(f"list scope: {checks}")
+print("list scope passed")
