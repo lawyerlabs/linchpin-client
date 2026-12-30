@@ -69,7 +69,37 @@ def check(page, width):
     assert "Question" in snapshot and "30 days" in snapshot
     (args.evidence / f"assistant-{width}.txt").write_text(snapshot)
     page.screenshot(path=args.evidence / f"assistant-{width}.png", full_page=True)
-    panel.get_by_role("button", name="Start new chat", exact=True).click()
+    def click(label):
+        panel.get_by_role("button", name=label, exact=True).click()
+
+    def copies():
+        panel.get_by_role("link", name="View private copies").click()
+        expect(panel.get_by_role("heading", name="Private copies")).to_be_visible()
+
+    click("Save private copy")
+    expect(panel.get_by_text("Saved a private copy.")).to_be_visible()
+    click("Start new chat")
+    copies()
+    query = panel.get_by_role("searchbox")
+    query.fill("nonmatchingfixture")
+    click("Search private copies")
+    expect(panel.get_by_text("No matching private copies.")).to_be_visible()
+    query.fill("notice")
+    click("Search private copies")
+    click("Resume")
+    expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_be_visible()
+    copies()
+    panel.get_by_text("Branch or regenerate", exact=True).click()
+    panel.get_by_role("spinbutton").fill("1")
+    click("Prepare regeneration")
+    expect(question).to_have_value("How many days of notice?")
+    expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_have_count(0)
+    copies()
+    click("Delete…")
+    click("Delete private copy")
+    expect(panel.get_by_text("No private copies for this sample.")).to_be_visible()
+    panel.get_by_role("link", name="Back to Assistant chat").click()
+    click("Start new chat")
     expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_have_count(0)
 
 
