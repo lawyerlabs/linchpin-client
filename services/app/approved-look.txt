@@ -15,6 +15,7 @@ db43827642ef73c1 Messages
 b352d6da06996152 Plugin values
 a7831801213a1e1f Question dialog
 989e7e3f19bb591f Rows in a panel
+93ed53cdfeeeb4fb Scrollable data table
 64c33db0955f217f Status labels
 cb597ff6b3638fd9 Tool strip
 9da05199b22c53c4 Workspace panels
