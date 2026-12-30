@@ -299,6 +299,10 @@ fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstre
 }
 
 struct Thread {
+    profile_id: Option<String>,
+    profiles: Vec<personal::PanelProfile>,
+    profiles_known: bool,
+    profiles_unavailable_seen: bool,
     context: Option<Arc<context::DraftContext>>,
     proposal: Option<proposal::Pending>,
     matter: Option<matter::Selection>,
@@ -318,6 +322,10 @@ struct Thread {
 impl Thread {
     fn new(source: Option<String>) -> Result<Self, StatusCode> {
         Ok(Self {
+            profile_id: None,
+            profiles: Vec::new(),
+            profiles_known: false,
+            profiles_unavailable_seen: false,
             matter: None,
             context: None,
             proposal: None,
@@ -333,6 +341,45 @@ impl Thread {
             draft: None,
             deadline: None,
         })
+    }
+    fn carry_profiles(&self, target: &mut Self) {
+        target.profile_id.clone_from(&self.profile_id);
+        target.profiles.clone_from(&self.profiles);
+        target.profiles_known = self.profiles_known;
+        target.profiles_unavailable_seen = self.profiles_unavailable_seen;
+    }
+    async fn refresh_profiles(
+        &mut self,
+        state: &AppState,
+        gateway: &Arc<AssistantGateway>,
+        headers: &HeaderMap,
+        staff: &Staff,
+    ) -> Result<bool, StatusCode> {
+        match personal::panel_options(state, gateway, headers, staff).await {
+            Ok((profiles, active)) => {
+                let changed = (self.profiles_known || self.profiles_unavailable_seen) && self.profile_id != active;
+                if changed {
+                    let matter = self.matter.take();
+                    let context = self.context.take();
+                    *self = Self::new(None)?;
+                    self.matter = matter;
+                    self.context = context;
+                    if self.context.is_some() {
+                        self.source = Some(context::SOURCE.into());
+                    }
+                }
+                self.profile_id = active;
+                self.profiles = profiles;
+                self.profiles_known = true;
+                self.profiles_unavailable_seen = false;
+                Ok(changed)
+            }
+            Err(StatusCode::SERVICE_UNAVAILABLE) if !self.profiles_known => {
+                self.profiles_unavailable_seen = true;
+                Ok(false)
+            }
+            Err(code) => Err(code),
+        }
     }
     async fn check_context(&mut self, state: &AppState, headers: &HeaderMap, staff: &Staff) -> Result<(), StatusCode> {
         if let Some(field) = &self.context
@@ -372,6 +419,7 @@ struct Submission {
     action: Option<String>,
     company: Option<String>,
     matter: Option<String>,
+    profile_id: Option<String>,
 }
 
 #[derive(PartialEq, Eq, Clone, Serialize)]
@@ -382,6 +430,8 @@ struct Question {
 
 #[derive(Serialize)]
 struct Run<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     draft: Option<context::Evidence<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -419,6 +469,7 @@ async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<A
         let thread = gateway.thread(&staff, true)?;
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         thread.ensure_current()?;
+        thread.refresh_profiles(&state, &gateway, &headers, &staff).await?;
         thread.check_matter(&gateway, &headers, &staff).await?;
         thread.check_context(&state, &headers, &staff).await?;
         confirm_access(&state, &headers, &gateway, &staff).await?;
@@ -446,6 +497,19 @@ async fn send(
         if form.thread != thread.id || form.request != thread.request || form.revision != thread.revision {
             return Err(StatusCode::CONFLICT);
         }
+        if form.action.as_deref() == Some("select_profile") {
+            let id = form.profile_id.as_deref().ok_or(StatusCode::BAD_REQUEST)?;
+            thread.check_matter(&gateway, &headers, &staff).await?;
+            thread.check_context(&state, &headers, &staff).await?;
+            personal::select(&state, &gateway, &headers, &staff, id).await?;
+            return Ok((StatusCode::SEE_OTHER, [(header::LOCATION, PANEL)]).into_response());
+        }
+        if thread.refresh_profiles(&state, &gateway, &headers, &staff).await? {
+            return Err(StatusCode::CONFLICT);
+        }
+        if !thread.profiles.is_empty() && thread.profile_id.is_none() && matches!(form.action.as_deref(), None | Some("send")) {
+            return Err(StatusCode::FORBIDDEN);
+        }
         if matches!(form.action.as_deref(), Some("preview" | "append")) {
             return proposal::handle(&state, &headers, &gateway, &staff, &mut thread, form).await;
         }
@@ -467,7 +531,9 @@ async fn turn(
 ) -> Result<&'static str, StatusCode> {
     match form.action.as_deref() {
         Some("clear") => {
-            *thread = Thread::new(None)?;
+            let mut next = Thread::new(None)?;
+            thread.carry_profiles(&mut next);
+            *thread = next;
             return Ok("Started a new temporary chat.");
         }
         Some("matter") => {
@@ -480,7 +546,9 @@ async fn turn(
             )
             .await?;
             confirm_access(state, headers, gateway, staff).await?;
-            *thread = Thread::new(None)?;
+            let mut next = Thread::new(None)?;
+            thread.carry_profiles(&mut next);
+            *thread = next;
             thread.matter = Some(selection);
             return Ok("Started a temporary matter chat.");
         }
@@ -502,6 +570,7 @@ async fn turn(
     }
     if thread.source.as_ref().is_some_and(|source| source != &question.source) {
         let mut next = Thread::new(Some(question.source.clone()))?;
+        thread.carry_profiles(&mut next);
         next.matter = thread.matter.take();
         *thread = next;
     } else {
@@ -509,6 +578,7 @@ async fn turn(
     }
     let next_request = opaque_id()?;
     let body = serde_json::to_vec(&Run {
+        profile_id: thread.profile_id.as_deref(),
         draft: thread.context.as_deref().map(context::DraftContext::evidence),
         project: thread.matter.as_ref().map(|m| m.project.as_str()),
         firm: &state.auth_installation_id,
@@ -574,6 +644,7 @@ fn forward_json<T: DeserializeOwned>(gateway: &AssistantGateway, path: &str, bod
         400 => Err(StatusCode::BAD_REQUEST),
         403 => Err(StatusCode::FORBIDDEN),
         409 => Err(StatusCode::CONFLICT),
+        429 => Err(StatusCode::TOO_MANY_REQUESTS),
         _ => Err(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
@@ -619,6 +690,27 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             )
         }
     };
+    let profile = if thread.profiles.is_empty() {
+        String::new()
+    } else {
+        let mut choices = String::new();
+        if thread.profile_id.is_none() {
+            choices.push_str("<option value=\"\" selected disabled>Choose a connection</option>");
+        }
+        for item in &thread.profiles {
+            choices.push_str(&format!(
+                "<option value=\"{}\"{}{}>{}</option>",
+                html_escape(&item.id),
+                if thread.profile_id.as_deref() == Some(item.id.as_str()) { " selected" } else { "" },
+                if item.available { "" } else { " disabled" },
+                html_escape(&item.label)
+            ));
+        }
+        format!(
+            "<form method=\"post\" action=\"{PANEL}\">{fields}<input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\"><label>Connection and model <select name=\"profile_id\" required>{choices}</select></label>{}</form>",
+            Button::quiet("Use connection").sends("action", "select_profile")
+        )
+    };
     let form = format!("<form method=\"post\" action=\"{PANEL}\">{fields}{controls}</form>");
     let excerpts = thread.source.as_deref().and_then(super::chat::sample_passages).map_or(String::new(), |passages| {
         let rows: String = passages
@@ -637,7 +729,10 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     } else {
         "This temporary chat expires after 15 minutes."
     };
-    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{matter}{turns}{notice}{excerpts}{form}{proposal}{copies}{research}"))
+    frame(
+        StatusCode::OK,
+        &format!("<p>Use invented text only. {expiry}</p>{profile}{matter}{turns}{notice}{excerpts}{form}{proposal}{copies}{research}"),
+    )
 }
 
 fn refusal(status: StatusCode) -> Response {
@@ -645,6 +740,7 @@ fn refusal(status: StatusCode) -> Response {
         StatusCode::CONFLICT => "The chat changed or is busy. Reopen it before sending again.",
         StatusCode::GONE => "The chat expired. Reopen Assistant to start again.",
         StatusCode::BAD_REQUEST => "Choose a sample and enter a question.",
+        StatusCode::TOO_MANY_REQUESTS => "The spending limit or request capacity was reached. Check your AI connection settings.",
         _ => "Check your session and Assistant access.",
     };
     frame(status, &format!("<h1>Assistant unavailable</h1><p>{message}</p><p><a href=\"{PANEL}\">Reopen Assistant</a></p>"))
@@ -724,6 +820,7 @@ async fn select_field(
         let context = context::DraftContext::open(&state, &headers, &staff.actor, selection).await?;
         confirm_access(&state, &headers, &gateway, &staff).await?;
         let mut next = Thread::new(Some(context::SOURCE.into()))?;
+        thread.carry_profiles(&mut next);
         next.context = Some(Arc::new(context));
         *thread = next;
         Ok(render(&thread, "Review the saved field before sending.", &gateway))

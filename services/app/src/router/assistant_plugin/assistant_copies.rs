@@ -70,6 +70,8 @@ struct Exchange {
 
 #[derive(Serialize)]
 struct Request<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile_id: Option<&'a str>,
     firm: &'a str,
     staff: &'a str,
     session: &'a str,
@@ -135,11 +137,13 @@ struct Access<'a> {
     headers: &'a HeaderMap,
     staff: Staff,
     matter: Option<super::matter::Selection>,
+    profile_id: Option<String>,
 }
 
 impl Access<'_> {
     async fn call<T: DeserializeOwned + Send + 'static>(&self, thread: &str, source: &str, action: Action<'_>) -> Result<T, Code> {
         let body = serde_json::to_vec(&Request {
+            profile_id: self.profile_id.as_deref(),
             firm: &self.state.auth_installation_id,
             staff: &self.staff.actor,
             session: &self.staff.session,
@@ -182,11 +186,19 @@ pub(super) async fn open(State(state): State<AppState>, Extension(gateway): Exte
         let thread = gateway.thread(&staff, true)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
+        thread.refresh_profiles(&state, &gateway, &headers, &staff).await?;
         if thread.context.is_some() {
             return Err(Code::FORBIDDEN);
         }
         thread.check_matter(&gateway, &headers, &staff).await?;
-        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff, matter: thread.matter.clone() };
+        let access = Access {
+            state: &state,
+            gateway: &gateway,
+            headers: &headers,
+            staff,
+            matter: thread.matter.clone(),
+            profile_id: thread.profile_id.clone(),
+        };
         let source = thread.source.as_deref().or_else(|| sources().next().map(|(id, _)| id)).ok_or(Code::SERVICE_UNAVAILABLE)?;
         let copies = access.list(&thread, source, "").await?;
         Ok(collection(source, "", &copies, ""))
@@ -213,11 +225,21 @@ pub(super) async fn change(
         let thread = gateway.thread(&staff, false)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
+        if thread.refresh_profiles(&state, &gateway, &headers, &staff).await? {
+            return Err(Code::CONFLICT);
+        }
         if thread.context.is_some() {
             return Err(Code::FORBIDDEN);
         }
         thread.check_matter(&gateway, &headers, &staff).await?;
-        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff, matter: thread.matter.clone() };
+        let access = Access {
+            state: &state,
+            gateway: &gateway,
+            headers: &headers,
+            staff,
+            matter: thread.matter.clone(),
+            profile_id: thread.profile_id.clone(),
+        };
         apply(&access, &mut thread, form).await
     }
     .await;
@@ -330,6 +352,7 @@ async fn restore(access: &Access<'_>, thread: &mut Thread, form: &Submission) ->
         _ => return Err(Code::BAD_REQUEST),
     };
     let mut next = Thread::new(Some(form.source.clone()))?;
+    thread.carry_profiles(&mut next);
     let restored: Restored = access.call(&next.id, &form.source, Action::Restore { id, revision, mode }).await?;
     let allowed = |text: &str, byte_limit: usize| !text.trim().is_empty() && text.len() <= byte_limit && !text.contains(&access.staff.session);
     if restored.expires <= chrono::Utc::now().timestamp()

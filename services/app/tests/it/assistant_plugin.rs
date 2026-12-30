@@ -428,25 +428,33 @@ async fn personal_ai_connections() {
             Ok(Secret::from_string(plugins::DELEGATED.into()))
         }
     }
+    let options_down = Arc::new(AtomicBool::new(false));
+    let bad_models = Arc::new(AtomicBool::new(false));
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let admission = Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true)));
     let actor = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let turns = Arc::new(Mutex::new(Vec::<Value>::new()));
     let log = calls.clone();
     let owner = Arc::new(Mutex::new(String::new()));
     let active = Arc::new(Mutex::new(Value::Null));
+    let profiles = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let personal_limit = Arc::new(Mutex::new(Value::Null));
     let owner_server = owner.clone();
     let gate = admission.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let state = "s".repeat(43);
     let state_server = state.clone();
-    let fake = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/turn", post({
-        let started = started.clone(); let release = release.clone();
+    let down_server = options_down.clone();
+    let models_server = bad_models.clone();
+    let fake = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/copies", post({ let calls = calls.clone(); move |Json(body): Json<Value>| { calls.lock().unwrap().push(body); async { Json(json!([])) } } })).route("/v1/turn", post({
+        let started = started.clone(); let release = release.clone(); let turns = turns.clone();
         move |Json(body): Json<Value>| {
-            let started = started.clone(); let release = release.clone();
+            let started = started.clone(); let release = release.clone(); let turns = turns.clone();
             async move {
+                turns.lock().unwrap().push(body.clone());
                 if body["question"] == "hold" { started.notify_one(); release.notified().await; }
                 Json(json!({"revision":1,"status":"complete","answer":"synthetic old answer [1]"}))
             }
@@ -458,16 +466,31 @@ async fn personal_ai_connections() {
             log.lock().unwrap().push(body.clone());
             let owner = owner_server.clone();
             let active = active.clone();
+            let profiles = profiles.clone();
+            let personal_limit = personal_limit.clone();
             let state = state_server.clone();
             let gate = gate.clone();
+            let options_down = down_server.clone();
+            let bad_models = models_server.clone();
             async move {
+                if action == "options" && options_down.load(Ordering::SeqCst) { return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))); }
+                let current = { let a = active.lock().unwrap(); if a.is_null() { Value::Null } else { json!({"id":a["id"],"endpoint_id":a["endpoint_id"],"model":a["model"]}) } };
                 let answer = match action.as_str() {
-                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a"],"active":active.lock().unwrap().clone()}),
+                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a"],"active":current,"profiles":profiles.lock().unwrap().clone()}),
                     "connect_custom" => {
-                        *active.lock().unwrap() = json!({"endpoint_id":body["action"]["endpoint_id"],"model":body["action"]["model"]});
-                        json!({"updated":true})
+                        let id = if body["action"]["endpoint_id"] == "firm_a" { "1".repeat(32) } else { "2".repeat(32) };
+                        let profile = json!({"id":id,"endpoint_id":body["action"]["endpoint_id"],"model":body["action"]["model"],"available":true});
+                        profiles.lock().unwrap().retain(|p| p["id"] != profile["id"]);
+                        profiles.lock().unwrap().push(profile.clone());
+                        *active.lock().unwrap() = profile;
+                        json!({"updated":true,"profile_id":id})
                     }
-                    "disconnect" => { *active.lock().unwrap() = Value::Null; json!({"updated":true}) },
+                    "disconnect" => { let current = std::mem::replace(&mut *active.lock().unwrap(), Value::Null); profiles.lock().unwrap().retain(|p| p["id"] != current["id"]); json!({"updated":true}) },
+                    "select_profile" => { let id = &body["action"]["profile_id"]; let selected = profiles.lock().unwrap().iter().find(|p| p["id"] == *id && p["available"] == true).cloned(); let Some(selected) = selected else { return (StatusCode::FORBIDDEN, Json(json!({}))) }; *active.lock().unwrap() = selected; json!({"updated":true}) },
+                    "remove_profile" => { let id = &body["action"]["profile_id"]; profiles.lock().unwrap().retain(|p| p["id"] != *id); if active.lock().unwrap()["id"] == *id { *active.lock().unwrap() = Value::Null; } json!({"updated":true}) },
+                    "discover_models" => { let id = body["action"]["endpoint_id"].as_str().unwrap(); json!({"models":if bad_models.load(Ordering::SeqCst) { vec!["unapproved"] } else if id == "openrouter" { vec!["vendor/model-a"] } else if id == "firm_a" { vec!["model-a"] } else { vec!["model-b"] }}) },
+                    "usage" => json!({"settled_nusd":1200000000_u64,"held_nusd":300000000_u64,"exposure_nusd":1500000000_u64,"run_count":2,"limit_nusd":personal_limit.lock().unwrap().clone(),"firm_limit_nusd":5000000000_u64}),
+                    "set_limit" => { *personal_limit.lock().unwrap() = body["action"]["limit_nusd"].clone(); json!({"updated":true}) },
                     "openrouter_start" => {
                         *owner.lock().unwrap() = body["session"].as_str().unwrap().into();
                         json!({"url":format!("https://openrouter.ai/auth?state={state}&code_challenge={}&code_challenge_method=S256&callback_url=https%3A%2F%2F{HOST}%2Fapp%2Fsettings%2Fai%2Fopenrouter%2Fcallback", "x".repeat(43))})
@@ -476,7 +499,7 @@ async fn personal_ai_connections() {
                         if body["staff"] == "22222222222222222222222222222222" { gate.0.store(false, Ordering::SeqCst); }
                         json!({"pending":"f".repeat(64)})
                     }
-                    "openrouter_commit" if body["action"]["pending"] == "f".repeat(64) => { *active.lock().unwrap() = json!({"endpoint_id":"openrouter","model":"vendor/model-a"}); json!({"updated":true}) },
+                    "openrouter_commit" if body["action"]["pending"] == "f".repeat(64) => { let id = "3".repeat(32); let profile = json!({"id":id,"endpoint_id":"openrouter","model":"vendor/model-a","available":true}); profiles.lock().unwrap().retain(|p| p["id"] != profile["id"]); profiles.lock().unwrap().push(profile.clone()); *active.lock().unwrap() = profile; json!({"updated":true,"profile_id":id}) },
                     _ => return (StatusCode::FORBIDDEN, Json(json!({}))),
                 };
                 (StatusCode::OK, Json(answer))
@@ -487,7 +510,7 @@ async fn personal_ai_connections() {
     let secret = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(secret.path(), "d".repeat(64)).unwrap();
     let config: AssistantPluginConfig =
-        serde_json::from_value(json!({"origin":format!("http://{addr}"),"credential_file":secret.path(),"saved_copies":false})).unwrap();
+        serde_json::from_value(json!({"origin":format!("http://{addr}"),"credential_file":secret.path(),"saved_copies":true})).unwrap();
     let gateway = AssistantGateway::configured(config).unwrap();
     let mut app_state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
     app_state.bridge = actor.clone();
@@ -515,6 +538,13 @@ async fn personal_ai_connections() {
     assert!(page.contains("<h1>AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
     assert!(page.find("OpenRouter").unwrap() < page.find("Custom endpoint").unwrap());
     assert_eq!(page.matches("type=\"password\"").count(), 1);
+    assert!(page.contains("Usage and spending") && page.contains("$1.200000000") && page.contains("Firm limit"));
+    assert_eq!(ask(&app, "/app/settings/ai", "action=set_limit&limit=1.25", &origin).await.0, 303);
+    assert_eq!(calls.lock().unwrap().iter().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
+    assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 200);
+    bad_models.store(true, Ordering::SeqCst);
+    assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 502);
+    bad_models.store(false, Ordering::SeqCst);
     assert!(!page.contains("http://127.0.0.1") && !page.contains("d".repeat(64).as_str()));
     let (_, chat) = ask(&app, PANEL, "", &origin).await;
     let question = submit(&chat, "agreement-v1-p2", "synthetic+question", "send");
@@ -540,6 +570,33 @@ async fn personal_ai_connections() {
     assert!(!stale.contains("synthetic old answer [1]"));
     assert_eq!(ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_b&model=model-b&key=unexpected", &origin).await.0, 403);
     assert_eq!(ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_b&model=model-b", &origin).await.0, 303);
+    assert_eq!(ask(&app, "/app/settings/ai", "action=connect_custom&endpoint_id=firm_a&model=model-a&key=synthetic-key", &origin).await.0, 303);
+    let (_, profiles_page) = ask(&app, "/app/settings/ai", "", &origin).await;
+    assert!(profiles_page.contains("model-a") && profiles_page.contains("model-b"));
+    assert_eq!(ask(&app, "/app/settings/ai", &format!("action=select_profile&profile_id={}", "2".repeat(32)), &origin).await.0, 303);
+    options_down.store(true, Ordering::SeqCst);
+    let (_, unavailable_panel) = ask(&app, PANEL, "", &origin).await;
+    assert!(!unavailable_panel.contains("Connection and model"));
+    options_down.store(false, Ordering::SeqCst);
+    let stale_send = submit(&unavailable_panel, "agreement-v1-p2", "not+silently+switched", "send");
+    assert_eq!(ask(&app, PANEL, &stale_send, &origin).await.0, 409);
+    let (_, panel) = ask(&app, PANEL, "", &origin).await;
+    assert!(panel.contains("Connection and model") && panel.contains("Firm Local") && panel.contains("Firm Shared"));
+    let switch = format!(
+        "thread={}&request={}&revision={}&source=&question=&action=select_profile&profile_id={}",
+        field(&panel, "thread"),
+        field(&panel, "request"),
+        field(&panel, "revision"),
+        "1".repeat(32)
+    );
+    assert_eq!(ask(&app, PANEL, &switch, &origin).await.0, 303);
+    let (_, panel) = ask(&app, PANEL, "", &origin).await;
+    let send = submit(&panel, "agreement-v1-p2", "pinned+question", "send");
+    assert_eq!(ask(&app, PANEL, &send, &origin).await.0, 200);
+    assert_eq!(turns.lock().unwrap().last().unwrap()["profile_id"], "1".repeat(32));
+    assert_eq!(ask(&app, "/app/assistant/panel/copies", "", &origin).await.0, 200);
+    assert_eq!(calls.lock().unwrap().iter().rev().find(|v| v["action"]["kind"] == "browse").unwrap()["profile_id"], "1".repeat(32));
+    assert_eq!(ask(&app, "/app/settings/ai", &format!("action=remove_profile&profile_id={}", "1".repeat(32)), &origin).await.0, 303);
 
     async fn request(app: &Router, method: &str, path: &str, cookie: &str, body: &str, origin: &str) -> (StatusCode, HeaderMap, String) {
         let req = Request::builder()
