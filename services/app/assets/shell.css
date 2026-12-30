@@ -483,6 +483,8 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   .list-table tbody .cell-state { grid-area: 1 / 2; }
   .list-table tbody .cell-actions { grid-area: 1 / 2 / span 4; width: auto; }
   .list-table tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; }
+  /* A status below the model shares its leading edge regardless of the number of actions. */
+  .list-table[aria-labelledby="saved-connections"] tbody .cell-state { text-align: start; }
   /* A question about the item needs the full width. */
   .list-table tbody .cell-actions:has(> p) { grid-area: auto / 1 / auto / -1; }
   .list-table .action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

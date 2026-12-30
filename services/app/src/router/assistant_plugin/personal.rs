@@ -4,7 +4,7 @@ use crate::router::{
     Shell,
     icons::{Icon, Tone, state_html},
     identity, page, session_tag,
-    ui::{Button, Column, table},
+    ui::{Button, Column, Editor, edit_table, table},
 };
 use axum::{
     Extension, Form, Router,
@@ -339,9 +339,15 @@ fn saved_connections(o: &Options) -> String {
             actions += &form(&fields, "select_profile", Button::soft("Use").named(&format!("Use {label}")));
         }
         actions += &form(&fields, "review_remove_profile", Button::danger("Remove").named(&format!("Remove {label}")));
-        vec![html_escape(provider), html_escape(&p.model), status, actions]
+        let editor = if selected && p.endpoint_id == "openrouter" && o.openrouter_models.iter().any(|m| m != &p.model) {
+            let alternatives: String = o.openrouter_models.iter().filter(|m| *m != &p.model).map(|m| choice(m)).collect();
+            let controls = format!(r#"<label>New OpenRouter model <select name="model" required><option value="" selected disabled>Choose a model</option>{alternatives}</select></label>"#);
+            let fields = form(&controls, "openrouter_start", Button::soft("Change model"));
+            Some(Editor {name: html_escape(&label), fields, open: false})
+        } else { None };
+        (vec![html_escape(provider), html_escape(&p.model), status, actions], editor)
     });
-    table("saved-connections", &[Column::Name("Provider"), Column::Detail("Model"), Column::State("Status"), Column::Actions("Actions")], rows)
+    edit_table("saved-connections", &[Column::Name("Provider"), Column::Detail("Model"), Column::State("Status"), Column::Actions("Actions")], rows)
 }
 
 fn review_removal(o: &Options, id: &str) -> Result<String, Code> {
@@ -397,13 +403,9 @@ fn spending(u: &Usage) -> String {
 fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) -> String {
     let profiles = saved_connections(o);
     let mut choices = String::new();
-    if !o.openrouter_models.is_empty() {
-        let label = if o.profiles.iter().any(|profile| profile.endpoint_id == "openrouter" && profile.available) {
-            "Use OpenRouter model"
-        } else {
-            "Sign in with OpenRouter"
-        };
-        let controls = connection_controls(&o.openrouter_models, "openrouter", "OpenRouter", "", "openrouter_start", Button::main(label));
+    if !o.openrouter_models.is_empty() && !o.profiles.iter().any(|p| p.endpoint_id == "openrouter" && p.available) {
+        let controls =
+            connection_controls(&o.openrouter_models, "openrouter", "OpenRouter", "", "openrouter_start", Button::main("Sign in with OpenRouter"));
         choices.push_str(&format!("<section><h3>OpenRouter</h3>{controls}</section>"));
     }
     for e in &o.endpoints {
@@ -415,7 +417,9 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
         let controls = connection_controls(&e.models, &e.id, &e.name, key, "connect_custom", Button::soft("Add connection"));
         choices.push_str(&format!(r#"<details class="reveal"><summary>Custom endpoint · {}</summary>{controls}</details>"#, html_escape(&e.name)));
     }
-    if choices.is_empty() {
+    if !choices.is_empty() {
+        choices.insert_str(0, "<h2>Add a connection</h2>");
+    } else if !o.profiles.iter().any(|p| p.available) {
         choices.push_str("<p>No providers are available. Contact your firm administrator to add a connection.</p>");
     }
     let discovered = discovered.map_or(String::new(), |models| {
@@ -429,7 +433,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
     format!(
         r#"<h1>My AI connections</h1><p>Choose a connection for Assistant. Adding one selects it and starts a new chat. Your provider may charge you for use. Saving a connection does not test it.</p>
         <h2 id="saved-connections">Saved connections</h2>{profiles}
-        <h2>Add a connection</h2>{discovered}{choices}<h2 id="usage">Usage and spending</h2>{usage}"#
+        {discovered}{choices}<h2 id="usage">Usage and spending</h2>{usage}"#
     )
 }
 
@@ -438,7 +442,7 @@ pub(crate) fn example() -> String {
     let active = Active { id: "1".repeat(32), endpoint_id: "openrouter".into(), model: "example/research".into() };
     let options = Options {
         endpoints: vec![Endpoint { id: "firm".into(), name: "Firm server".into(), models: vec!["example-local".into()], key_required: true }],
-        openrouter_models: vec![active.model.clone()],
+        openrouter_models: vec![active.model.clone(), "example/alternate".into()],
         profiles: vec![
             Profile { id: active.id.clone(), endpoint_id: active.endpoint_id.clone(), model: active.model.clone(), available: true },
             Profile { id: "2".repeat(32), endpoint_id: "firm".into(), model: "example-local".into(), available: true },
@@ -811,7 +815,9 @@ mod tests {
         assert_eq!(html.matches(r#"class="list-table""#).count(), 2);
         assert!(html.contains(r#"aria-labelledby="saved-connections""#) && html.contains(r#"aria-labelledby="usage""#));
         assert!(html.contains(r#"class="cell-state""#) && html.contains(r#"class="cell-actions""#));
-        assert_eq!(html.matches(r#"class="main-button""#).count(), 1);
+        assert!(!html.contains("Sign in with OpenRouter"));
+        assert!(html.contains("Change model") && html.contains("example/alternate"));
+        assert!(!html.contains(r#"<option value="example/research""#));
         assert_eq!(html.matches(r#"value="select_profile""#).count(), 1);
         assert_eq!(html.matches(r#"value="review_remove_profile""#).count(), 2);
         assert!(!html.contains(r#"value="remove_profile""#));
