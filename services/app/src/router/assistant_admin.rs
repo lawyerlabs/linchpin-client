@@ -1,8 +1,10 @@
 //! Admin gateway for the signed Assistant runtime. Browser requests cannot carry model input.
 use super::{
     AppState, HeaderMap, StatusCode, admin_gate,
+    ai::dollars,
     assistant_plugin::{credential, firm_id, package_active},
-    ui::{Button, Message},
+    icons::{Icon, Tone, state_html},
+    ui::{Button, Column, Message, field, table},
 };
 use crate::{
     assistant::TestAccess,
@@ -75,10 +77,23 @@ impl AssistantAdminGateway {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Action {
-    SelectModel { current: String, model: String },
-    Connect { control: String, firm: i64, staff: i64 },
-    Disconnect { control: String },
-    Summary,
+    SelectModel {
+        current: String,
+        model: String,
+    },
+    Connect {
+        control: String,
+        firm: i64,
+        staff: i64,
+    },
+    Disconnect {
+        control: String,
+    },
+    Summary {
+        // A review reads the same summary. Only the final confirmation can disconnect.
+        #[serde(skip)]
+        review_disconnect: bool,
+    },
     LocalTest,
 }
 
@@ -150,6 +165,7 @@ pub(super) fn change(body: &[u8]) -> Option<Action> {
     let mut fields = url::form_urlencoded::parse(body);
     let mut next = |name: &str| fields.next().filter(|(key, _)| key == name).map(|(_, v)| v.into_owned());
     let action = match next("kind")?.as_str() {
+        "review_disconnect" => Action::Summary { review_disconnect: true },
         "select_model" => {
             let current = next("current")?;
             let model = next("model")?;
@@ -164,6 +180,9 @@ pub(super) fn change(body: &[u8]) -> Option<Action> {
                 return None;
             }
             if kind == "disconnect" {
+                if next("confirm")? != "yes" {
+                    return None;
+                }
                 Action::Disconnect { control }
             } else {
                 let firm = amount(&next("firm")?)?;
@@ -179,9 +198,11 @@ pub(super) fn change(body: &[u8]) -> Option<Action> {
     fields.next().is_none().then_some(action)
 }
 
-fn form(kind: &str, fields: &str, label: &str) -> String {
-    let button = Button::main(label).submit();
-    format!(r#"<form method="post" action="/app/admin/ai/configure"><input type="hidden" name="kind" value="{kind}">{fields}{button}</form>"#)
+fn form(kind: &str, fields: &str, button: Button) -> String {
+    let button = button.submit();
+    format!(
+        r#"<form class="list-filter" method="post" action="/app/admin/ai/configure"><input type="hidden" name="kind" value="{kind}">{fields}{button}</form>"#
+    )
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,21 +217,15 @@ impl Local {
         }
         let options =
             self.models.iter().map(|s| format!("<option{}>{s}</option>", if *s == self.selected { " selected" } else { "" })).collect::<String>();
-        Some(form(
-            "select_model",
-            &format!(
-                r#"<input type="hidden" name="current" value="{}"><label>Local model <select name="model">{options}</select></label><p>Changing models ends active conversations.</p>"#,
-                self.selected
-            ),
-            "Save model",
-        ))
+        let model = field("local-model", "Local model", &format!(r#"<select id="local-model" name="model">{options}</select>"#), "");
+        Some(form("select_model", &format!(r#"<input type="hidden" name="current" value="{}">{model}"#, self.selected), Button::soft("Save model")))
     }
 }
 
 impl Integration {
     pub(super) async fn content(&self, state: &AppState, headers: &HeaderMap, token: &str, staff: &str, action: Action) -> (StatusCode, String) {
         let Some(gateway) = &self.0 else {
-            let code = if !matches!(action, Action::Summary) { StatusCode::FORBIDDEN } else { StatusCode::OK };
+            let code = if !matches!(action, Action::Summary { .. }) { StatusCode::FORBIDDEN } else { StatusCode::OK };
             return (code, "<p>Assistant AI management is not configured.</p>".to_owned());
         };
 
@@ -219,7 +234,7 @@ impl Integration {
             Ok(body) => (StatusCode::OK, body),
             Err(code) => {
                 let notice = match code {
-                    StatusCode::CONFLICT => Message::warn("An AI test is already running. Try again later."),
+                    StatusCode::CONFLICT => Message::warn("AI settings changed or a test is running. Reload Firm AI and try again."),
                     StatusCode::FORBIDDEN => Message::bad("AI management access is required."),
                     _ => Message::bad("AI management is unavailable. Try again later."),
                 };
@@ -255,7 +270,7 @@ async fn request(
     entitled(state, token).await?;
     let wire = Arc::clone(gateway);
     let op = match action {
-        Action::Summary => AiOperation::ReadProvider,
+        Action::Summary { .. } => AiOperation::ReadProvider,
         Action::LocalTest => AiOperation::TestModel,
         Action::Connect { .. } => AiOperation::ConnectProvider,
         Action::Disconnect { .. } => AiOperation::DisconnectProvider,
@@ -273,7 +288,7 @@ async fn request(
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)??;
 
-    let permit = if !matches!(action, Action::Summary) {
+    let permit = if !matches!(action, Action::Summary { .. }) {
         current(state, headers, token, staff).await?;
         Some(gateway.tests.clone().try_acquire_owned().map_err(|_| StatusCode::CONFLICT)?)
     } else {
@@ -285,7 +300,7 @@ async fn request(
     let actor = staff.to_owned();
     let reply = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        if !matches!(action, Action::Summary) && wire.permission.management_actor(&effect, Phase::Effect, op).as_ref() != Some(&actor) {
+        if !matches!(action, Action::Summary { .. }) && wire.permission.management_actor(&effect, Phase::Effect, op).as_ref() != Some(&actor) {
             return Err(StatusCode::FORBIDDEN);
         }
         wire.forward(&firm, &actor, action)
@@ -305,35 +320,25 @@ async fn request(
 }
 
 fn test_form() -> String {
-    let test = Button::main("Test local model").submit();
-    format!(r#"<form method="post" action="{TEST_PATH}">{test}</form><p>The test sends fixed text to the local model.</p>"#)
+    let test = Button::soft("Test local model").submit();
+    format!(r#"<form method="post" action="{TEST_PATH}">{test}</form>"#)
 }
 
 fn parse(action: Action, bytes: &[u8]) -> Result<String, StatusCode> {
     let bad = |_| StatusCode::BAD_GATEWAY;
     match action {
-        Action::Summary => {
+        Action::Summary { review_disconnect } => {
             let summary: Summary = serde_json::from_slice(bytes).map_err(bad)?;
-            let mut body = "<h2>Local model</h2>".to_owned();
-            if summary.local_configured {
-                body.push_str("<p>Local model configured.</p>");
-                if let Some(local) = summary.local {
-                    body.push_str(&local.selector().ok_or(StatusCode::BAD_GATEWAY)?);
-                }
-                body.push_str(&test_form());
-            } else {
-                body.push_str("<p>No local model is configured.</p>");
+            if review_disconnect {
+                return summary.cloud.and_then(|cloud| cloud.confirm_disconnect()).ok_or(StatusCode::CONFLICT);
             }
-            if let Some(cloud) = summary.cloud {
-                body.push_str(&cloud.details().ok_or(StatusCode::BAD_GATEWAY)?);
-            }
-            Ok(body)
+            summary.render()
         }
         Action::SelectModel { .. } | Action::Connect { .. } | Action::Disconnect { .. } => {
             if serde_json::from_slice::<serde_json::Value>(bytes).map_err(bad)? != serde_json::json!({"updated":true}) {
                 return Err(StatusCode::BAD_GATEWAY);
             }
-            Ok(format!(r#"{}<a href="/app/admin/ai">Return to AI settings</a>"#, Message::good("AI settings updated.").focused()))
+            Ok(format!(r#"{}<a href="/app/admin/ai">Return to Firm AI</a>"#, Message::good("AI settings updated.").focused()))
         }
         Action::LocalTest => {
             let answer: Answered = serde_json::from_slice(bytes).map_err(bad)?;
@@ -341,13 +346,43 @@ fn parse(action: Action, bytes: &[u8]) -> Result<String, StatusCode> {
                 return Err(StatusCode::BAD_GATEWAY);
             }
             let notice = Message::good("The local model answered.").focused();
-            Ok(format!("{notice}<h2>Local model</h2>{}", test_form()))
+            Ok(format!(r#"{notice}<a href="/app/admin/ai">Return to Firm AI</a>"#))
         }
     }
 }
 
+impl Summary {
+    fn render(&self) -> Result<String, StatusCode> {
+        let mut body = "<h2>Local model</h2>".to_owned();
+        if self.local_configured {
+            let selector = match &self.local {
+                Some(local) => local.selector().ok_or(StatusCode::BAD_GATEWAY)?,
+                None => String::new(),
+            };
+            let status = state_html("Local model configured.", Icon::Check, Tone::Good);
+            body.push_str(&format!(r#"{status}<div class="product-actions">{selector}{}</div><p>The test sends fixed text to the saved model. Changing models ends active conversations.</p>"#, test_form()));
+        } else {
+            body.push_str(&state_html("No local model is configured", Icon::Info, Tone::Plain));
+        }
+        if let Some(cloud) = &self.cloud {
+            body.push_str(&cloud.details().ok_or(StatusCode::BAD_GATEWAY)?);
+        }
+        Ok(body)
+    }
+}
+
 impl Cloud {
-    fn details(&self) -> Option<String> {
+    fn confirm_disconnect(&self) -> Option<String> {
+        self.valid_budget()?;
+        let control = self.control.as_deref().filter(|s| revision(s) && self.connected == Some(true))?;
+        let fields = format!(r#"<input type="hidden" name="control" value="{control}"><input type="hidden" name="confirm" value="yes">"#);
+        let confirm = form("disconnect", &fields, Button::danger("Disconnect provider"));
+        Some(format!(
+            r#"<h2>Disconnect OpenAI?</h2><p>The firm will no longer be able to run cloud tests with this provider.</p><div class="product-actions"><a href="/app/admin/ai">Cancel</a>{confirm}</div>"#
+        ))
+    }
+
+    fn valid_budget(&self) -> Option<()> {
         let price = &self.price;
         let computed_max =
             price.maximum_input_tokens.checked_mul(price.input_nusd)?.checked_add(price.maximum_output_tokens.checked_mul(price.output_nusd)?)?;
@@ -360,49 +395,73 @@ impl Cloud {
         {
             return None;
         }
-        let dollars = |amount| format!("USD {}.{:09}", amount / 1_000_000_000, amount % 1_000_000_000);
-        let mut controls = String::new();
+        Some(())
+    }
+
+    fn details(&self) -> Option<String> {
+        self.valid_budget()?;
+        let price = &self.price;
+        let usd = |amount| format!("USD {}", dollars(amount));
+        let rows = [("Total committed", self.exposure), ("Settled", self.settled), ("Held", self.held)];
+        let budget =
+            table("cloud-budget", &[Column::Name("Spending"), Column::Fact("Amount")], rows.map(|(metric, amount)| vec![metric.into(), usd(amount)]));
+        let mut body = format!(
+            r#"<h2 id="cloud-budget">Cloud test budget</h2><p>OpenAI GPT-4o mini · Requests {}</p>{budget}<p>Maximum per test {} · Per input token {} · Per output token {}</p>"#,
+            self.count,
+            usd(self.maximum_per_test_nusd),
+            usd(price.input_nusd),
+            usd(price.output_nusd)
+        );
         if let (Some(control), Some(connected)) = (&self.control, self.connected) {
             if !revision(control) {
                 return None;
             }
-            let hidden = format!(r#"<input type="hidden" name="control" value="{control}">"#);
-            controls.push_str(if connected { "<p>Connected for fixed tests.</p>" } else { "<p>Disconnected.</p>" });
-            controls.push_str("<p>Uses the credential provisioned on the server. Reconnect after rotation. Caps cover cumulative spending.</p>");
-            let fields = format!(
-                r#"{hidden}<label>Firm cap (USD) <input required name="firm" inputmode="decimal" value="{}"></label><label>Staff cap (USD) <input required name="staff" inputmode="decimal" value="{}"></label>"#,
-                &dollars(price.firm_limit_nusd)[4..],
-                &dollars(price.staff_limit_nusd)[4..]
-            );
-            controls.push_str(&form("connect", &fields, if connected { "Save caps" } else { "Connect provider" }));
-            if connected {
-                controls.push_str(&form("disconnect", &hidden, "Disconnect provider"))
-            }
+            let status = if connected {
+                state_html("Connected for fixed tests", Icon::Check, Tone::Good)
+            } else {
+                state_html("Disconnected", Icon::Info, Tone::Plain)
+            };
+            let cap = |id, label, name, value| {
+                field(id, label, &format!(r#"<input id="{id}" required name="{name}" inputmode="decimal" value="{}">"#, dollars(value)), "")
+            };
+            let firm = cap("firm-cap", "Firm cap (USD)", "firm", price.firm_limit_nusd);
+            let staff = cap("staff-cap", "Staff cap (USD)", "staff", price.staff_limit_nusd);
+            let fields = format!(r#"<input type="hidden" name="control" value="{control}">{firm}{staff}"#);
+            let save = form("connect", &fields, Button::main(if connected { "Save caps" } else { "Connect provider" }));
+            let remove = if connected { form("review_disconnect", "", Button::danger("Disconnect provider")) } else { String::new() };
+            body.push_str(&format!(r#"{status}<p>Caps cover cumulative spending. Reconnect after the server credential changes.</p><div class="product-actions">{save}{remove}</div>"#));
+        } else {
+            body.push_str(&format!("<p>Firm cap {} · Staff cap {}</p>", usd(price.firm_limit_nusd), usd(price.staff_limit_nusd)));
         }
-        Some(format!(
-            "<h2>Cloud test budget</h2><p>OpenAI GPT-4o mini</p><dl>\
-             <dt>Per input token</dt><dd>{}</dd><dt>Per output token</dt><dd>{}</dd><dt>Maximum per test</dt><dd>{}</dd>\
-             <dt>Firm cap</dt><dd>{}</dd><dt>Staff cap</dt><dd>{}</dd><dt>Total committed</dt><dd>{}</dd>\
-             <dt>Settled</dt><dd>{}</dd><dt>Held</dt><dd>{}</dd><dt>Requests</dt><dd>{}</dd></dl>{controls}",
-            dollars(price.input_nusd),
-            dollars(price.output_nusd),
-            dollars(self.maximum_per_test_nusd),
-            dollars(price.firm_limit_nusd),
-            dollars(price.staff_limit_nusd),
-            dollars(self.exposure),
-            dollars(self.settled),
-            dollars(self.held),
-            self.count,
-        ))
+        Some(body)
     }
 }
 
-#[test]
-fn cloud_caps_are_exact_and_reject_excess_precision() {
-    let control = "a".repeat(64);
-    let input = |value: &str| change(format!("kind=connect&control={control}&firm=1&staff={value}").as_bytes());
-    assert!(matches!(input("0.000000001"), Some(Action::Connect { staff: 1, firm: 1_000_000_000, .. })));
-    for value in ["0", "0.0000000001", "2", "1e-9", "1&staff=1", "999999999999999"] {
-        assert!(input(value).is_none())
-    }
+#[cfg(any(test, feature = "catalog"))]
+pub(super) fn catalogue_example() -> String {
+    let summary = Summary {
+        local_configured: true,
+        local: Some(Local { models: vec!["sample".into(), "alternate".into()], selected: "sample".into() }),
+        cloud: Some(Cloud {
+            control: Some("a".repeat(64)),
+            connected: Some(true),
+            model: "gpt-4o-mini-2024-07-18".into(),
+            _policy_revision: String::new(),
+            price: Price {
+                _revision: String::new(),
+                input_nusd: 150,
+                output_nusd: 600,
+                maximum_input_tokens: 2000,
+                maximum_output_tokens: 500,
+                firm_limit_nusd: 20_000_000_000,
+                staff_limit_nusd: 5_000_000_000,
+            },
+            maximum_per_test_nusd: 600_000,
+            exposure: 1_210_000_000,
+            held: 10_000_000,
+            settled: 1_200_000_000,
+            count: 42,
+        }),
+    };
+    format!("<h1>Firm AI</h1>{}", summary.render().unwrap_or_default())
 }

@@ -325,7 +325,7 @@ fn private_admin_state(admin: bool, grant: bool, package: Arc<PrivateAssistantPa
     state
 }
 
-async fn private_admin_http(app: axum::Router, path: &str, method: &str, origin: &str, body: &'static str) -> (StatusCode, String) {
+async fn private_admin_http(app: axum::Router, path: &str, method: &str, origin: &str, body: &str) -> (StatusCode, String) {
     let response = app
         .oneshot(
             Request::builder()
@@ -335,7 +335,7 @@ async fn private_admin_http(app: axum::Router, path: &str, method: &str, origin:
                 .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
                 .header(header::ORIGIN, origin)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body))
+                .body(Body::from(body.to_owned()))
                 .unwrap(),
         )
         .await
@@ -361,6 +361,8 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
     let package = Arc::new(PrivateAssistantPackage(AtomicBool::new(true)));
     let revoke = Arc::new(AtomicBool::new(false));
     let captured = calls.clone();
+    let connected = Arc::new(AtomicBool::new(false));
+    let runtime_connected = connected.clone();
     let runtime_package = package.clone();
     let runtime_revokes = revoke.clone();
     let server = Router::new().route(
@@ -368,12 +370,18 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
         post(move |headers: HeaderMap, Json(body): Json<Value>| {
             let calls = captured.clone();
             let package = runtime_package.clone();
+            let connected = runtime_connected.clone();
             let revoke = runtime_revokes.clone();
             async move {
                 calls.fetch_add(1, Ordering::SeqCst);
                 assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {}", "d".repeat(64)));
                 assert!(!headers.contains_key(header::COOKIE));
                 let action = body["action"]["kind"].as_str().unwrap();
+                if action == "disconnect" {
+                    assert_eq!(body["action"], json!({"kind":"disconnect","control":"a".repeat(64)}));
+                    assert!(connected.swap(false, Ordering::SeqCst));
+                    return Json(json!({"updated":true}));
+                }
                 if action == "select_model" {
                     assert_eq!(body["action"], json!({"kind":"select_model","current":"first","model":"second"}));
                     return Json(json!({"updated":true}));
@@ -382,7 +390,7 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
                 match action {
                     "summary" => Json(json!({
                         "local_configured":true,"local":{"models":["first","second"],"selected":"first"}, "cloud":{
-                            "connected":false,"control":"a".repeat(64),
+                            "connected":connected.load(Ordering::SeqCst),"control":"a".repeat(64),
                             "model":"gpt-4o-mini-2024-07-18","policy_revision":"unrendered-policy",
                             "price":{"revision":"unrendered-price","input_nusd":1,"output_nusd":2,"maximum_input_tokens":10,
                                      "maximum_output_tokens":10,"firm_limit_nusd":300,"staff_limit_nusd":70},
@@ -419,7 +427,9 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
     let (status, summary) = private_admin_http(valid.clone(), "/app/admin/ai", "GET", &browser, "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(summary.contains("Local model configured") && summary.contains("Test local model"));
-    assert!(summary.contains("Cloud test budget") && summary.contains("USD 0.000000030"));
+    assert!(summary.contains("Cloud test budget") && summary.contains("USD 0.00000003") && summary.contains("USD 0.000000001"));
+    assert!(summary.contains("Firm AI") && summary.contains("list-table"));
+    assert_eq!(summary.matches("class=\"main-button\"").count(), 1);
     for private in [&origin, "unrendered-policy", "unrendered-price", SESSION, &"d".repeat(64)] {
         assert!(!summary.contains(private));
     }
@@ -437,7 +447,9 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
     assert_eq!(private_admin_http(valid.clone(), test, "POST", "https://other.invalid", "").await.0, StatusCode::FORBIDDEN);
     assert_eq!(private_admin_http(valid.clone(), test, "POST", &browser, "prompt=browser").await.0, StatusCode::BAD_REQUEST);
     package.0.store(false, Ordering::SeqCst);
-    assert_eq!(private_admin_http(valid.clone(), test, "POST", &browser, "").await.0, StatusCode::FORBIDDEN);
+    let (code, unavailable) = private_admin_http(valid.clone(), test, "POST", &browser, "").await;
+    assert_eq!(code, StatusCode::FORBIDDEN);
+    assert!(unavailable.contains("AI management is unavailable") && !unavailable.contains("Administrators only"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     package.0.store(true, Ordering::SeqCst);
     let (status, result) = private_admin_http(valid.clone(), test, "POST", &browser, "").await;
@@ -456,11 +468,22 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
     let denied = app(private_admin_state(true, true, package.clone()), Some(gateway(Some(Phase::Effect))));
     assert_eq!(private_admin_http(denied, path, "POST", &browser, select).await.0, StatusCode::FORBIDDEN);
     assert_eq!(private_admin_http(valid.clone(), path, "POST", &browser, select).await.0, StatusCode::OK);
+    connected.store(true, Ordering::SeqCst);
+    let (_, summary) = private_admin_http(valid.clone(), "/app/admin/ai", "GET", &browser, "").await;
+    assert!(summary.contains("review_disconnect") && !summary.contains("name=\"confirm\""));
+    let (status, review) = private_admin_http(valid.clone(), path, "POST", &browser, "kind=review_disconnect").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(review.contains("Cancel") && review.contains("name=\"confirm\"") && review.contains("danger-button"));
+    let disconnect = format!("kind=disconnect&control={}", "a".repeat(64));
+    assert_eq!(private_admin_http(valid.clone(), path, "POST", &browser, &disconnect).await.0, StatusCode::BAD_REQUEST);
+    assert!(connected.load(Ordering::SeqCst));
+    assert_eq!(private_admin_http(valid.clone(), path, "POST", &browser, &format!("{disconnect}&confirm=yes")).await.0, StatusCode::OK);
+    assert!(!connected.load(Ordering::SeqCst));
     revoke.store(true, Ordering::SeqCst);
     let (status, result) = private_admin_http(valid, test, "POST", &browser, "").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!result.contains("The local model answered."));
-    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_eq!(calls.load(Ordering::SeqCst), 7);
     runtime.abort();
 }
 
