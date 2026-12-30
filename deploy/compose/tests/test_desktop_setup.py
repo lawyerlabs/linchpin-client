@@ -411,10 +411,44 @@ class ShareAndSignTests(unittest.TestCase):
             [(f"linchpin:plugins:{role}", owner) for role in ("management", "staff")
              for owner in ("lpa_test", plugins["product_installation_id"])]
             + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]
-            + [("linchpin:finance:staff", owner) for owner in ("lpa_test", desktop_setup.identifiers()["finance_installation_id"])]))
+            + [("linchpin:finance:staff", owner) for owner in ("lpa_test", desktop_setup.identifiers()["finance_installation_id"])]
+            + [("linchpin:ai:management", desktop_setup.identifiers()["ai_installation_id"])]))
         files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
         self.plugins()
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_assistant_setup_keeps_the_gateway_on_loopback_and_the_credential_private(self):
+        plugins = self.plugins()
+        config = desktop_setup.APPS / "assistant" / "config"
+        runtime = json.loads((config / "assistant.json").read_text())
+        gateway = self.app()["assistant_plugin"]
+        self.assertEqual(runtime["listen"], "127.0.0.2:8788")
+        self.assertEqual(runtime["firm"], "lpa_test")
+        self.assertTrue({"model_origin", "model", "local_models", "personal"}.isdisjoint(runtime))
+        self.assertEqual(gateway["origin"], "http://127.0.0.2:8788")
+        self.assertEqual(runtime["admin"], {"credential_file": "/instance/config/assistant-admin.credential"})
+        self.assertEqual(gateway["admin"]["credential_file"], runtime["admin"]["credential_file"])
+        self.assertNotIn("copies", runtime)
+        self.assertNotIn("cloud", runtime["admin"])
+        self.assertNotEqual((config / "assistant-admin.credential").read_bytes(), (config / "assistant.credential").read_bytes())
+        self.assertFalse((desktop_setup.APPS / "glimmer").exists())
+        self.assertEqual(plugins["assistant"]["receipt_file"], "/instance/state/chat-receipt/module.lm1")
+        self.assertEqual(plugins["assistant"]["manifest_file"], "/instance/app-packages/assistant/manifest.json")
+        files = list(Path(self._tmp.name).rglob("assistant.credential"))
+        self.assertEqual(set(files), {desktop_setup.APP / "assistant.credential", config / "assistant.credential"})
+        credential = files[0].read_bytes()
+        self.assertRegex(credential, rb"^[a-f0-9]{64}$")
+        self.assertTrue(all(path.read_bytes() == credential and path.stat().st_mode & 0o077 == 0 for path in files))
+        personal = {"directory": "/instance/state/personal", "endpoints": []}
+        runtime.update(model_origin="http://127.0.0.2:8789", model="glimmer-multi", personal=personal)
+        (config / "assistant.json").write_text(json.dumps(runtime))
+        admin = (config / "assistant-admin.credential").read_bytes()
+        self.plugins()
+        updated = json.loads((config / "assistant.json").read_text())
+        self.assertTrue({"model_origin", "model"}.isdisjoint(updated))
+        self.assertEqual(updated["personal"], personal)
+        self.assertEqual((config / "assistant-admin.credential").read_bytes(), admin)
+        self.assertTrue(all(path.read_bytes() == credential for path in files))
 
     def test_restoring_without_the_downloaded_apps_reuses_the_finance_credential(self):
         self.plugins()

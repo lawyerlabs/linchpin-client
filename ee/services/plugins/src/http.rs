@@ -33,6 +33,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/management/v1/packages/{package}/publishers/{staff}", put(publisher))
         .route("/management/v1/packages/{package}/keys", get(key_status))
         .route("/management/v1/packages/{package}/keys/{secret}", put(set_key).delete(delete_key))
+        .route("/staff/v1/apps/assistant", get(assistant_access))
         .route("/staff/v1/plugins", get(list))
         .route("/staff/v1/plugins/{package}", get(view))
         .route("/staff/v1/plugins/{package}/actions/{action}/confirm", post(confirm))
@@ -261,6 +262,10 @@ async fn set_key(State(service): State<Arc<Service>>, Path((package, secret)): P
 
 async fn delete_key(State(service): State<Arc<Service>>, Path((package, secret)): Path<(String, String)>, headers: HeaderMap) -> Response {
     response(move || service.delete_key(&bearer(&headers)?, &package, &secret).map(|()| change())).await
+}
+
+async fn assistant_access(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
+    response(move || service.assistant_access(&bearer(&headers)?).map(|()| change())).await
 }
 
 async fn list(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {

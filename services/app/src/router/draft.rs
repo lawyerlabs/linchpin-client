@@ -89,7 +89,7 @@ pub(super) async fn shown_in_menu(s: &AppState, headers: &HeaderMap) -> bool {
 
 /// Why a call to the Draft service gave no result.
 #[derive(Debug)]
-enum Fail {
+pub(super) enum Fail {
     NotSent,
     /// It was sent, and the answer is not known.
     Unsure,
@@ -103,7 +103,7 @@ enum Fail {
 }
 
 /// The delegated token, and the Auth user ID.
-async fn delegate(draft: &Arc<DraftState>, session: String) -> Result<(String, String), AuthError> {
+pub(super) async fn delegate(draft: &Arc<DraftState>, session: String) -> Result<(String, String), AuthError> {
     let exchange = draft.exchange.clone();
     let done = tokio::task::spawn_blocking(move || exchange.delegate(Secret::from_string(session))).await;
     done.unwrap_or(Err(AuthError::Unavailable)).map(|(token, person)| (token.expose().to_owned(), person))
@@ -143,7 +143,7 @@ async fn call_raw(draft: &Arc<DraftState>, token: &str, path: &str, body: Bytes)
     Err(Fail::Refused { status: reply.status, code: wire.error.code, reason: wire.error.reason, at: wire.error.at })
 }
 
-async fn call<T: DeserializeOwned>(draft: &Arc<DraftState>, token: &str, path: &str, body: &Value) -> Result<T, Fail> {
+pub(super) async fn call<T: DeserializeOwned>(draft: &Arc<DraftState>, token: &str, path: &str, body: &Value) -> Result<T, Fail> {
     let reply = call_raw(draft, token, path, body.to_string().into()).await?;
     serde_json::from_slice(&reply).map_err(|_| Fail::Unexpected)
 }

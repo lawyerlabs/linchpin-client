@@ -89,6 +89,7 @@ pub enum Module {
     ExternalPlugins,
     Draft,
     Finance,
+    Chat,
 }
 
 impl Module {
@@ -98,6 +99,7 @@ impl Module {
             Self::ExternalPlugins => "external_plugins",
             Self::Draft => "draft",
             Self::Finance => "finance",
+            Self::Chat => "chat",
         }
     }
 }

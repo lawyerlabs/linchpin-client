@@ -245,7 +245,6 @@ const FINANCE: Words = Words {
     unavailable: " Staff cannot open the books.",
 };
 
-/// The signed contract knows this app, but this version of Linchpin does not have it.
 const ASSISTANT: Words = Words {
     name: "Assistant",
     purpose: "ask about their work",
@@ -253,7 +252,7 @@ const ASSISTANT: Words = Words {
     kept: "Saved work",
     own: "their saved work",
     stays: "Saved work stays",
-    about: "",
+    about: "<h3>What Assistant does</h3><p>Staff can use Assistant in the right panel after you activate Chat and grant staff access.</p>",
     expired: " Staff cannot use Assistant.",
     not_activated: " Staff cannot use Assistant.",
     unavailable: " Staff cannot use Assistant.",
@@ -281,6 +280,8 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/plugins/draft/receipt", post(fetch_draft).layer(small()))
         .route("/app/admin/plugins/finance/activate", post(activate_finance).layer(small()))
         .route("/app/admin/plugins/finance/receipt", post(fetch_finance).layer(small()))
+        .route("/app/admin/plugins/assistant/activate", post(activate_assistant).layer(small()))
+        .route("/app/admin/plugins/assistant/receipt", post(fetch_assistant).layer(small()))
         .route(AVAILABLE, get(available))
         .route(AUDIT, get(audit))
         .route(UPLOAD, get(upload_form).post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -1103,7 +1104,7 @@ fn app_module(app: AppPlugin) -> Option<Module> {
     match app {
         AppPlugin::Draft => Some(Module::Draft),
         AppPlugin::Finance => Some(Module::Finance),
-        AppPlugin::Assistant => None,
+        AppPlugin::Assistant => Some(Module::Chat),
     }
 }
 
@@ -1179,6 +1180,14 @@ async fn activate_finance(State(s): State<AppState>, headers: HeaderMap, form: S
 
 async fn fetch_finance(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
     module_action(s, headers, form, Module::Finance, true).await
+}
+
+async fn activate_assistant(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Chat, false).await
+}
+
+async fn fetch_assistant(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Chat, true).await
 }
 
 async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec<(String, String)>>, module: Module, fetch: bool) -> Page {

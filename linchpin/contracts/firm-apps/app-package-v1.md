@@ -27,12 +27,12 @@ One JSON object with exactly these members. None can be absent.
 | Member | Value |
 |---|---|
 | `schema` | `1` |
-| `id` | `linchpin.finance` or `linchpin.register`. The list is closed |
+| `id` | `linchpin.finance`, `linchpin.register` or `linchpin.assistant`. The list is closed |
 | `version` | Three numbers, for example `1.0.0` |
 | `revision` | An integer from 1 to 2^53-1. Each new package of the same ID has a higher one |
 | `state` | `active` or `withdrawn` |
 | `host_contract` | The host contract that the app needs. See below |
-| `module` | The licence module: `finance` for Finance, `null` for the Register |
+| `module` | The licence module: `finance` for Finance, `chat` for Assistant and `null` for the Register |
 | `app` | `null`, or the app manifest that the administrator approves: `manifest` is its exact text, and `signature` is the base64url signature of the app plugin key |
 | `requires` | Other packages, each with `id` and its lowest `revision` |
 | `connections` | The services that the app calls: `auth`, `plugins`, `register` |
@@ -42,14 +42,14 @@ One JSON object with exactly these members. None can be absent.
 
 | Member | Value |
 |---|---|
-| `image` | `sha256:` and the digest of the linux/amd64 image manifest |
+| `image` | The `sha256:` image ID reported by Docker for the linux/amd64 image |
 | `archive` | `sha256` and `bytes` of the file that `docker save` made of the image, maximum 2 GiB |
 | `command` | 1 to 16 parts. The first one is the full path of the program |
 | `folders` | Names of folders that the installer makes in `/instance/state` |
 | `memory_mb` | The memory limit, from 64 to 4096 |
 
 - The lists `requires`, `connections` and `folders` are in order and have no repeats.
-- A package must name each connection that its ID has, because the gates pass all of them. A package that calls the Register also requires it.
+- A package must name each connection that its ID has, because the gates pass all of them. Finance requires the Register. Assistant and the Register have no package dependencies.
 - A package cannot name a host path, a port, a network, a user, a right or a secret. The installer sets these.
 
 ## Host contract 1
@@ -59,7 +59,7 @@ The host contract is what Linchpin gives to an app. A change that an installed a
 number while an app needs the old one.
 
 - The container has no root user, no capabilities, read-only files, a memory disk at `/tmp`, and `TZ`.
-- `/instance/config` is read-only. It has the settings of the app: `finance.json` or `register.json`.
+- `/instance/config` is read-only. It has the settings of the app, such as `finance.json`, `register.json` and `assistant.json`.
 - `/instance/state` is the only folder that the app can change. It stays after a removal.
 - The app has one network, with no route to the internet or to the computer itself. Only the services in `connections`, and the staff app, are
   on it. Relays bring each one to a loopback address, so each program continues to use only loopback addresses.
@@ -70,6 +70,12 @@ number while an app needs the old one.
 | `127.0.0.2:8784` | The plugin service: access, licence and the list of staff |
 | `127.0.0.2:8786` | Finance |
 | `127.0.0.2:8787` | The Register |
+| `127.0.0.2:8788` | Assistant, reached from the staff namespace |
+
+The Assistant entry point is `/opt/linchpin/bin/linchpin-assistant-service /instance/config/assistant.json`. The
+installer provides a dedicated credential to the staff gateway and the Assistant service. The package starts
+without a provider selected and publishes only the staff-facing relay. Provider access is configured separately
+and does not grant the app a general internet route.
 
 The image must have `/bin/bash`, because the health check opens the port of the service with it.
 

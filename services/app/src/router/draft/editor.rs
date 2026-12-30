@@ -252,9 +252,14 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
             save_case = Button::soft("Save case").attr("data-draft-case", "save"),
         )
     };
+    let assistant_context = if version.is_none() {
+        super::super::assistant_plugin::draft_context_picker(&document.id, document.revision, &open.details)
+    } else {
+        String::new()
+    };
     let main = format!(
         "<div id=\"draft-editor\" data-person=\"{person}\" data-id=\"{id}\" data-revision=\"{revision}\" data-version=\"{number}\" data-read-only=\"{read_only}\" data-js=\"{js}\" data-wasm=\"{wasm}\">\
-         <form id=\"draft-word\" method=\"post\" action=\"/app/draft/download\">{id_field}{revision_field}{name_field}</form>\
+         {assistant_form}<form id=\"draft-word\" method=\"post\" action=\"/app/draft/download\">{id_field}{revision_field}{name_field}</form>\
          <form id=\"draft-version\" method=\"post\" action=\"/app/draft/version\" target=\"_blank\">{id_field}</form>\
          <form id=\"draft-reopen\" method=\"post\" action=\"/app/draft/open\">{id_field}</form>\
          <form id=\"draft-other\" method=\"post\" action=\"/app/draft/open\"></form>\
@@ -288,9 +293,17 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
          <noscript><div class=\"message\" data-tone=\"warn\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
          <section class=\"product-panel product-tools\" data-panel-name=\"Document tools\" data-short-name=\"To finish\" aria-label=\"Document tools\" data-product-tabs=\"draft-tools\"><h2>Document tools</h2>\
-         <details open data-product-tab><summary>To finish</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
+         <details open data-product-tab><summary>To finish</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div>{assistant_context}</details>\
          <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}</section>\
          </div></form></div><script type=\"module\" src=\"/app/draft/page.js\"></script>",
+        assistant_form = if assistant_context.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<form id="draft-assistant-field" method="post" action="{}" target="assistant-panel"></form>"#,
+                super::super::assistant_plugin::DRAFT_CONTEXT
+            )
+        },
         person = person_tag(&staff.person),
         id = html_escape(&document.id),
         revision = document.revision,

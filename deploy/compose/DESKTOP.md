@@ -480,3 +480,34 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
   public address (Funnel), the hosted Sign services, real mail delivery
   and recovery after a restart are not tested on this path. Test them on a pilot
   before you rely on it.
+
+### Assistant provider relay
+
+Assistant can run on its isolated bridge with the relay disabled. To permit a
+provider, the operator places an `assistant-egress.json` file beside the stack's
+`.env`, with either or both of these entries.
+
+- `openrouter` is the public IPv4 address currently serving `openrouter.ai`.
+- `custom` is an object with `host` and `ipv4` fields. Use one lowercase DNS
+  hostname and its IPv4 address. A hostname ending in `.ts.net` may also use a
+  pinned Tailscale address in `100.64.0.0/10`. The Docker host needs a working
+  Tailscale route to that peer, and the peer must serve HTTPS on port 443 with a
+  certificate valid for the configured hostname.
+
+Use only addresses verified for the intended providers. Set the custom provider's
+Assistant base URL to the same hostname, with the provider's HTTPS API path.
+When the upstream IPv4 address changes, update the file. Apply changes with
+`linchpin-stack stop STACK_FOLDER` followed by `linchpin-stack start STACK_FOLDER`.
+To disable the relay, remove the file and run the same stop and start commands.
+Provider access still requires Assistant's own configuration, a valid licence
+and any provider credentials.
+
+TLS passes through the relay unchanged. Assistant checks the upstream
+certificate using the original hostname. The relay admits Assistant's isolated
+address and forwards only the configured TLS server names to their pinned
+addresses on port 443. It cannot inspect HTTP paths or headers inside TLS.
+The browser opens OpenRouter for sign-in. The relay does not follow redirects.
+The installer does not check provider availability. Saving a connection
+does not confirm a successful model call. With permission to use the account's
+credits, send a synthetic question in a new Assistant conversation to verify
+the selected model. Personal connections remain off until configured.

@@ -546,6 +546,7 @@ use linchpin_auth_client::{
 };
 
 pub trait TestAccess: Send + Sync {
+    fn management_actor(&self, subject: &Secret, phase: Phase, op: linchpin_auth_client::admission::AiOperation) -> Option<String>;
     fn delegate(&self, session: Secret) -> Option<Secret>;
     fn actor(&self, subject: &Secret, phase: Phase) -> Option<String>;
 }
@@ -554,6 +555,9 @@ pub struct ModelAccess {
     pub admission: AiAdmission,
 }
 impl TestAccess for ModelAccess {
+    fn management_actor(&self, subject: &Secret, phase: Phase, op: linchpin_auth_client::admission::AiOperation) -> Option<String> {
+        self.admission.check_management(subject, phase, op).ok()
+    }
     fn delegate(&self, session: Secret) -> Option<Secret> {
         self.bridge.exchange(session).ok().map(|d| d.token)
     }

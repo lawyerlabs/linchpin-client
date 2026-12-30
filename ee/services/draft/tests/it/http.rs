@@ -1081,3 +1081,47 @@ fn a_linked_person_cannot_put_a_document_in_the_proceeding_of_another_owner() {
     site.post(PERSON, "documents/keep-values", json!({"id": draft, "revision": 1, "linked_proceeding": other})).is(404, "not_found");
     assert_eq!(site.saved(), before);
 }
+
+#[test]
+fn reviewed_proposal_appends_once_to_the_authorized_saved_revision() {
+    use std::collections::BTreeMap;
+    use std::io::Read;
+
+    fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut result = BTreeMap::new();
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            result.insert(name, data);
+        }
+        result
+    }
+
+    let site = Site::new();
+    let (_, id) = site.draft(OWNER);
+    let before = site.docx(OWNER, &id);
+    let request = json!({"id": id, "revision": 1, "text": "Reviewed <proposal> & one\nSecond line"});
+    site.post(PERSON, "documents/append-proposal", request.clone()).is(404, "not_found");
+    let response = site.good(OWNER, "documents/append-proposal", request.clone());
+    assert_eq!(response["revision"], 2);
+    let after = site.docx(OWNER, &id);
+    let (mut first, mut next) = (parts(&before), parts(&after));
+    let original = String::from_utf8(first.remove("word/document.xml").unwrap()).unwrap();
+    let updated = String::from_utf8(next.remove("word/document.xml").unwrap()).unwrap();
+    assert_eq!(first, next, "every other DOCX part stays unchanged");
+    let added = concat!(
+        "<w:p><w:r><w:t xml:space=\"preserve\">Reviewed &lt;proposal&gt; &amp; one</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t xml:space=\"preserve\">Second line</w:t></w:r></w:p>"
+    );
+    assert!(updated.contains(added));
+    assert_eq!(updated.replacen(added, "", 1), original, "original document XML stays unchanged");
+    site.post(OWNER, "documents/append-proposal", request).is(409, "conflict");
+    assert_eq!(site.docx(OWNER, &id), after, "a replay cannot append twice");
+    let invalid = site.post(OWNER, "documents/append-proposal", json!({"id": id, "revision": 2, "text": "bad\u{0001}private-marker"}));
+    invalid.is(422, "refused");
+    assert!(!invalid.body.contains("private-marker"));
+    assert_eq!(site.docx(OWNER, &id), after);
+}

@@ -488,7 +488,7 @@ impl Stack {
         journal::clear(&self.records()).map_err(|_| Error::Storage)?;
         let _ = self.copy(DISCARD, &live, image, Place::Release);
         self.recover_apps(&release)?;
-        self.start_apps()?;
+        self.start_apps(&release)?;
         Ok(Recovered::Installed)
     }
 
@@ -546,7 +546,7 @@ impl Stack {
         if self.start(&release).is_err() || self.healthy(&release, Instant::now() + HEALTH) != Ok(true) {
             return Err(Error::Unhealthy);
         }
-        self.start_apps()
+        self.start_apps(&release)
     }
 
     pub fn stop(&self) -> Result<(), Error> {

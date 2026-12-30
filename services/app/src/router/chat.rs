@@ -29,6 +29,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) fn sample_options() -> impl Iterator<Item = (&'static str, &'static str)> {
+    SAMPLES.iter().map(|sample| (sample.id, sample.label))
+}
+
+pub(super) fn sample_passages(id: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    Sample::resolve(id).map(|sample| sample.passages)
+}
+
 const HOME: &str = "/app/chat";
 const PANEL: &str = "/app/chat/panel";
 const TTL: Duration = Duration::from_secs(900);

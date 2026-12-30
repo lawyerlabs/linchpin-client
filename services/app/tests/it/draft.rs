@@ -175,6 +175,24 @@ fn bundle(dir: &std::path::Path) -> EditorFiles {
 }
 
 impl Desk {
+    pub(super) fn set_chat_link(&self, allowed: bool) {
+        self.world().linked = allowed;
+    }
+    pub(super) async fn chat_context_sample(&self) -> String {
+        let case = self.new_case(BO).await;
+        self.service(
+            BO,
+            "documents/create",
+            json!({
+                "owner": BO, "proceeding": case, "template": KIND,
+                "details": {"deponent_name": "Synthetic Deponent", "deponent_place": "City of Toronto"}, "kept": []
+            }),
+        )
+        .await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
     pub(super) async fn sample(&self) -> String {
         data(&self.blank(ADA, KIND).await, "id").to_owned()
     }

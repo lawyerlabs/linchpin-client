@@ -108,7 +108,7 @@ If the power loss was during the first installation, `recover` restores the data
 
 ## Apps
 
-Finance and the Register are apps. The signed release does not have them. A firm with a licence downloads them separately, and the tool installs them. Each app is its own Compose project, so an installation restarts no Linchpin service.
+Finance, the Register and Assistant are separate apps. The signed release does not have them. A firm with a licence downloads them separately, and the tool installs them. Each app is its own Compose project, so an installation restarts no Linchpin service.
 
 You need a stack of the [guided setup](DESKTOP.md) with an installed and healthy release, and a licence that includes the app. If an older version of setup made the stack, run setup again first. Run the tool as the owner of the stack folder.
 
@@ -178,7 +178,9 @@ The tool checks the signature of the package and the digest of the image. It cop
 
 The commands `check`, `start`, `stop`, `update` and `recover` include the installed apps. A release update is refused if an installed app does not support the new release.
 
-An app has no way to the internet. It can reach only the Linchpin services that its package names, through one gate for each app. The network has no address of the computer itself, so an app cannot reach the other programs there.
+Apps have no direct internet access. Each app reaches the Linchpin services named in its package through its own gate. The app network has no address for the host computer.
+
+Assistant has an optional [provider relay](DESKTOP.md#assistant-provider-relay). It is off by default. If the operator enables it, Assistant can send questions and excerpts over HTTPS to the configured providers on port 443. The relay restricts TLS hostnames and destination addresses. It cannot inspect the encrypted request. Review the providers and their data policies before enabling the relay. Installation does not verify model availability.
 
 ### Maintenance of an app
 

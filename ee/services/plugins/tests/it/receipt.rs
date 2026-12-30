@@ -31,6 +31,9 @@ impl Receipts {
         let now = chrono::Utc::now().timestamp();
         let payload = json!({"installation_id": deployment, "module": module, "revision": revision,
             "issued_at": now - 3600, "expires_at": if expired { now - 60 } else { now + 86400 }});
+        self.sign(payload)
+    }
+    fn sign(&self, payload: Value) -> String {
         let signed = format!("LM1.lm1-test.{}", URL_SAFE_NO_PAD.encode(payload.to_string()));
         format!("{signed}.{}", URL_SAFE_NO_PAD.encode(self.key.sign(signed.as_bytes())))
     }
@@ -73,6 +76,28 @@ impl Boundary for ReceiptBoundary {
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         self.synthetic.post(package, raw)
     }
+}
+
+#[test]
+fn chat_receipt_accepts_only_current_issued_unmetered_chat() {
+    let f = Receipts::new();
+    let public = f.key.public_key().as_ref().try_into().unwrap();
+    let chat = ReceiptFile::with_module(f.path.clone(), DEPLOYMENT.into(), [("lm1-test".into(), public)].into(), ModuleId::Chat);
+    assert_eq!(chat.require_active(), Err(Failure::NotActivated));
+    assert_eq!(chat.install(&f.current(1)), Err(Failure::Invalid));
+    assert_eq!(chat.install(&f.token(1, "chat", DEPLOYMENT, true)), Err(Failure::Invalid));
+    let now = chrono::Utc::now().timestamp();
+    let metered = f.sign(json!({
+        "installation_id": DEPLOYMENT, "module": "chat", "revision": 1,
+        "issued_at": now - 60, "expires_at": now + 86400, "monthly_limit": 1
+    }));
+    assert_eq!(chat.install(&metered), Err(Failure::Invalid));
+    assert_eq!(chat.require_active(), Err(Failure::NotActivated));
+    let active = f.token(2, "chat", DEPLOYMENT, false);
+    chat.install(&active).unwrap();
+    assert_eq!(chat.require_active(), Ok(()));
+    std::fs::write(&f.path, f.token(2, "chat", DEPLOYMENT, true)).unwrap();
+    assert_eq!(chat.require_active(), Err(Failure::Inactive));
 }
 
 #[test]

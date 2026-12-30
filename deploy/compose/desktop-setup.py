@@ -566,7 +566,7 @@ def identifiers():
     """This deployment's own identifiers. They never change after the first setup."""
     path = SETUP / "deployment.json"
     current = json.loads(path.read_text()) if path.is_file() else {}
-    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft", "finance")}
+    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft", "finance", "ai")}
     # A stack from an earlier release does not have each product.
     wanted = {"deployment_id": str(uuid.uuid4()), **products, **current}
     if wanted != current:
@@ -772,6 +772,44 @@ def configure_apps(connection, plugins_origin):
             "access_credential_file": access}
 
 
+def configure_assistant(auth):
+    """Prepare the optional Assistant package without starting it or choosing a model."""
+    for folder in ("config", "state"):
+        (APPS / "assistant" / folder).mkdir(parents=True, exist_ok=True)
+    assistant = APPS / "assistant" / "config"
+    origin = f"http://{LOOPBACK}:8788"
+    runtime_path = assistant / "assistant.json"
+    runtime = json.loads(runtime_path.read_text()) if runtime_path.is_file() else {}
+    # The previous package always wrote these fields for its bundled model.
+    runtime.pop("model_origin", None)
+    runtime.pop("model", None)
+    credential_file = shared_credential("assistant.credential", APP, assistant)
+    admin_file = shared_credential("assistant-admin.credential", APP, assistant)
+    ai_installation = identifiers()["ai_installation_id"]
+    ai_credential = credential(APP / "ai-management.credential", "linchpin:ai:management", ai_installation)
+    write_json(runtime_path, {
+        **runtime,
+        "listen": f"{LOOPBACK}:8788",
+        "firm": auth,
+        "credential_file": credential_file,
+        "admin": {**runtime.get("admin", {}), "credential_file": admin_file},
+    })
+    update_app(assistant_plugin={
+        "origin": origin,
+        "credential_file": credential_file,
+        "admin": {
+            "credential_file": admin_file,
+            "management": {"credential_file": ai_credential, "installation_id": ai_installation},
+        },
+    })
+    (PLUGINS_STATE / "chat-receipt").mkdir(exist_ok=True)
+    return {
+        "receipt_file": "/instance/state/chat-receipt/module.lm1",
+        "manifest_file": f"{APP_PACKAGES}/assistant/manifest.json",
+        "signature_file": f"{APP_PACKAGES}/assistant/manifest.sig",
+    }
+
+
 def configure_plugins():
     """Set up External Plugins, Draft and the separate apps. They do nothing until an administrator activates them."""
     keys = licence_keys()
@@ -811,6 +849,7 @@ def configure_plugins():
                   "signature_file": "/instance/draft-package/manifest.sig",
                   "access_credential_file": access},
         "finance": configure_apps(connection, plugins_origin),
+        "assistant": configure_assistant(auth),
         **current,
     }
     if keys:

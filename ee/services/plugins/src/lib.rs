@@ -30,6 +30,7 @@ use std::{collections::BTreeMap, path::Path};
 use store::{ActiveInstall, Confirmation, Store};
 
 pub const WIRE_LIMIT: usize = 64 * 1024;
+pub const ASSISTANT_PACKAGE: &str = "linchpin.assistant";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
@@ -185,7 +186,7 @@ impl Service {
         match app {
             AppPlugin::Draft => Some(ModuleId::Draft),
             AppPlugin::Finance => Some(ModuleId::Finance),
-            AppPlugin::Assistant => None,
+            AppPlugin::Assistant => Some(ModuleId::Chat),
         }
     }
 
@@ -402,6 +403,27 @@ impl Service {
         Ok(reply)
     }
 
+    /// Browser gateway admission for the verified installed Assistant and its current Chat licence.
+    fn assistant_access(&self, bearer: &str) -> Outcome<()> {
+        let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
+        let first = self.assistant_epoch(&actor)?;
+        self.recheck_staff(bearer, PluginOperation::List, &actor)?;
+        if self.assistant_epoch(&actor)? != first {
+            return Err(Failure::Denied);
+        }
+        Ok(())
+    }
+
+    fn assistant_epoch(&self, staff: &str) -> Outcome<i64> {
+        self.boundary.require_active_module(ModuleId::Chat)?;
+        if !self.boundary.app(AppPlugin::Assistant).is_some_and(|state| state.available) {
+            return Err(Failure::NotReady);
+        }
+        let epoch = self.open_app(AppPlugin::Assistant)?.ok_or(Failure::NotReady)?;
+        self.store.check_access(ASSISTANT_PACKAGE, staff, epoch)?;
+        Ok(epoch)
+    }
+
     /// Everybody who can open the app now.
     fn app_staff(&self, app: AppPlugin, credential: &[u8; 32]) -> Outcome<Value> {
         self.check_app_credential(app, credential)?;
@@ -457,6 +479,9 @@ impl Service {
     /// already-active install may proceed on an expired, unverifiable or
     /// missing receipt. A first install always needs a current receipt.
     fn app_receipt_gate(&self, app: AppPlugin) -> Outcome<()> {
+        if app == AppPlugin::Assistant {
+            return self.boundary.require_active_module(ModuleId::Chat);
+        }
         match self.app_receipt(app) {
             ReceiptState::Current => Ok(()),
             ReceiptState::Expired | ReceiptState::Unverifiable | ReceiptState::Missing if self.store.active(app.package_id()).is_ok() => Ok(()),

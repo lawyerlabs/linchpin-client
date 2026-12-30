@@ -29,7 +29,7 @@ pub enum ModuleId {
 impl ModuleId {
     /// Unmetered modules never carry a monthly limit or a usage row.
     pub fn is_unmetered(self) -> bool {
-        matches!(self, Self::ExternalPlugins | Self::Draft | Self::Finance)
+        matches!(self, Self::ExternalPlugins | Self::Draft | Self::Finance | Self::Chat)
     }
 }
 
@@ -397,6 +397,26 @@ mod tests {
         metered_plugins.remaining = Some(5);
         metered_plugins.resets_at = Some(observed + 1);
         assert!(!metered_plugins.validate(observed));
+    }
+
+    #[test]
+    fn chat_requires_a_current_included_grant_without_metering() {
+        let observed = 1_800_000_000;
+        let mut chat = row(ModuleId::Chat, ModuleState::Included);
+        chat.expires_at = Some(observed + 1);
+        assert!(chat.validate(observed));
+        chat.expires_at = Some(observed);
+        assert!(!chat.validate(observed));
+
+        for state in [ModuleState::Free, ModuleState::AllowanceUsed] {
+            let mut allowance = row(ModuleId::Chat, state);
+            let used = u64::from(state == ModuleState::AllowanceUsed);
+            allowance.used = Some(used);
+            allowance.limit = Some(1);
+            allowance.remaining = Some(1 - used);
+            allowance.resets_at = Some(observed + 1);
+            assert!(!allowance.validate(observed));
+        }
     }
 
     fn lm1_unmetered_vectors(json: &str, module: ModuleId, wire_name: &str) {
