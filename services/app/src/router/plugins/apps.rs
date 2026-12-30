@@ -148,7 +148,15 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
         .filter_map(|(id, _)| packages.iter().find(|(_, other)| other.id == *id))
         .map(|(_, other)| match other.id {
             PackageId::Register => {
-                format!("<dt>Also installs</dt><dd>The Register {}. It keeps the companies, contacts and matters.</dd>", html_escape(&other.version))
+                let pause = match package.id {
+                    PackageId::Time if status.installed(PackageId::Finance).is_some() => " Finance stops while the Register updates.",
+                    PackageId::Finance if status.installed(PackageId::Time).is_some() => " Time stops while the Register updates.",
+                    _ => "",
+                };
+                format!(
+                    "<dt>Also installs</dt><dd>The Register {}. It keeps the companies, contacts and matters.{pause}</dd>",
+                    html_escape(&other.version)
+                )
             }
             PackageId::Finance | PackageId::Assistant | PackageId::Time => String::new(),
         })

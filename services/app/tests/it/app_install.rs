@@ -78,7 +78,7 @@ impl PluginForward for Service {
             }
             return Ok(Reply { status: 204, body: vec![] });
         }
-        let present = status(&self.folder).and_then(|status| status.installed.last().map(|app| app.revision));
+        let present = status(&self.folder).and_then(|status| status.installed.iter().find(|app| app.app == self.app).map(|app| app.revision));
         let package = format!("linchpin.{}", self.app);
         let entry = |revision| json!({"package": package, "digest": sha256_hex(manifest(self.app, revision).as_bytes()), "state": "uploaded"});
         match request.path.as_str() {
@@ -394,4 +394,19 @@ async fn time_requires_approval_and_installs_its_signed_package() {
     assert!(result.body.contains("Time is ready."), "{}", result.body);
     let version = format!("/management/v1/packages/linchpin.time/{}", sha256_hex(manifest("time", 1).as_bytes()));
     assert_eq!(*desk.service.changes.lock().unwrap(), [format!("{version}/approval"), format!("{version}/enable")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_time_install_warns_only_when_finance_must_stop() {
+    let desk = Desk::for_app("time").await;
+    for revision in [1, 2] {
+        let installed = vec![
+            Installed { app: "register".into(), version: format!("{revision}.0.0"), revision },
+            Installed { app: "finance".into(), version: "1.0.0".into(), revision: 1 },
+        ];
+        desk.report(&Status { seen: linchpin_app::router::now_secs(), installed, ..Status::default() });
+        let page = desk.get("/app/admin/plugins/apps/time").await;
+        assert!(page.body.contains("Approve and install"));
+        assert_eq!(page.body.contains("Finance stops while the Register updates."), revision == 1);
+    }
 }

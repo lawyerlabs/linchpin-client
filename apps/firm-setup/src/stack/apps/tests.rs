@@ -628,3 +628,20 @@ fn the_legacy_app_network_serves_finance_but_cannot_expose_time() {
     assert!(fixture.read(".release/apps/finance/gate.conf").contains("10.197.7.51:8786"));
     assert_eq!(install(), Ok(()));
 }
+
+#[test]
+fn register_one_uses_finance_only_settings_after_setup_on_the_old_network() {
+    let fixture = Fixture::installed();
+    fixture.download(1);
+    let project = fixture.read("fake.project.json");
+    fixture.write("fake.project.json", &project.replace("10.197.7.48/28", "10.197.7.40/29"));
+    let config = fixture.path("data/apps/register/config-v1");
+    fs::remove_dir(&config).unwrap();
+    assert_eq!(fixture.install_finance(1), Ok(()));
+    let project = || fixture.read(".release/apps/register/compose.json");
+    assert!(!project().contains("/register/config-v1"));
+    fixture.stack.stop().unwrap();
+    fs::create_dir(config).unwrap();
+    fixture.stack.start_installed().unwrap();
+    assert!(project().contains("/register/config-v1"));
+}

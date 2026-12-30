@@ -601,7 +601,11 @@ impl Stack {
         let own = self.directory.join(FOLDERS).join(package.id.name());
         // Register 1 asks every configured product on restore. Only Finance can be present.
         let register_v1 = package.id == PackageId::Register && package.revision == 1;
-        let config = if register_v1 && !host.legacy_network { "config-v1" } else { "config" };
+        let config = if register_v1 && (!host.legacy_network || own.join("config-v1").try_exists().map_err(|_| Error::Storage)?) {
+            "config-v1"
+        } else {
+            "config"
+        };
         let mut volumes = vec![mount(own.join(config), "/instance/config", true)?, mount(own.join("state"), "/instance/state", false)?];
         if package.id == PackageId::Register && !register_v1 {
             volumes.push(mount(self.directory.join(MANIFESTS), "/instance/app-packages", true)?);
