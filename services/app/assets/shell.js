@@ -843,6 +843,7 @@
       pop.append(summary, actions, open);
       button.after(trigger, pop);
       trigger.popoverTargetElement = pop;
+      trigger.addEventListener('click', () => trigger.focus({preventScroll:true}));
       function render() {
         const status = button.querySelector('[data-tool-status]');
         const stale = timer && (!navigator.onLine || panel.hasAttribute('data-stale') ||

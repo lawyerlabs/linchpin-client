@@ -151,7 +151,7 @@ record = """(async () => {
   const pop = document.querySelector('.activity-controls:popover-open');
   const actions = pop.querySelectorAll('.soft-button');
   actions[0].click();
-  return {idle, exclusive:actions.length === 1, stopped:count === 1, independent:panel.hidden};
+  return {idle, focus:document.activeElement === trigger, exclusive:actions.length === 1, stopped:count === 1, independent:panel.hidden};
 })()"""
 checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/sign", "--script", record]))
 if not checks or not all(checks.values()):
