@@ -90,8 +90,9 @@ that is not in the catalog, and for a look that is not approved.
 
 ### Quiet controls and active states
 
-Quiet at rest, clear on interaction. Keep dropdowns inline with a visible value and chevron.
-Use a subtle filled surface for editable text, amounts and textareas, including empty fields.
+Give form fields and dropdowns a subtle flat fill, including empty fields. Omit resting underlines and shadows.
+Keep inline editors, sort controls and editable table cells transparent until hover or focus.
+Show a consistent chevron on dropdowns in both contexts.
 Keep a visible label and a clear cue to where typing starts. Show read-only values as plain text.
 
 Use the shared catalogue tokens for surfaces, corners and interaction states. Give hover a subtle tint
@@ -400,8 +401,8 @@ is available. Use the catalogue for shared controls. The service that owns a rec
    currency, tax treatment and status. Use switches or checkboxes for binary choices.
 4. **Create in context.** Where permitted, offer creation from search results in the right panel. Reuse the
    record editor. On success select the new authorised record. On cancellation or failure preserve the original task.
-5. **Editable surfaces.** Use subtle fills for entry, quiet selectors with a chevron for choices and plain text
-   for calculated or read-only values. Make keyboard focus unmistakable and preserve visible errors.
+5. **Editable surfaces.** Use flat filled forms, transparent inline and table editors, and visible dropdown
+   chevrons. Show calculated and read-only values as text. Preserve visible focus and errors.
 6. **Saving.** Autosave reversible drafts and preferences. Show Saving, Saved or Unable to save and retain failed
    edits for retry. Explicitly save firm policy, permissions and spending limits. Confirm posting and payments.
 7. **Multiple selections.** Search choices, show removable names inline and collapse overflow into a count.
