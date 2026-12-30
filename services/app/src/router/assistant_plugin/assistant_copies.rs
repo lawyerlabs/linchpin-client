@@ -501,7 +501,7 @@ fn confirm_delete(source: &str, copy: &Copy, confirmation: &str) -> Response {
     let delete = Button::danger("Delete private copy").sends("command", "delete");
     let cancel = Button::soft("Cancel").sends("command", "list");
     let controls = form(&(copy_fields(source, copy) + &hidden("confirmation", confirmation)), &format!("{delete}{cancel}"));
-    frame(Code::OK, &format!("<h1>Delete this private copy?</h1><p>Saved {}.</p>{controls}", date(copy.saved)))
+    frame(Code::OK, &format!("<h1>Delete this private copy?</h1><p>{}</p><p>Saved {}.</p>{controls}", html_escape(&copy.title), date(copy.saved)))
 }
 
 fn copy_fields(source: &str, copy: &Copy) -> String {
@@ -526,6 +526,13 @@ fn unavailable(status: Code) -> Response {
             status,
             &format!(
                 "<h1>Private copies unavailable</h1><p>Check your session and Assistant access.</p><p><a href=\"{PANEL}\">Back to Assistant chat</a></p>"
+            ),
+        ),
+        Code::CONFLICT | Code::GONE => frame(
+            status,
+            &format!(
+                "<h1>Refresh saved conversations</h1><p>The conversation may have changed, expired or been deleted. Check the latest version before retrying.</p>\
+                <p><a href=\"{PATH}\">Refresh saved conversations</a></p><p><a href=\"{PANEL}\">Back to Assistant chat</a></p>"
             ),
         ),
         _ => refusal(status),

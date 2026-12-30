@@ -377,7 +377,10 @@ async fn organize_private_copy(app: &Router, origin: &str, identity: &Actor) -> 
     let (status, named) = ask(app, COPIES, &format!("command=rename&{original}&title=Synthetic+name"), origin).await;
     assert_eq!(status, 200);
     assert!(named.contains("Synthetic name"));
-    assert_eq!(ask(app, COPIES, &format!("command=rename&{original}&title=Stale"), origin).await.0, 409);
+    let (status, stale) = ask(app, COPIES, &format!("command=rename&{original}&title=Stale"), origin).await;
+    assert_eq!(status, 409);
+    assert!(stale.contains(&format!("href=\"{COPIES}\">Refresh saved conversations")));
+    assert!(!stale.contains(ANSWER));
     let named_ref = format!("source=agreement-v1-p2&id={id}&revision={}", field(&named, "revision"));
     let (status, organized) = ask(app, COPIES, &format!("command=organize&{named_ref}&folder=Synthetic+folder"), origin).await;
     assert_eq!(status, 200);
@@ -415,7 +418,7 @@ async fn delete_private_copy(app: &Router, origin: &str, reference: &str) {
     assert_eq!(ask(app, COPIES, &format!("command=delete&{reference}"), origin).await.0, 409);
     let (status, confirmation) = ask(app, COPIES, &format!("command=confirm_delete&{reference}"), origin).await;
     assert_eq!(status, 200);
-    assert!(confirmation.contains("Delete this private copy?"));
+    assert!(confirmation.contains("Delete this private copy?") && confirmation.contains("Synthetic name"));
     let remove = format!("command=delete&{reference}&confirmation={}", field(&confirmation, "confirmation"));
     let (status, removed) = ask(app, COPIES, &remove, origin).await;
     assert_eq!(status, 200);
