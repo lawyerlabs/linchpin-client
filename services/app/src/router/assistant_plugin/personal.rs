@@ -387,7 +387,7 @@ fn spending(u: &Usage) -> String {
         ("Firm limit", u.firm_limit_nusd.map_or_else(|| "Not configured".into(), dollars)),
     ];
     let amounts = table("usage", &[Column::Name("Measure"), Column::Fact("Value")], rows.map(|(label, value)| vec![label.into(), value]));
-    let save = limit_form("");
+    let save = limit_form(&u.limit_nusd.map(super::super::ai::dollars).unwrap_or_default());
     format!(
         r#"{amounts}<p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
         <details class="reveal"><summary>How spending is calculated</summary>

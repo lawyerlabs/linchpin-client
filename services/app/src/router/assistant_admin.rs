@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     assistant::TestAccess,
+    router::html_escape,
     share::{HttpForward, Method, ShareForward, Upstream, is_loopback_origin},
 };
 use linchpin_auth_client::{
@@ -225,14 +226,15 @@ struct Local {
     selected: String,
 }
 impl Local {
+    fn selected_alias(&self) -> Option<&str> {
+        (self.models.contains(&self.selected) && self.models.iter().all(|s| alias(s))).then_some(self.selected.as_str())
+    }
     fn selector(&self) -> Option<String> {
-        if !self.models.contains(&self.selected) || !self.models.iter().all(|s| alias(s)) {
-            return None;
-        }
+        let selected = self.selected_alias()?;
         let options =
-            self.models.iter().map(|s| format!("<option{}>{s}</option>", if *s == self.selected { " selected" } else { "" })).collect::<String>();
+            self.models.iter().map(|s| format!("<option{}>{s}</option>", if s.as_str() == selected { " selected" } else { "" })).collect::<String>();
         let model = format!(r#"<div><label for="local-model">Local model</label><select id="local-model" name="model">{options}</select></div>"#);
-        Some(form("select_model", &format!(r#"<input type="hidden" name="current" value="{}">{model}"#, self.selected), Button::soft("Save model")))
+        Some(form("select_model", &format!(r#"<input type="hidden" name="current" value="{selected}">{model}"#), Button::soft("Save model")))
     }
 }
 
@@ -243,9 +245,23 @@ impl Integration {
             return (code, "<p>Assistant AI management is not configured.</p>".to_owned());
         };
 
-        let result = request(gateway, state, headers, token, staff, action.clone()).await.and_then(|bytes| parse(action, &bytes));
+        let result = async {
+            if let Action::SetTaskPolicy { current, rules } = &action
+                && rules.invalid()
+            {
+                // Read through the normal admission checks. Never forward an invalid write.
+                let bytes = request(gateway, state, headers, token, staff, Action::Summary { review_disconnect: false }).await?;
+                let mut summary: Summary = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_GATEWAY)?;
+                let policy = summary.tasks.as_mut().filter(|p| &p.revision == current).ok_or(StatusCode::CONFLICT)?;
+                policy.rules = rules.clone();
+                return Ok((StatusCode::BAD_REQUEST, summary.render()?));
+            }
+            let bytes = request(gateway, state, headers, token, staff, action.clone()).await?;
+            Ok((StatusCode::OK, parse(action, &bytes)?))
+        }
+        .await;
         match result {
-            Ok(body) => (StatusCode::OK, body),
+            Ok(response) => response,
             Err(code) => {
                 let notice = match code {
                     StatusCode::CONFLICT => Message::warn("AI settings changed or a test is running. Reload Firm AI and try again."),
@@ -374,13 +390,16 @@ impl Summary {
         body.push_str("<h2>Local model</h2>");
         if self.local_configured {
             let selector = match &self.local {
-                Some(_) if self.tasks.is_some() => String::new(),
+                Some(local) if self.tasks.is_some() => {
+                    let selected = local.selected_alias().ok_or(StatusCode::BAD_GATEWAY)?;
+                    format!(r#"<span>Fixed test model: {}</span>"#, html_escape(selected))
+                }
                 Some(local) => local.selector().ok_or(StatusCode::BAD_GATEWAY)?,
                 None => String::new(),
             };
             let status = state_html("Local model configured.", Icon::Check, Tone::Good);
             let help = if self.tasks.is_some() {
-                "The test sends fixed text to the operator’s test model. It does not change task settings."
+                "The test sends fixed text to the model shown above. It does not change task settings."
             } else {
                 "The test sends fixed text to the saved model. Changing models ends active conversations."
             };

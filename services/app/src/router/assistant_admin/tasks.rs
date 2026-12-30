@@ -46,16 +46,34 @@ pub(super) fn parse(fields: url::form_urlencoded::Parse<'_>) -> Option<Rules> {
         let mut alternatives = Vec::new();
         let allow = format!("{name}_allow");
         while let Some((_, id)) = fields.next_if(|(key, _)| key == &allow) {
-            if default.is_none() || !revision(&id) || alternatives.contains(&id) {
+            if !revision(&id) || alternatives.contains(&id) {
                 return None;
             }
             alternatives.push(id);
         }
         alternatives.retain(|id| Some(id) != default.as_ref());
-        (alternatives.len() <= 16).then_some(Rule { default, alternatives })
+        Some(Rule { default, alternatives })
     };
     let rules = Rules { general: rule("general")?, research: rule("research")?, writer: rule("writer")? };
     (fields.next()? == ("confirm".into(), "yes".into()) && fields.next().is_none()).then_some(rules)
+}
+
+impl Rule {
+    fn error(&self) -> Option<&'static str> {
+        if self.default.is_none() && !self.alternatives.is_empty() {
+            Some("Choose a default or clear the alternatives to turn this task off.")
+        } else if self.alternatives.len() > 16 {
+            Some("Select at most 16 alternatives.")
+        } else {
+            None
+        }
+    }
+}
+
+impl Rules {
+    pub(super) fn invalid(&self) -> bool {
+        [&self.general, &self.research, &self.writer].iter().any(|rule| rule.error().is_some())
+    }
 }
 
 impl Model {
@@ -79,7 +97,14 @@ impl Policy {
                 vec![
                     html_escape(&model.name),
                     html_escape(&model.provider),
-                    if model.local { "Local · Firm" } else { "External · Personal account" }.into(),
+                    if model.local && model.provider == "Local" {
+                        "Firm"
+                    } else if model.local {
+                        "Local · Firm"
+                    } else {
+                        "External · Personal account"
+                    }
+                    .into(),
                     if model.eligible {
                         state_html("Eligible", Icon::Check, Tone::Good)
                     } else {
@@ -120,15 +145,18 @@ impl Policy {
             let help = if label == "Research" { "<div>Local only</div>" } else { "" };
             let picker =
                 format!(r#"<select aria-label="{label} default" name="{name}" required>{missing}<option value="off">Off</option>{options}</select>"#);
+            let error = rule.error();
+            let open = if error.is_some() { " open" } else { "" };
             let choices = if overrides.is_empty() {
                 "No eligible model".into()
             } else {
                 format!(
-                    r#"<details class="reveal"><summary aria-label="{label} alternatives">Alternatives ({})</summary>{overrides}</details>"#,
+                    r#"<details class="reveal"{open}><summary aria-label="{label} alternatives">Alternatives ({})</summary><fieldset><legend>{label} alternatives</legend>{overrides}</fieldset></details>"#,
                     rule.alternatives.len()
                 )
             };
-            vec![format!("{label}{help}"), picker, choices]
+            let problem = error.map(|reason| Message::bad(&format!("{label}: {reason}")).to_string()).unwrap_or_default();
+            vec![format!("{label}{help}"), picker, format!("{problem}{choices}")]
         });
         let tasks = table("tasks", &[Column::Name("Task"), Column::Fact("Default model"), Column::Fact("Staff overrides")], rows);
         let save = Button::main("Save task policy").submit();
@@ -154,4 +182,23 @@ pub(super) fn example() -> Policy {
         writer: Rule { default: Some(first.id.clone()), alternatives: vec![] },
     };
     Policy { revision: "a".repeat(64), configured: true, models: vec![first, second], rules }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excessive_alternatives_remain_visible_for_correction() {
+        let mut policy = example();
+        for n in 3..19 {
+            let id = format!("{n:064x}");
+            policy.rules.general.alternatives.push(id.clone());
+            policy.models.push(Model { id, provider: "Local".into(), name: format!("model-{n}"), local: true, eligible: true });
+        }
+        assert!(policy.rules.invalid());
+        let html = policy.render().unwrap();
+        assert!(html.contains("General: Select at most 16 alternatives."));
+        assert_eq!(html.matches(" checked").count(), 17);
+    }
 }

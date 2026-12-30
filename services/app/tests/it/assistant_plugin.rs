@@ -592,6 +592,8 @@ async fn personal_ai_connections() {
     }
     assert_eq!(ask(&app, "/app/settings/ai", "action=set_limit&limit=1.25", &origin).await.0, 303);
     assert_eq!(calls.lock().unwrap().iter().rev().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
+    let (_, reloaded) = ask(&app, "/app/settings/ai", "", &origin).await;
+    assert!(reloaded.contains(r#"aria-describedby="limit-help" value="1.25""#));
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 200);
     bad_models.store(true, Ordering::SeqCst);
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 502);

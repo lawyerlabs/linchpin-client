@@ -543,6 +543,13 @@ fn missing(shell: &Shell) -> Response {
 const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
 const SHELL_JS: &str = include_str!("../assets/shell.js");
+// Browser chrome needs literal colours even though the page uses CSS variables.
+static CANVAS_COLOURS: std::sync::LazyLock<[&str; 2]> = std::sync::LazyLock::new(|| {
+    let mut colours = include_str!("../../../assets/browser-tokens.css")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("--surface-canvas: ")?.split_once(';').map(|(value, _)| value));
+    [colours.next().expect("light canvas"), colours.next().expect("dark canvas")]
+});
 const SHELL_CSS: &str = concat!(include_str!("../../../assets/browser-tokens.css"), "\n", include_str!("../assets/shell.css"));
 const OFFLINE: &str = include_str!("../assets/offline.html");
 const BRAND_MARK: &str = include_str!("../assets/linchpin-favicon.svg");
@@ -2403,6 +2410,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         "draft-item" => tool_strip(false, app_tools),
         _ => String::new(),
     };
+    let [light_canvas, dark_canvas] = *CANVAS_COLOURS;
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
@@ -2412,8 +2420,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <title>{title} — Linchpin</title>\
              <link rel=\"icon\" href=\"/app/linchpin-favicon.svg\" type=\"image/svg+xml\">\
              <link rel=\"manifest\" href=\"/app/manifest.webmanifest\">\
-             <meta name=\"theme-color\" content=\"#f4f6f8\">\
-             <meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">\
+             <meta name=\"theme-color\" content=\"{light_canvas}\">\
+             <meta name=\"theme-color\" content=\"{dark_canvas}\" media=\"(prefers-color-scheme: dark)\">\
              <link rel=\"stylesheet\" href=\"/app/shell.css\">\
              <script src=\"/app/shell.js\" defer></script></head><body>\
              <a class=\"skip\" href=\"#main\">Skip to content</a>\

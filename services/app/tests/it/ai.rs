@@ -596,6 +596,12 @@ data: [DONE]
     for invalid in [form.replace("&confirm=yes", ""), form.replace("research=off", "research=off&research=off"), format!("{form}&extra=1")] {
         assert_eq!(private_admin_http(app.clone(), path, "POST", &browser, &invalid).await.0, StatusCode::BAD_REQUEST);
     }
+    assert!(summary.contains("Fixed test model: sample"));
+    let invalid = form.replace("research=off", &format!("research=off&research_allow={id}"));
+    let (code, recovery) = private_admin_http(app.clone(), path, "POST", &browser, &invalid).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(recovery.contains("Research: Choose a default") && recovery.contains(r#"class="reveal" open"#));
+    assert_eq!(recovery.matches(&format!(r#"<option value="{id}" selected"#)).count(), 2);
     assert_eq!(private_admin_http(app.clone(), path, "POST", &browser, &form).await.0, StatusCode::OK);
     assert_eq!(private_admin_http(app.clone(), path, "POST", &browser, &form).await.0, StatusCode::CONFLICT);
     let (_, saved) = private_admin_http(app.clone(), "/app/admin/ai", "GET", &browser, "").await;

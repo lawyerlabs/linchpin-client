@@ -129,10 +129,18 @@ impl Thread {
     pub(super) fn task_picker(&self, fields: &str) -> String {
         let Some(tasks) = &self.tasks else { return String::new() };
         let active = self.pin.as_ref().and_then(|pin| tasks.find(pin));
+        let current = active.map_or_else(|| "This task is unavailable. Check your connection or ask an administrator.".into(), Choice::title);
         let mut options = String::new();
+        let mut has_enabled = false;
+
         for (index, c) in tasks.choices.iter().enumerate() {
-            let selected = if self.pin.as_ref().is_some_and(|p| c.matches(p)) { " selected" } else { "" };
+            // The current destination is already shown above; do not offer it again.
+            if self.pin.as_ref().is_some_and(|p| c.matches(p)) {
+                continue;
+            }
             let disabled = if c.available { "" } else { " disabled" };
+            has_enabled |= c.available;
+            let required = if c.available { " required" } else { "" };
             let hint = if !c.available {
                 " · Connection required"
             } else if c.default {
@@ -140,17 +148,17 @@ impl Thread {
             } else {
                 ""
             };
-            options += &format!(r#"<option value="{index}"{selected}{disabled}>{}{hint}</option>"#, c.title());
+            options +=
+                &format!(r#"<p><label><input type="radio" name="choice" value="{index}"{disabled}{required}> {}{hint}</label></p>"#, c.title());
         }
-        let current = active.map_or_else(|| "This task is unavailable. Check your connection or ask an administrator.".into(), Choice::title);
-        if tasks.choices.is_empty() || (tasks.choices.len() == 1 && active.is_some()) {
+        if !has_enabled {
             return format!("<p>{current}</p>");
         }
         let change = Button::soft("Switch task").sends("action", "switch_task");
         format!(
             r#"<p>{current}</p><form method="post" action="{PANEL}">{fields}<input type="hidden" name="source" value=""><input type="hidden" name="question" value="">
-        <label>Task and model <select name="choice" required>{options}</select></label>
-        <p>Switch back to resume this chat. Unsent text will be lost.</p>{change}</form>"#
+        <details class="reveal"><summary>Change task and model</summary><fieldset><legend>Task and model</legend>{options}</fieldset>
+        <p>Switch back to resume this chat. Unsent text will be lost.</p>{change}</details></form>"#
         )
     }
 }
