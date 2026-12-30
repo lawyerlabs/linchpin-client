@@ -4,7 +4,7 @@ use super::{
     ai::dollars,
     assistant_plugin::{credential, firm_id, package_active},
     icons::{Icon, Tone, state_html},
-    ui::{Button, Column, Message, field, table},
+    ui::{Button, Column, Message, table},
 };
 use crate::{
     assistant::TestAccess,
@@ -217,7 +217,7 @@ impl Local {
         }
         let options =
             self.models.iter().map(|s| format!("<option{}>{s}</option>", if *s == self.selected { " selected" } else { "" })).collect::<String>();
-        let model = field("local-model", "Local model", &format!(r#"<select id="local-model" name="model">{options}</select>"#), "");
+        let model = format!(r#"<div><label for="local-model">Local model</label><select id="local-model" name="model">{options}</select></div>"#);
         Some(form("select_model", &format!(r#"<input type="hidden" name="current" value="{}">{model}"#, self.selected), Button::soft("Save model")))
     }
 }
@@ -360,7 +360,7 @@ impl Summary {
                 None => String::new(),
             };
             let status = state_html("Local model configured.", Icon::Check, Tone::Good);
-            body.push_str(&format!(r#"{status}<div class="product-actions">{selector}{}</div><p>The test sends fixed text to the saved model. Changing models ends active conversations.</p>"#, test_form()));
+            body.push_str(&format!(r#"{status}<div class="list-filter">{selector}{}</div><p>The test sends fixed text to the saved model. Changing models ends active conversations.</p>"#, test_form()));
         } else {
             body.push_str(&state_html("No local model is configured", Icon::Info, Tone::Plain));
         }
@@ -422,14 +422,17 @@ impl Cloud {
                 state_html("Disconnected", Icon::Info, Tone::Plain)
             };
             let cap = |id, label, name, value| {
-                field(id, label, &format!(r#"<input id="{id}" required name="{name}" inputmode="decimal" value="{}">"#, dollars(value)), "")
+                format!(
+                    r#"<div><label for="{id}">{label}</label><input id="{id}" required name="{name}" inputmode="decimal" value="{}"></div>"#,
+                    dollars(value)
+                )
             };
             let firm = cap("firm-cap", "Firm cap (USD)", "firm", price.firm_limit_nusd);
             let staff = cap("staff-cap", "Staff cap (USD)", "staff", price.staff_limit_nusd);
             let fields = format!(r#"<input type="hidden" name="control" value="{control}">{firm}{staff}"#);
             let save = form("connect", &fields, Button::main(if connected { "Save caps" } else { "Connect provider" }));
             let remove = if connected { form("review_disconnect", "", Button::danger("Disconnect provider")) } else { String::new() };
-            body.push_str(&format!(r#"{status}<p>Caps cover cumulative spending. Reconnect after the server credential changes.</p><div class="product-actions">{save}{remove}</div>"#));
+            body.push_str(&format!(r#"{status}<p>Caps cover cumulative spending. Reconnect after the server credential changes.</p><div class="list-filter">{save}{remove}</div>"#));
         } else {
             body.push_str(&format!("<p>Firm cap {} · Staff cap {}</p>", usd(price.firm_limit_nusd), usd(price.staff_limit_nusd)));
         }
