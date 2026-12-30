@@ -148,13 +148,13 @@ pub(crate) fn empty(html: &str) -> String {
 
 /// Dense comparisons retain their column order at every width. Other apps can
 /// emit the same HTML without depending on this crate.
-#[cfg(any(test, feature = "catalog"))]
 pub(crate) mod data {
     use super::html_escape;
     use std::fmt::Write;
 
     pub(crate) enum Column<'a> {
         Text(&'a str),
+        #[cfg(any(test, feature = "catalog"))]
         Number(&'a str),
     }
 
@@ -165,22 +165,21 @@ pub(crate) mod data {
         let mut html = format!(
             r#"<div class="data-frame"><div class="data-scroll" role="region" aria-labelledby="{label}" tabindex="0"><table class="data-table" aria-labelledby="{label}"><thead><tr>"#
         );
-        let number = r#" class="data-number""#;
-        for column in &columns {
-            let (title, class) = match column {
-                Column::Text(title) => (title, ""),
-                Column::Number(title) => (title, number),
-            };
+        let columns = columns.map(|column| match column {
+            Column::Text(title) => (title, ""),
+            #[cfg(any(test, feature = "catalog"))]
+            Column::Number(title) => (title, r#" class="data-number""#),
+        });
+        for (title, class) in columns {
             write!(html, r#"<th scope="col"{class}>{}</th>"#, html_escape(title)).unwrap();
         }
         html.push_str("</tr></thead><tbody>");
         for row in rows {
             html.push_str("<tr>");
-            for (at, (column, cell)) in columns.iter().zip(row).enumerate() {
+            for (at, ((_, class), cell)) in columns.iter().zip(row).enumerate() {
                 if at == 0 {
                     write!(html, r#"<th scope="row">{cell}</th>"#).unwrap();
                 } else {
-                    let class = if matches!(column, Column::Number(_)) { number } else { "" };
                     write!(html, "<td{class}>{cell}</td>").unwrap();
                 }
             }
