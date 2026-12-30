@@ -382,6 +382,10 @@ async fn organize_private_copy(app: &Router, origin: &str, identity: &Actor) -> 
     let (status, organized) = ask(app, COPIES, &format!("command=organize&{named_ref}&folder=Synthetic+folder"), origin).await;
     assert_eq!(status, 200);
     assert!(organized.contains("Synthetic folder"));
+    let filter = format!("{search}&folder=Synthetic+folder");
+    assert!(ask(app, COPIES, &filter, origin).await.1.contains("Synthetic name"));
+    assert!(ask(app, COPIES, &format!("{search}&folder=Synthetic"), origin).await.1.contains("No matching conversations"));
+    assert_eq!(ask(app, COPIES, &format!("{search}&folder=%0A"), origin).await.0, 400);
     let reference = format!("source=agreement-v1-p2&id={id}&revision={}", field(&organized, "revision"));
     assert!(!found.contains(ANSWER), "list must not disclose transcript");
     *identity.0.lock().unwrap() = "22222222222222222222222222222222".into();

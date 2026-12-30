@@ -84,12 +84,35 @@ struct Request<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action<'a> {
-    Browse { query: &'a str },
-    Rename { id: &'a str, revision: i64, title: &'a str },
-    Organize { id: &'a str, revision: i64, folder: Option<&'a str> },
-    Save { id: &'a str, expected: Option<i64>, revision: u64 },
-    Delete { id: &'a str, revision: i64 },
-    Restore { id: &'a str, revision: i64, mode: Mode },
+    Browse {
+        query: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder: Option<&'a str>,
+    },
+    Rename {
+        id: &'a str,
+        revision: i64,
+        title: &'a str,
+    },
+    Organize {
+        id: &'a str,
+        revision: i64,
+        folder: Option<&'a str>,
+    },
+    Save {
+        id: &'a str,
+        expected: Option<i64>,
+        revision: u64,
+    },
+    Delete {
+        id: &'a str,
+        revision: i64,
+    },
+    Restore {
+        id: &'a str,
+        revision: i64,
+        mode: Mode,
+    },
 }
 
 #[derive(Serialize)]
@@ -162,10 +185,10 @@ impl Access<'_> {
         result
     }
 
-    async fn list(&self, thread: &Thread, source: &str, query: &str) -> Result<Vec<Copy>, Code> {
-        let action = Action::Browse { query };
+    async fn list(&self, thread: &Thread, source: &str, query: &str, folder: Option<&str>) -> Result<Vec<Copy>, Code> {
+        let action = Action::Browse { query, folder };
         let copies: Vec<Copy> = self.call(&thread.id, source, action).await?;
-        if copies.len() > 512 || copies.iter().any(|copy| !copy.valid()) {
+        if copies.len() > 512 || copies.iter().any(|copy| !copy.valid() || folder.is_some_and(|f| copy.folder.as_deref().unwrap_or("") != f)) {
             return Err(Code::BAD_GATEWAY);
         }
         Ok(copies)
@@ -200,8 +223,8 @@ pub(super) async fn open(State(state): State<AppState>, Extension(gateway): Exte
             profile_id: thread.profile_id.clone(),
         };
         let source = thread.source.as_deref().or_else(|| sources().next().map(|(id, _)| id)).ok_or(Code::SERVICE_UNAVAILABLE)?;
-        let copies = access.list(&thread, source, "").await?;
-        Ok(collection(source, "", &copies, ""))
+        let copies = access.list(&thread, source, "", None).await?;
+        Ok(collection(source, "", None, &copies, ""))
     }
     .await;
     result.unwrap_or_else(unavailable)
@@ -254,7 +277,11 @@ async fn apply(access: &Access<'_>, thread: &mut Thread, form: Submission) -> Re
             if query.len() > 128 || query.chars().any(char::is_control) {
                 return Err(Code::BAD_REQUEST);
             }
-            Ok(collection(source, query, &access.list(thread, source, query).await?, ""))
+            let folder = if matches!(form.command, Command::Search) { form.folder.as_deref() } else { None };
+            if folder.is_some_and(|f| !f.is_empty() && !valid_label(f)) {
+                return Err(Code::BAD_REQUEST);
+            }
+            Ok(collection(source, query, folder, &access.list(thread, source, query, folder).await?, ""))
         }
         Command::Rename | Command::Organize => {
             let (id, revision) = copy_ref(&form)?;
@@ -274,13 +301,13 @@ async fn apply(access: &Access<'_>, thread: &mut Thread, form: Submission) -> Re
             if let Some(copy) = thread.copy.as_mut().filter(|copy| copy.id == id && copy.revision == revision) {
                 copy.revision = updated.revision;
             }
-            Ok(collection(source, "", &access.list(thread, source, "").await?, "Conversation updated."))
+            Ok(collection(source, "", None, &access.list(thread, source, "", None).await?, "Conversation updated."))
         }
         Command::Save => save(access, thread, &form).await,
         Command::ConfirmDelete | Command::Delete => {
             let (id, revision) = copy_ref(&form)?;
             if matches!(form.command, Command::ConfirmDelete) {
-                let copies = access.list(thread, source, "").await?;
+                let copies = access.list(thread, source, "", None).await?;
                 let copy = copies.iter().find(|copy| copy.id == id && copy.revision == revision).ok_or(Code::CONFLICT)?;
                 let confirmation = opaque_id()?;
                 let response = confirm_delete(source, copy, &confirmation);
@@ -304,7 +331,7 @@ async fn apply(access: &Access<'_>, thread: &mut Thread, form: Submission) -> Re
             if let Some(replacement) = replacement {
                 thread.copy_id = replacement;
             }
-            Ok(collection(source, "", &access.list(thread, source, "").await?, "Saved copy deleted."))
+            Ok(collection(source, "", None, &access.list(thread, source, "", None).await?, "Saved copy deleted."))
         }
         Command::Resume | Command::Branch | Command::Regenerate => restore(access, thread, &form).await,
     }
@@ -390,7 +417,7 @@ pub(super) fn controls(thread: &Thread) -> String {
     format!("<section aria-label=\"Private copies\">{save}<p><a href=\"{PATH}\">Saved conversations</a></p></section>")
 }
 
-fn collection(source: &str, query: &str, copies: &[Copy], notice: &str) -> Response {
+fn collection(source: &str, query: &str, folder: Option<&str>, copies: &[Copy], notice: &str) -> Response {
     let search = Button::main("Search conversations").sends("command", "search");
     let list = Button::soft("Show all conversations").sends("command", "list");
     let fields = format!(
@@ -398,8 +425,19 @@ fn collection(source: &str, query: &str, copies: &[Copy], notice: &str) -> Respo
         hidden("source", source),
         html_escape(query)
     );
+    let fields = match folder {
+        Some(value) => {
+            let label = if value.is_empty() { "No folder" } else { value };
+            format!("<p>Searching in {}</p>{fields}{}", html_escape(label), hidden("folder", value))
+        }
+        None => fields,
+    };
     let contents = if copies.is_empty() {
-        if query.is_empty() { "<p>No saved conversations in this space.</p>".to_owned() } else { "<p>No matching conversations.</p>".to_owned() }
+        if query.is_empty() && folder.is_none() {
+            "<p>No saved conversations in this space.</p>".to_owned()
+        } else {
+            "<p>No matching conversations.</p>".to_owned()
+        }
     } else {
         let mut groups: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
         for copy in copies {
@@ -407,18 +445,25 @@ fn collection(source: &str, query: &str, copies: &[Copy], notice: &str) -> Respo
         }
         groups
             .into_iter()
-            .map(|(folder, copies)| {
-                let name = if folder.is_empty() { "No folder" } else { folder };
+            .map(|(group, copies)| {
+                let name = if group.is_empty() { "No folder" } else { group };
+                let filter = if folder.is_none() {
+                    let fields = hidden("source", source) + &hidden("folder", group) + &hidden("query", query);
+                    form(&fields, &Button::quiet("Filter to this folder").sends("command", "search").to_string())
+                } else {
+                    String::new()
+                };
                 let rows: String = copies.into_iter().map(copy_row).collect();
-                format!("<section><h2>{}</h2><ol>{rows}</ol></section>", html_escape(name))
+                format!("<section><h2>{}</h2>{filter}<ol>{rows}</ol></section>", html_escape(name))
             })
             .collect()
     };
+    let limit = if copies.len() == 512 { "<p>Showing up to 512 conversations. Refine your search to find more.</p>" } else { "" };
     let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
     frame(
         Code::OK,
         &format!(
-            "<h1>Saved conversations</h1>{notice}{}{contents}<p><a href=\"{PANEL}\">Back to Assistant chat</a></p>",
+            "<h1>Saved conversations</h1>{notice}{}{limit}{contents}<p><a href=\"{PANEL}\">Back to Assistant chat</a></p>",
             form(&fields, &format!("{search}{list}"))
         ),
     )
