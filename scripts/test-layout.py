@@ -9,17 +9,31 @@ parser.add_argument("--origin", default="http://127.0.0.1:4173")
 args = parser.parse_args()
 
 layout = """(() => {
-  const client = document.querySelector('#client');
+  const select = document.querySelector('#client');
+  const client = document.querySelector('[role=combobox]');
   const date = document.querySelector('input[type=date]');
   const reference = document.querySelector('#reference');
   const row = client.closest(".field-row").getBoundingClientRect();
   const boxes = [client, reference, date].map(el => el.getBoundingClientRect());
+  function type(value) {
+    client.value = value;
+    client.dispatchEvent(new Event("input", {bubbles:true}));
+  }
+  function press(key) { client.dispatchEvent(new KeyboardEvent("keydown", {key})); }
+  type("harbor");
+  const filtered = document.querySelectorAll("[role=option]").length === 2;
+  press("ArrowDown"); press("ArrowDown"); press("Enter");
+  const chosen = new FormData(select.form).get("client") === "harbor-pine-south" && client.checkValidity();
+  type("unknown");
+  const cleared = !client.checkValidity() && !select.value;
+  type("pine"); press("Escape");
   return {
+    filtered, chosen, cleared, closed: client.getAttribute("aria-expanded") === "false",
     contained: boxes.every(b => b.left >= row.left - 1 && b.right <= row.right + 1),
     separate: boxes.every((a,i) => boxes.slice(i+1).every(b => a.right <= b.left || a.bottom <= b.top)),
     aligned: row.width < 800 || (boxes.every(b => Math.abs(b.top - boxes[0].top) < 2) && boxes[2].width < boxes[0].width),
     labelled: [client, date, reference].every(el => el.labels.length),
-    options: client.options.length >= 8,
+    options: select.options.length >= 8,
     fits: document.documentElement.scrollWidth <= innerWidth + 1,
   };
 })()"""

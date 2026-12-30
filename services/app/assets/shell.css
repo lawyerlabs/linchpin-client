@@ -788,3 +788,10 @@ button.workspace-item:hover { background: var(--state-hover); }
   #convert-pdf:has(.product-tools:not([hidden])) :is(#convert-original, #convert-no-picture, #convert-zoom, #convert-smaller, #convert-larger) { display: none; }
   #convert-pdf:has(.product-tools:not([hidden])) .product-preview { flex: none; min-height: 0; }
 }
+
+select[data-combobox][hidden] { display: none; }
+:is([data-combobox], label:has([data-combobox])) + [role=listbox] { max-height: 14rem; overflow: auto; background: var(--surface-page); border: 1px solid var(--line-border); border-radius: var(--radius-surface); }
+:is([data-combobox], label:has([data-combobox])) + [role=listbox] > * { padding: 8px; cursor: pointer; overflow-wrap: anywhere; }
+:is([data-combobox], label:has([data-combobox])) + [role=listbox] > :hover { background: var(--state-hover); }
+:is([data-combobox], label:has([data-combobox])) + [role=listbox] > [aria-selected=true] { font-weight: 600; }
+:is([data-combobox], label:has([data-combobox])) + [role=listbox] > [data-active] { background: var(--state-selected); color: var(--text-on-selected); }

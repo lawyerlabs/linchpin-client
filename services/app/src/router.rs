@@ -542,7 +542,7 @@ fn missing(shell: &Shell) -> Response {
 
 const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
-const SHELL_JS: &str = include_str!("../assets/shell.js");
+const SHELL_JS: &str = concat!(include_str!("../assets/choices.js"), "\n", include_str!("../assets/shell.js"));
 // Browser chrome needs literal colours even though the page uses CSS variables.
 static CANVAS_COLOURS: std::sync::LazyLock<[&str; 2]> = std::sync::LazyLock::new(|| {
     let mut colours = include_str!("../../../assets/browser-tokens.css")
