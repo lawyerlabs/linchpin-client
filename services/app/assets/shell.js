@@ -1126,6 +1126,24 @@
     var pages = root.querySelector('#convert-page-list');
     if (pages) { previewNavigator(pages); }
   }
+  // Keep the scroll hints and keyboard focus clear of the pinned cells.
+  function dataTables(root) {
+    root.querySelectorAll('.data-scroll').forEach(function (region) {
+      var table = region.querySelector('.data-table');
+      function edges() {
+        region.toggleAttribute('data-more-left', region.scrollLeft > 0);
+        region.toggleAttribute('data-more-right', region.scrollLeft + region.clientWidth < region.scrollWidth - 1);
+      }
+      var resize = new ResizeObserver(function () {
+        region.style.scrollPadding = (table.tHead.offsetHeight + 6) + 'px 8px 6px ' + (table.rows[0].cells[0].offsetWidth + 6) + 'px';
+        edges();
+      });
+      resize.observe(region);
+      resize.observe(table);
+      region.addEventListener('scroll', edges, {passive: true});
+    });
+  }
+  dataTables(document);
   productTabs(document);
   productPanels(document);
   signContext(document);
@@ -1498,7 +1516,7 @@
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
+        if (!saved) { dataTables(main); productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
         transcripts(main);
         swapped = true;
         current = path;

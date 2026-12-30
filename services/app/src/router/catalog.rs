@@ -148,6 +148,37 @@ fn editable() -> String {
     format!("<h3 id=\"c-lawyers\">Lawyers</h3>{}", edit_table("c-lawyers", &columns, rows))
 }
 
+fn data_table() -> String {
+    use super::ui::data::{
+        Column::{Number, Text},
+        table,
+    };
+    let columns =
+        [Text("Matter"), Text("Responsible lawyer"), Text("Last entry"), Number("Hours"), Number("Rate"), Number("Amount"), Number("Adjustment")];
+    let rows = [
+        ("Lease renewal", "Harper Bell", "Dec 18", "12.50", "240.00", "3,000.00"),
+        ("Estate planning", "Quinn Reyes", "Dec 17", "4.25", "320.00", "1,360.00"),
+        ("Purchase agreement", "Alexandra Montgomery", "Dec 16", "32.75", "400.00", "13,100.00"),
+        ("Mediation", "Harper Bell", "Dec 15", "3.00", "240.00", "720.00"),
+        ("Title review", "Quinn Reyes", "Dec 14", "1.50", "320.00", "480.00"),
+        ("Contract review", "Alexandra Montgomery", "Dec 13", "2.00", "400.00", "800.00"),
+        ("Refinancing", "Harper Bell", "Dec 12", "5.75", "240.00", "1,380.00"),
+        ("Trust review", "Quinn Reyes", "Dec 11", "7.00", "320.00", "2,240.00"),
+        ("Closing", "Harper Bell", "Dec 10", "6.25", "240.00", "1,500.00"),
+    ]
+    .map(|(matter, lawyer, date, hours, rate, amount)| {
+        let edit = format!(r#"<input aria-label="Adjustment for {matter}" inputmode="decimal" size="8" value="0.00">"#);
+        [matter.into(), lawyer.into(), date.into(), hours.into(), rate.into(), amount.into(), edit]
+    });
+    format!(
+        r#"<h3 id="c-work">Work by matter (CAD)</h3>{}<h3>Empty</h3>{}<h3>Loading</h3>{}<h3>Error</h3>{}"#,
+        table("c-work", columns, rows),
+        empty("No entries for this period. Choose another period to see work."),
+        Message::info("Loading entries…"),
+        Message::bad("Entries could not be loaded. Check your connection and try again.")
+    )
+}
+
 fn rows() -> String {
     format!(
         "<ul class=\"rows\"><li class=\"row sign-recip-row\"><span class=\"avatar\" aria-hidden=\"true\">HB</span>\
@@ -201,6 +232,12 @@ fn parts() -> Vec<Part> {
                 "action-label", "row-edit", "row-editor", "list-head", "list-filter", "list-sort", "search-box",
             ],
             list(),
+        ),
+        part(
+            "Scrollable data table",
+            "Keep the first column and headings in view. Scroll to compare values or edit an adjustment.",
+            &["data-frame", "data-scroll", "data-table", "data-number"],
+            data_table(),
         ),
         part(
             "Rows in a panel",

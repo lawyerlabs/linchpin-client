@@ -122,6 +122,23 @@ Stack elements only when space, readability or accessibility requires it.
 - **Edit** in a row opens the fields below that row. The form around the list still has one save.
 - An empty list says what is missing and what makes it appear.
 
+### Scrollable data tables
+
+Use a scrollable data table when people compare values across rows and need the column headings to stay in view.
+Keep simple lists and short label/value pairs in responsive rows. Give the identifying column a short, readable name.
+Keep the most important value close to it. Preserve signs, currency, units and every displayed digit.
+
+- Use a named, keyboard-focusable region. Only the table scrolls. Show an edge shadow in each direction with more columns.
+- Keep the first column and header visible. Use a row heading for each item and column headings for the values.
+- Align numbers on the right with tabular figures. The caller formats the values and owns calculations and validation.
+- Give each editable field a name that identifies both its row and its column. Keep it visible when tabbing or scrolling.
+- Replace unavailable data with the appropriate empty, loading or error message. Do not put an empty scroller in the tab order.
+
+The catalogue example uses `ui::data::table`. Services that supply their own HTML can use the same structure.
+Inside `.data-frame`, put a `.data-scroll` region with `tabindex="0"` and a native `table.data-table`.
+Label both from the same visible heading. Use `thead`, `tbody`, scoped headings and `.data-number` on numeric headings
+and cells. A row has one cell per column. Never apply list rearrangement or whole-row navigation to an editable table.
+
 ### Type and icons
 
 - The typeface is Geist, served by the app. The title is 24 px on a list and 20 px above an open item. Text is 14 or
