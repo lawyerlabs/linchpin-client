@@ -391,6 +391,7 @@ fn members_error(e: AuthError, shell: &Shell) -> Response {
 
 #[derive(Deserialize)]
 pub struct DoneQuery {
+    from: Option<String>,
     done: Option<String>,
 }
 
@@ -419,7 +420,8 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
     };
     let (policy_state, policy_action, policy_next) = if strict { ("On", "Turn off", "0") } else { ("Off", "Turn on", "1") };
 
-    let status_msg = done_html(q.done.as_deref());
+    let from = From::read(q.from.as_deref());
+    let status_msg = done_html(q.done.as_deref()) + &from.back("people");
 
     let email_warning = super::sign_in_email_warning(super::read_mail_status(&s).await.as_ref());
 
@@ -437,7 +439,7 @@ pub async fn list(State(s): State<AppState>, headers: HeaderMap, Query(q): Query
          <p>Strict new-device policy: <strong>{policy_state}</strong>.</p>\
          <p><a href=\"/app/admin/people/policy/confirm?enabled={policy_next}\">{policy_action} strict new-device policy</a></p>\
          </section>",
-        add = add_form(s.mail_on(), From::Page)
+        add = add_form(s.mail_on(), from)
     );
     page(StatusCode::OK, "People", "/app/admin/people", &shell, &body)
 }
@@ -542,12 +544,7 @@ fn member_table(label: &str, members: &[Member], invites: &[MemberInvite]) -> St
     table(label, &[Column::Name("Name"), Column::Detail("Email"), Column::Fact("Role"), Column::State("State")], rows)
 }
 
-/// The members, for Get started.
-pub(super) async fn summary(s: &AppState, members: &[Member]) -> String {
-    format!("<h3 id=\"h-team\">People in Linchpin</h3>{}", member_table("h-team", members, &invites(s).await))
-}
-
-pub(super) fn add_form(mail_on: bool, from: From) -> String {
+fn add_form(mail_on: bool, from: From) -> String {
     let invite = if mail_on {
         "<p><label><input type=\"checkbox\" name=\"invite\" value=\"1\" checked> Send an email invitation</label></p>\
          <p class=\"muted\">The person must already be on your Tailscale network. The email tells them how to sign in.</p>"
@@ -745,7 +742,7 @@ pub async fn record(State(s): State<AppState>, Path(user_id): Path<String>, head
     let name_e = html_escape(&member.display_name);
     let email_e = html_escape(&member.email);
 
-    let share_section = share_section(s.share_management.clone(), &token, &user_id, &id_e).await;
+    let share_section = share_section(s.share_management.clone(), &token, &user_id, &id_e, From::read(q.from.as_deref())).await;
 
     let role_section = role_section(member.is_admin, &id_e, &name_e);
     let invite_section = invite_section(&s, &token, &admin, &member, &id_e).await;
@@ -849,16 +846,18 @@ fn passkeys_section(passkeys: &[MemberPasskey], id_e: &str) -> String {
 }
 
 /// A failed Share read must not hide the rest of the member page.
-async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, user_id: &str, id_e: &str) -> String {
+async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, user_id: &str, id_e: &str, from: From) -> String {
+    let back = from.back("sharing");
+    let origin = if from == From::Onboarding { "&amp;from=onboarding" } else { "" };
     let content = match share {
         None => Message::info("Share sender management is not configured.").to_string(),
         Some(share) => match owned_sender(share.clone(), token, user_id, None).await {
             Err(_) => Message::info("Share sender management is unavailable. Auth member data remains available.").to_string(),
             Ok(None) => format!(
-                "<p>This member is not a Share sender.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=add\">Add Share sender</a></p>"
+                "<p>This member is not a Share sender.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=add{origin}\">Add Share sender</a></p>"
             ),
             Ok(Some(sender)) if sender.disabled_at.is_some() => format!(
-                "<p>Share sender is <strong>Disabled</strong>.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=enable&amp;sender_id={}\">Enable Share sender</a></p>",
+                "<p>Share sender is <strong>Disabled</strong>.</p><p><a href=\"/app/admin/people/{id_e}/share/sender/confirm?action=enable{origin}&amp;sender_id={}\">Enable Share sender</a></p>",
                 html_escape(&sender.sender_id)
             ),
             Ok(Some(sender)) => {
@@ -877,7 +876,7 @@ async fn share_section(share: Option<Arc<dyn ShareManagement>>, token: &str, use
             }
         },
     };
-    format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2>{content}</section>")
+    format!("<section class=\"card\" aria-labelledby=\"h-share\"><h2 id=\"h-share\">Share</h2>{back}{content}</section>")
 }
 
 fn share_device_table(devices: &[ShareDevice], id_e: &str) -> String {
@@ -1356,6 +1355,7 @@ pub async fn recovery(State(s): State<AppState>, Path(user_id): Path<String>, he
 
 #[derive(Deserialize)]
 pub struct ShareSenderForm {
+    from: Option<String>,
     action: String,
     sender_id: Option<String>,
     confirm: Option<String>,
@@ -1420,6 +1420,7 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
     })
     .await;
     match result {
+        Ok(()) if From::read(form.from.as_deref()) == From::Onboarding => redirect("/app/admin/onboarding?done=share_sender_saved"),
         Ok(()) => redirect(&member_done(&user_id, "share_sender_saved")),
         Err(error) => share_error(error, &shell),
     }
@@ -1427,6 +1428,7 @@ pub async fn share_sender(State(s): State<AppState>, Path(user_id): Path<String>
 
 #[derive(Deserialize)]
 pub struct ShareSenderConfirmQuery {
+    from: Option<String>,
     action: Option<String>,
     sender_id: Option<String>,
 }
@@ -1494,7 +1496,12 @@ pub async fn share_sender_confirm(
     let user_e = html_escape(&user_id);
     let sender_e = html_escape(sender_id);
     let fields = format!("<input type=\"hidden\" name=\"action\" value=\"{action}\"><input type=\"hidden\" name=\"sender_id\" value=\"{sender_e}\">");
-    let form = confirm_form(&format!("/app/admin/people/{user_e}/share/sender"), &fields, &confirm, button, &format!("/app/admin/people/{user_e}"));
+    let from = From::read(query.from.as_deref());
+    let cancel = match from {
+        From::Page => format!("/app/admin/people/{user_e}"),
+        From::Onboarding => "/app/admin/onboarding?step=sharing#step-sharing".to_owned(),
+    };
+    let form = confirm_form(&format!("/app/admin/people/{user_e}/share/sender"), &(fields + from.field()), &confirm, button, &cancel);
     let sender_detail = if sender_e.is_empty() { String::new() } else { format!("<p>Share sender: <strong>{sender_e}</strong></p>") };
     let body = format!(
         "<h1>{heading}</h1>{}{sender_detail}<p>State: <strong>{transition}</strong></p><p>{effect}</p>{form}",

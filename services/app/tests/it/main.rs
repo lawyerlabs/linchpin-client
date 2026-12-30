@@ -761,6 +761,7 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
         ]
     );
     assert_eq!(read(optional), ["Signing", "Plugins", "Recording"].map(|title| row(title, "Not set up", false)));
+    assert!(!checklist.contains("<form") && !checklist.contains("data-auth-mail"));
     assert!(body.contains("0 of 4 steps done"));
     assert!(body.contains("It does not confirm that a service works."), "configuration must not look like verification");
     assert!(body.contains("href=\"/app/admin/onboarding\" aria-current=\"page\""), "the checklist must keep the settings navigation");
@@ -3638,8 +3639,9 @@ mod people {
         // The box is on, and the mail server refuses the message: the person is added, and the page says what happened.
         assert_eq!(to(app(Some(false)), ADD, NEW).await, "/app/admin/onboarding?done=member_invite_failed");
         let (_, body) = send(app(Some(false)), call("GET", "/app/admin/onboarding?done=member_invite_failed", "", None)).await;
-        assert!(body.contains("Member added, but the invitation was not sent.") && body.contains("Invite failed"));
-        assert!(body.contains("id=\"step-people\" open") && body.contains("name=\"invite\" value=\"1\" checked"));
+        assert!(body.contains("Member added, but the invitation was not sent.") && body.contains("id=\"step-people\" open"));
+        let (_, body) = send(app(Some(false)), call("GET", "/app/admin/people?from=onboarding", "", None)).await;
+        assert!(body.contains("Invite failed") && body.contains("name=\"invite\" value=\"1\" checked"));
         // Send again works.
         let (_, body) = send(app(Some(true)), call("GET", &member, "", None)).await;
         assert!(body.contains("Send again") && body.contains("Ada &lt;b&gt;") && !body.contains("Ada <b>"));
@@ -4639,6 +4641,28 @@ mod people {
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("Draft access cannot be read") && !body.contains("No Draft access."));
         assert!(body.contains("Sign links") && body.contains("bo@example.invalid") && body.contains("Recovery"));
+    }
+
+    #[tokio::test]
+    async fn setup_links_return_to_the_selected_step_and_ignore_external_origins() {
+        let fake = Arc::new(Fake::default());
+        let share = Arc::new(FakeShare { no_sender: Mutex::new(true), ..Default::default() });
+        let app = || state_with_share(true, &fake, share.clone());
+        for step in ["firm", "people", "email"] {
+            let (_, body) = send(app(), call("GET", &format!("/app/admin/{step}?from=onboarding"), "", None)).await;
+            let back = format!("/app/admin/onboarding?step={step}");
+            assert!(body.contains(&format!("{back}#step-{step}")));
+            let (_, start) = send(app(), call("GET", &back, "", None)).await;
+            assert!(start.contains(&format!("id=\"step-{step}\" open")));
+            let (_, ordinary) = send(app(), call("GET", &format!("/app/admin/{step}?from=https://bad.invalid"), "", None)).await;
+            assert!(!ordinary.contains("Back to setup") && !ordinary.contains("bad.invalid"));
+        }
+        let (_, body) = send(app(), call("GET", &format!("/app/admin/people/{UID}/share/sender/confirm?action=add&from=onboarding"), "", None)).await;
+        assert!(body.contains("/app/admin/onboarding?step=sharing#step-sharing") && body.contains("value=\"onboarding\""));
+        let post =
+            post_owned(&format!("/app/admin/people/{UID}/share/sender"), format!("action=add&from=onboarding&confirm={}", confirm_token(&body)));
+        let response = routes(app()).oneshot(post).await.unwrap();
+        assert_eq!(response.headers()[header::LOCATION], "/app/admin/onboarding?done=share_sender_saved");
     }
 
     #[tokio::test]

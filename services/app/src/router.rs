@@ -1384,7 +1384,8 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap, Query(q): Qu
     let warning = sign_in_email_warning(status.as_ref());
     let setting = mail_setting_html(&s, status.as_ref());
     let note = q.done.as_deref().and_then(mail_changed_message).map(|message| message.to_string()).unwrap_or_default();
-    let main = format!("<h1>Email</h1>{note}<section class=\"card\">{warning}{setting}</section>");
+    let back = firm_details::From::read(q.from.as_deref()).back("email");
+    let main = format!("<h1>Email</h1>{note}{back}<section class=\"card\">{warning}{setting}</section>");
     navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
 }
 

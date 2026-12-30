@@ -4,7 +4,7 @@
 
 use super::icons::Icon;
 use super::ui::{Button, Column, Editor, Message, action_label, edit_table, empty, field};
-use super::{Action, AppState, admin_gate, exact_origin, html_escape, navigation, onboarding, page, session_tag};
+use super::{Action, AppState, admin_gate, exact_origin, html_escape, navigation, page, session_tag};
 use super::{Shell, read_firm_name};
 use crate::firm_settings::{
     FirmDetails, FirmSettings, Lawyer, LawyerDraft, SettingsError, field_meta, validate_address, validate_firm_name, validate_lawyer,
@@ -250,6 +250,12 @@ impl From {
     pub(super) fn read(value: Option<&str>) -> Self {
         if value == Some("onboarding") { Self::Onboarding } else { Self::Page }
     }
+    pub(super) fn back(self, step: &str) -> String {
+        match self {
+            Self::Page => String::new(),
+            Self::Onboarding => format!(r#"<p><a href="/app/admin/onboarding?step={step}#step-{step}">Back to setup</a></p>"#),
+        }
+    }
     pub(super) fn field(self) -> &'static str {
         match self {
             Self::Page => "",
@@ -265,7 +271,7 @@ async fn read(s: &AppState) -> Result<FirmSettings, &'static str> {
 }
 
 /// The form with the saved values, or why it cannot open.
-pub(super) async fn saved_form(s: &AppState, from: From) -> String {
+async fn saved_form(s: &AppState, from: From) -> String {
     match read(s).await {
         Ok(settings) => form(&Values::shown(&settings), &Errors::new(), from),
         Err(why) => Message::warn(why).to_string(),
@@ -274,6 +280,7 @@ pub(super) async fn saved_form(s: &AppState, from: From) -> String {
 
 #[derive(serde::Deserialize)]
 pub(super) struct DoneQuery {
+    from: Option<String>,
     done: Option<String>,
 }
 
@@ -287,7 +294,8 @@ pub(super) async fn show(State(s): State<AppState>, headers: HeaderMap, Query(q)
         Some("removed") => Message::good("Lawyer removed.").to_string(),
         _ => String::new(),
     };
-    let body = note + &saved_form(&s, From::Page).await;
+    let from = From::read(q.from.as_deref());
+    let body = note + &from.back("firm") + &saved_form(&s, from).await;
     navigation(firm_page(&s, &token, StatusCode::OK, &body).await, &headers, &session_tag(&token))
 }
 
@@ -317,11 +325,8 @@ pub(super) async fn save(State(s): State<AppState>, headers: HeaderMap, Form(fie
     let from = From::read(fields.get("from").map(String::as_str));
     let typed = Values::typed(&fields);
     let answer = async |status, note: Message, values: &Values, errors: &Errors| {
-        let body = format!("{note}{}", form(values, errors, from));
-        match from {
-            From::Page => firm_page(&s, &token, status, &body).await,
-            From::Onboarding => onboarding::with_firm_form(&s, &token, &user, status, body).await,
-        }
+        let body = format!("{note}{}{}", from.back("firm"), form(values, errors, from));
+        firm_page(&s, &token, status, &body).await
     };
     let Some(store) = s.firm_settings.clone() else {
         return answer(StatusCode::SERVICE_UNAVAILABLE, Message::warn("Firm settings are not configured on this server."), &typed, &Errors::new())
