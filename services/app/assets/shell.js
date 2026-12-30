@@ -1641,6 +1641,36 @@
       buttons[target].focus();
     });
   }
+  function uploadSurface(root) {
+    const label = root.querySelector('.sign-drop-zone');
+    if (!label) return;
+    const files = label.querySelector('input[type=file]');
+    const dropZone = label.closest('.product-preview');
+    label.prepend(collectionIcon('M12 16V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4'));
+    function accepts(event) {
+      if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return false;
+      event.preventDefault();
+      const occupied = dropZone.querySelector('#sign-viewer, #share-file-view, #convert-file');
+      return !files.disabled && !files.hidden && label.getClientRects().length &&
+        (!occupied || occupied.hidden || label.contains(event.target));
+    }
+    function highlight(event) {
+      const active = accepts(event);
+      label.classList.toggle('is-dragging', Boolean(active));
+      if (active) event.dataTransfer.dropEffect = 'copy';
+    }
+    dropZone.addEventListener('dragenter', highlight);
+    dropZone.addEventListener('dragover', highlight);
+    dropZone.addEventListener('dragleave', event => {
+      if (!dropZone.contains(event.relatedTarget)) label.classList.remove('is-dragging');
+    });
+    dropZone.addEventListener('drop', event => {
+      label.classList.remove('is-dragging');
+      if (!accepts(event) || !event.dataTransfer.files.length) return;
+      files.files = event.dataTransfer.files;
+      files.dispatchEvent(new Event('change', {bubbles: true}));
+    });
+  }
   function signContext(root) {
     var overlay = root.querySelector('#sign-overlay');
     if (!overlay) { return; }
@@ -1668,33 +1698,13 @@
     new MutationObserver(placeStatus).observe(workspace, {attributes: true, attributeFilter: ['hidden']});
     var viewer = root.querySelector('#sign-viewer');
     var instruction = root.querySelector('#sign-empty-instruction');
-    var replace = root.querySelector('#sign-drop-replace');
-    function updateEmpty() { instruction.hidden = !viewer.hidden; replace.hidden = viewer.hidden; }
+    var fileAction = root.querySelector('[data-sign-drop] .sign-drop-link');
+    function updateEmpty() { instruction.hidden = !viewer.hidden; fileAction.textContent = viewer.hidden ? 'Choose a PDF' : 'Replace PDF'; }
     new MutationObserver(function () { updateTask(); updateEmpty(); }).observe(viewer, {attributes: true, attributeFilter: ['hidden']});
     // On a phone, a newly chosen PDF hands off to the preview once its first page
     // has painted. The module clears data-outcome on a file change, then writes
     // painted or failed; only that first outcome counts.
     var handoff = false;
-    // The drop zone wraps the one PDF input; drops hand the file to it so the module sees an ordinary change.
-    var fileInput = root.querySelector('#sign-file');
-    var drop = root.querySelector('[data-sign-drop]');
-    function hasPdf(event) { return Array.from(event.dataTransfer && event.dataTransfer.types || []).indexOf('Files') !== -1; }
-    ['dragenter', 'dragover'].forEach(function (name) {
-      drop.addEventListener(name, function (event) {
-        if (!hasPdf(event)) { return; }
-        event.preventDefault();
-        drop.classList.add('is-dragging');
-      });
-    });
-    drop.addEventListener('dragleave', function () { drop.classList.remove('is-dragging'); });
-    drop.addEventListener('drop', function (event) {
-      drop.classList.remove('is-dragging');
-      if (!hasPdf(event)) { return; }
-      event.preventDefault();
-      if (!event.dataTransfer.files.length || fileInput.disabled) { return; }
-      fileInput.files = event.dataTransfer.files;
-      fileInput.dispatchEvent(new Event('change', {bubbles: true}));
-    });
     // On a phone the panel stands before the page. It closes after a person adds a field, so that they see it.
     // The module has put the field on the page and the focus on the field before this listener runs.
     workspace.addEventListener('click', function (event) {
@@ -1787,6 +1797,7 @@
   dataTables(document);
   productTabs(document);
   productPanels(document);
+  uploadSurface(document);
   signContext(document);
   convertContext(document);
   if (toolStrip) { toolStrip.showItemTools(document); }
@@ -1911,32 +1922,6 @@
       addFiles.value = '';
       replaceFiles(combined);
       selectFile(firstAdded);
-    });
-    // Drop support is additive to the picker. Keyboard users use the labelled input.
-    var dropZone = share.querySelector('[data-share-drop]');
-    var dragDepth = 0;
-    function hasFiles(event) { return Array.from(event.dataTransfer && event.dataTransfer.types || []).indexOf('Files') !== -1; }
-    dropZone.addEventListener('dragenter', function (event) {
-      if (!hasFiles(event)) { return; }
-      event.preventDefault();
-      dragDepth += 1;
-      dropZone.classList.add('is-dragging');
-    });
-    dropZone.addEventListener('dragover', function (event) {
-      if (!hasFiles(event)) { return; }
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'copy';
-    });
-    dropZone.addEventListener('dragleave', function () {
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) { dropZone.classList.remove('is-dragging'); }
-    });
-    dropZone.addEventListener('drop', function (event) {
-      if (!hasFiles(event)) { return; }
-      event.preventDefault();
-      dragDepth = 0;
-      dropZone.classList.remove('is-dragging');
-      if (event.dataTransfer.files.length) { replaceFiles(event.dataTransfer.files); }
     });
     previousFile.addEventListener('click', function () { selectFile(fileIndex - 1); });
     nextFile.addEventListener('click', function () { selectFile(fileIndex + 1); });
@@ -2158,7 +2143,7 @@
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { enhanceChoices(main, makeButton, offerCreation); rowActions(main); liveLists(main); dataTables(main); productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
+        if (!saved) { enhanceChoices(main, makeButton, offerCreation); rowActions(main); liveLists(main); dataTables(main); productTabs(main); productPanels(main); uploadSurface(main); signContext(main); convertContext(main); shareFiles(main); }
         transcripts(main);
         swapped = true;
         current = path;

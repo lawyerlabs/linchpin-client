@@ -1548,12 +1548,12 @@ async fn share_page_composes_ids_only_when_configured() {
 }
 
 #[test]
-fn shell_drop_reuses_share_files_change_path() {
+fn shell_drop_reuses_file_input_change_path() {
     let js = include_str!("../../assets/shell.js");
     for event in ["dragenter", "dragover", "dragleave", "drop"] {
         assert!(js.contains(&format!("dropZone.addEventListener('{event}'")), "{event} not wired");
     }
-    assert!(js.contains("replaceFiles(event.dataTransfer.files)"));
+    assert!(js.contains("files.files = event.dataTransfer.files"));
     assert!(js.contains("files.dispatchEvent(new Event('change'"));
 }
 

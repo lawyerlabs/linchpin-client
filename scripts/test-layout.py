@@ -549,3 +549,49 @@ checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "
 if not checks or not all(checks.values()):
     raise SystemExit(f"list scope: {checks}")
 print("list scope passed")
+
+# Exercise the shared picker without sending a document to a service.
+upload = """(() => {
+  const label = document.querySelector('.sign-drop-zone');
+  const input = label.control;
+  const preview = label.closest('.product-preview');
+  const selected = preview.querySelector('#sign-viewer, #share-file-view, #convert-file');
+  const phone = innerWidth <= 700;
+  const icon = label.querySelector('svg');
+  const initial = (!phone || label.getBoundingClientRect().left === 16) &&
+    label.offsetHeight === (phone ? 120 : 160) && icon.getBoundingClientRect().width === 32 &&
+    label.querySelector('.sign-drop-hint').getClientRects().length === (phone ? 0 : 1);
+  input.focus();
+  const keyboard = document.activeElement === input && getComputedStyle(label).outlineStyle === 'solid';
+  const transfer = new DataTransfer();
+  transfer.items.add(new File(['sample'], 'example.pdf', {type:'application/pdf'}));
+  if (input.multiple) transfer.items.add(new File(['second'], 'second.txt', {type:'text/plain'}));
+  const drag = (target, type) => target.dispatchEvent(new DragEvent(type, {dataTransfer:transfer, bubbles:true, cancelable:true}));
+  let changes = 0;
+  input.addEventListener('change', () => changes++);
+  drag(preview, 'dragover');
+  const highlighted = label.classList.contains('is-dragging') && getComputedStyle(label).borderStyle === 'solid';
+  drag(preview, 'dragleave');
+  const cleared = !label.classList.contains('is-dragging');
+  input.disabled = true;
+  drag(preview, 'drop');
+  const disabled = !changes;
+  input.disabled = false;
+  drag(preview, 'drop');
+  const picked = changes === 1 && input.files.length === transfer.files.length;
+  selected.hidden = false;
+  const compact = label.offsetHeight >= 44 && label.offsetHeight < 100 && !label.querySelector('.sign-drop-hint').getClientRects().length;
+  drag(preview, 'drop');
+  const protectedPreview = changes === 1;
+  drag(icon, 'drop');
+  return {initial, keyboard, highlighted, cleared, disabled, picked, compact, protectedPreview, replacement: changes === 2,
+    fits: document.documentElement.scrollWidth <= innerWidth};
+})()"""
+for screen in ("sign", "share", "convert"):
+    for scheme in ("light", "dark"):
+        for width in (320, 390, 1440):
+            url = f"{args.origin}/view/{scheme}/{screen}"
+            checks = json.loads(subprocess.check_output([args.blood, "eval", "--width", str(width), url, "--script", upload]))
+            if not checks or not all(checks.values()):
+                raise SystemExit(f"upload {screen} {scheme} {width}px: {checks}")
+            print(f"upload {screen} {scheme} {width}px passed")

@@ -20,7 +20,7 @@ js-sys = "0.3.106"
 linchpin-pdf-pages = { path = "../../../crates/pdf-pages" }
 wasm-bindgen = "0.2.129"
 wasm-bindgen-futures = "0.4.79"
-web-sys = { version = "0.3.106", features = ["AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "Clipboard", "CssStyleDeclaration", "DataTransfer", "Document", "DocumentFragment", "DomRect", "DomStringMap", "DomTokenList", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "Headers", "HtmlAnchorElement", "HtmlButtonElement", "HtmlCanvasElement", "HtmlDialogElement", "HtmlElement", "HtmlInputElement", "HtmlTemplateElement", "Navigator", "Node", "NodeList", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "Url", "Window"] }
+web-sys = { version = "0.3.106", features = ["AbortController", "AbortSignal", "Blob", "BlobPropertyBag", "Clipboard", "CssStyleDeclaration", "Document", "DocumentFragment", "DomRect", "DomStringMap", "Element", "Event", "EventTarget", "File", "FileList", "Headers", "HtmlAnchorElement", "HtmlButtonElement", "HtmlCanvasElement", "HtmlDialogElement", "HtmlElement", "HtmlInputElement", "HtmlTemplateElement", "Navigator", "Node", "NodeList", "Request", "RequestCache", "RequestCredentials", "RequestInit", "RequestRedirect", "Response", "Url", "Window"] }
 
 [lints]
 workspace = true

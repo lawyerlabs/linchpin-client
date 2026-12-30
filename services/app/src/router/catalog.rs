@@ -286,7 +286,7 @@ fn parts() -> Vec<Part> {
             "Document pages and fields",
             "Paper stays light in dark mode. Open the Sign screen to see the drop zone.",
             &[
-                "sign-drop-zone", "sign-drop-link", "is-dragging", "sign-page", "sign-overlay", "sign-field", "sign-field--selected", "sign-pager",
+                "sign-drop-zone", "sign-drop-link", "sign-drop-hint", "is-dragging", "sign-page", "sign-overlay", "sign-field", "sign-field--selected", "sign-pager",
                 "pager", "page-number", "page-tile", "preview-navigator",
             ],
             String::new(),
@@ -332,7 +332,7 @@ mod applications;
 mod chat;
 mod layout;
 
-const SCREENS: [(&str, &str); 16] = [
+const SCREENS: [(&str, &str); 17] = [
     ("parts", "All parts"),
     ("layout", "Fields and settings"),
     ("chat", "Chat walkthrough"),
@@ -340,6 +340,7 @@ const SCREENS: [(&str, &str); 16] = [
     ("sign", "Sign workspace"),
     ("share", "Share workspace"),
     ("convert", "Convert: choose a file"),
+    ("convert-selected", "Convert: replace a file"),
     ("convert-waiting", "Convert: wait"),
     ("convert-problem", "Convert: no text"),
     ("convert-pdf", "Convert: PDF result"),
@@ -372,7 +373,9 @@ fn screen(name: &str) -> Option<Response> {
         }
         "sign" => ("sign", SIGN_WORKSPACE.replace("id=\"sign-workspace\" hidden", "id=\"sign-workspace\"")),
         "share" => ("share", share_compose("https://share.example.invalid", "").replace("id=\"share-compose\" hidden", "id=\"share-compose\"")),
-        "convert" | "convert-waiting" | "convert-problem" | "convert-pdf" | "convert-word" => ("convert", super::convert::example(name)),
+        "convert" | "convert-selected" | "convert-waiting" | "convert-problem" | "convert-pdf" | "convert-word" => {
+            ("convert", super::convert::example(name))
+        }
         "chat" | "chat-first" | "chat-cited" | "chat-draft" | "chat-wait" | "chat-stop" | "chat-blocked" | "chat-preview" => {
             ("chat", chat::example(name))
         }

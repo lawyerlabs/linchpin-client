@@ -885,7 +885,7 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          {next_file}</div>\
          <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
          <p id=\"share-file-description\" role=\"status\"></p></div>\
-         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\"><span class=\"sign-drop-link\">Choose files</span>, or drop them here</span>\
+         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\"><span class=\"sign-drop-link\">Choose files</span><span class=\"sign-drop-hint\">, or drop them here</span></span>\
          <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\" aria-label=\"Choose files\" class=\"visually-hidden\"></label>\
          </div>\
          <section id=\"share-reviewed\" class=\"product-preview-content\" hidden aria-labelledby=\"share-reviewed-h\">\

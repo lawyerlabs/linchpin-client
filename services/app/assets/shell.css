@@ -28,15 +28,28 @@ textarea { width: 100%; min-height: 6rem; }
 /* Sign: overlay wrapper positions field buttons absolutely over the canvas. */
 .sign-overlay { position: relative; display: inline-block; }
 
-/* Sign drop zone fills the empty preview; dashed border and weight mark drag, not colour alone. */
-.sign-drop-zone { display: flex; align-items: center; justify-content: center; min-height: calc(100dvh - 140px); padding: 24px; border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface); text-align: center; cursor: pointer; }
-.sign-drop-zone.is-dragging { border: 3px solid var(--accent-strong); background: var(--state-selected); }
-.sign-drop-zone:focus-within { outline: 3px solid var(--line-focus); outline-offset: 2px; }
+/* The empty preview accepts drops. Once occupied, only the replacement strip does. */
+.sign-drop-zone {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  min-height: 160px; padding: 16px; text-align: center; cursor: pointer;
+  border: 2px dashed var(--line-control-edge); border-radius: var(--radius-surface);
+  background: color-mix(in srgb, var(--accent-text) 5%, var(--surface-page));
+}
+.sign-drop-zone > .icon { width: 32px; height: 32px; color: var(--accent-text); }
+.sign-drop-zone.is-dragging { border-style: solid; border-color: var(--accent-strong); background: var(--state-selected); }
+.sign-drop-zone:focus-within { outline: var(--stroke-focus) solid var(--line-focus); outline-offset: 2px; }
+.sign-drop-link { color: var(--accent-text); font-weight: 600; text-decoration: underline; }
+@media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
+  .sign-drop-zone { min-height: 120px; }
+  .sign-drop-hint { display: none; }
+}
+.product-preview:has(:is(#sign-viewer, #share-file-view, #convert-file):not([hidden])) .sign-drop-zone {
+  flex-direction: row; min-height: 44px; padding: 8px; margin-bottom: 12px;
+  & > .icon { width: 20px; height: 20px; }
+  & .sign-drop-hint { display: none; }
+}
 .product-preview-content:has(#sign-unopened:not([hidden])) #sign-empty-instruction { display: none; }
 .ask-dialog { max-width: min(32rem, calc(100vw - 32px)); padding: 16px 24px; border: 1px solid var(--line-border); border-radius: var(--radius-surface); background: var(--surface-panel); color: var(--text-normal); overflow-wrap: anywhere; }
-.sign-drop-link { text-decoration: underline; }
-/* With a PDF showing, the zone shrinks to a strip so the file can still be replaced. */
-:is(.product-preview-content:has(#sign-viewer:not([hidden])), #share-draft:has(#share-file-view:not([hidden]))) .sign-drop-zone { min-height: 0; padding: 8px; margin-bottom: 12px; }
 /* Sign error line under the recipient form. */
 .sign-error { color: var(--status-bad-fg); font-weight: 700; }
 
@@ -198,7 +211,7 @@ body:has(.product-grid) { font: var(--type-label-size)/1.5 var(--type-family); c
 .product-panel p { margin: 12px 0; }
 .product-panel details { border: 0; }
 .product-preview { border: 0; border-radius: var(--radius-panel); background: var(--surface-canvas); padding: 0; min-height: 100dvh; }
-.product-preview-content { padding: 16px 20px; }
+.product-preview-content, .share-preview-content { padding: 16px 20px; }
 /* A list, a form or a settings page is paper itself. The canvas shows only around an open item. */
 .page-grid > .product-preview, .page-grid .product-taskbar { background: var(--surface-page); }
 .page-grid .product-preview-content { padding: 24px 32px; }
@@ -364,8 +377,6 @@ main:has(> .assistant-conversation) { padding: 0; }
  .share-preview-content { padding: 12px 16px; }
 }
 
-/* Share drop zone: drag state uses border weight and style, not colour alone. No motion. */
-[data-share-drop].is-dragging .sign-drop-zone { border: 3px solid var(--accent-strong); outline: 3px solid var(--line-focus); outline-offset: 2px; background: var(--state-selected); }
 
 /* Control layer. Zero-specificity (:where) so every existing class or id rule still wins.
    A button has a fill and no line; its transparent border shows in forced colours. A field has a line. One main button
@@ -676,7 +687,7 @@ ol.setup-steps .setup-step > summary::before { counter-increment: step; content:
 #sign-status:not(:empty, .visually-hidden) { margin: 0; padding-inline: 20px; border-radius: 0; }
 /* T5b: share layout; prose stays readable up to 70ch. */
 .product-preview:has(> .share-preview-content) { display: flex; flex-direction: column; }
-.share-preview-content { flex: 1; max-width: none; padding: 8px 20px 24px; background: none; }
+.share-preview-content { flex: 1; max-width: none; background: none; }
 .share-preview-content > :is(p, h2, ul) { max-width: 70ch; }
 .product-tools p:has(> input[type="checkbox"]) { display: flex; align-items: flex-start; gap: .5rem; }
 .product-tools p:has(> input[type="checkbox"]) > label { flex: 1; min-width: 0; }
@@ -794,10 +805,8 @@ button.workspace-item:hover { background: var(--state-hover); }
 /* The rows of the list are short, so the original page gets the room. */
 #convert-pdf > .product-grid:has(> .product-workspace:not([hidden])) { --workspace-width: 14rem; }
 #convert-start .product-preview-content { max-width: 48rem; }
-#convert-start .sign-drop-zone { min-height: 14rem; }
 #convert-start progress { width: 100%; margin-block: 16px; accent-color: var(--accent-strong); }
 /* With a file chosen, the zone shrinks to a strip so the file can still be replaced. */
-#convert-choose:has(#convert-file:not([hidden])) .sign-drop-zone { min-height: 0; padding: 8px; }
 #convert-start h2:focus, #convert-problem:focus { outline: none; }
 /* The text of a document, as the file has it. It is never run as HTML. */
 .document-text { white-space: pre-wrap; overflow-wrap: anywhere; }
