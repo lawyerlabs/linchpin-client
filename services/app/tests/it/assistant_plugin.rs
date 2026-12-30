@@ -483,7 +483,7 @@ async fn personal_ai_connections() {
                 if action == "options" && options_down.load(Ordering::SeqCst) { return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))); }
                 let current = { let a = active.lock().unwrap(); if a.is_null() { Value::Null } else { json!({"id":a["id"],"endpoint_id":a["endpoint_id"],"model":a["model"]}) } };
                 let answer = match action.as_str() {
-                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a"],"active":current,"profiles":profiles.lock().unwrap().clone()}),
+                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a","vendor/model-b"],"active":current,"profiles":profiles.lock().unwrap().clone()}),
                     "connect_custom" => {
                         let id = if body["action"]["endpoint_id"] == "firm_a" { "1".repeat(32) } else { "2".repeat(32) };
                         let profile = json!({"id":id,"endpoint_id":body["action"]["endpoint_id"],"model":body["action"]["model"],"available":true});
@@ -498,6 +498,15 @@ async fn personal_ai_connections() {
                     "discover_models" => { let id = body["action"]["endpoint_id"].as_str().unwrap(); json!({"models":if bad_models.load(Ordering::SeqCst) { vec!["unapproved"] } else if id == "openrouter" { vec!["vendor/model-a"] } else if id == "firm_a" { vec!["model-a"] } else { vec!["model-b"] }}) },
                     "usage" => json!({"settled_nusd":1200000000_u64,"held_nusd":300000000_u64,"exposure_nusd":1500000000_u64,"run_count":2,"limit_nusd":personal_limit.lock().unwrap().clone(),"firm_limit_nusd":5000000000_u64}),
                     "set_limit" => { *personal_limit.lock().unwrap() = body["action"]["limit_nusd"].clone(); json!({"updated":true}) },
+                    "openrouter_start" if body["action"]["model"] == "vendor/model-b" && current["endpoint_id"] == "openrouter" => {
+                        let id = "4".repeat(32);
+                        let next = json!({"id":id,"endpoint_id":"openrouter","model":"vendor/model-b","available":true});
+                        let mut saved = profiles.lock().unwrap();
+                        let previous = saved.iter_mut().find(|p| p["id"] == current["id"]).unwrap();
+                        *previous = next.clone();
+                        *active.lock().unwrap() = next;
+                        json!({"updated":true,"profile_id":id})
+                    }
                     "openrouter_start" => {
                         *owner.lock().unwrap() = body["session"].as_str().unwrap().into();
                         json!({"url":format!("https://openrouter.ai/auth?state={state}&code_challenge={}&code_challenge_method=S256&callback_url=https%3A%2F%2F{HOST}%2Fapp%2Fsettings%2Fai%2Fopenrouter%2Fcallback", "x".repeat(43))})
@@ -651,6 +660,13 @@ async fn personal_ai_connections() {
     assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &proper_cookie, "", &origin).await.0, StatusCode::SEE_OTHER);
     assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &proper_cookie, "", &origin).await.0, StatusCode::FORBIDDEN);
     assert_eq!(calls.lock().unwrap().iter().filter(|v| v["action"]["kind"] == "openrouter_commit").count(), 1);
+    let (status, headers, _) =
+        request(&app, "POST", "/app/settings/ai", &base_cookie, "action=openrouter_start&model=vendor%2Fmodel-b", &origin).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/app/settings/ai");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    let (_, _, page) = request(&app, "GET", "/app/settings/ai", &base_cookie, "", &origin).await;
+    assert!(page.contains("Use OpenRouter model") && page.contains("vendor/model-b"));
     // A package revoked during the provider exchange must prevent the commit.
     *actor.0.lock().unwrap() = "22222222222222222222222222222222".into();
     let (status, headers, _) =

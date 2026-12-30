@@ -142,6 +142,13 @@ struct Authorize {
     url: String,
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OpenRouterStart {
+    Authorize(Authorize),
+    Updated(Updated),
+}
+
 fn profile_id(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
@@ -331,8 +338,12 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
         let models = o.openrouter_models.iter().map(|m| choice(m)).collect::<String>();
         let fields = format!("<label>Model <select name=\"model\">{models}</select></label>");
         let discover = form("<input type=\"hidden\" name=\"endpoint_id\" value=\"openrouter\">", "discover_models", "Refresh approved models");
-        choices
-            .push_str(&format!("<section><h3>OpenRouter</h3>{discover}{}</section>", form(&fields, "openrouter_start", "Sign in with OpenRouter")));
+        let label = if o.profiles.iter().any(|profile| profile.endpoint_id == "openrouter" && profile.available) {
+            "Use OpenRouter model"
+        } else {
+            "Sign in with OpenRouter"
+        };
+        choices.push_str(&format!("<section><h3>OpenRouter</h3>{discover}{}</section>", form(&fields, "openrouter_start", label)));
     }
     for e in &o.endpoints {
         let models = e.models.iter().map(|m| choice(m)).collect::<String>();
@@ -511,7 +522,17 @@ async fn change(
                 if !options_valid(&options) || !options.openrouter_models.iter().any(|m| m == model) {
                     return Err(Code::FORBIDDEN);
                 }
-                let value: Authorize = call(&state, &gateway, &headers, &staff, Action::OpenrouterStart { model }).await?;
+                let value: OpenRouterStart = call(&state, &gateway, &headers, &staff, Action::OpenrouterStart { model }).await?;
+                let value = match value {
+                    OpenRouterStart::Authorize(value) => value,
+                    OpenRouterStart::Updated(value) => {
+                        if !value.updated || !value.profile_id.as_deref().is_some_and(profile_id) {
+                            return Err(Code::BAD_GATEWAY);
+                        }
+                        gateway.invalidate_actor(&staff.actor)?;
+                        return redirect(PAGE);
+                    }
+                };
                 let uri = url::Url::parse(&value.url).map_err(|_| Code::BAD_GATEWAY)?;
                 if uri.scheme() != "https"
                     || uri.host_str() != Some("openrouter.ai")
