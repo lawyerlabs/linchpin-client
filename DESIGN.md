@@ -370,6 +370,20 @@ update the plugin and the staff app at different times.
 [ADR 0026](docs/adr/linchpin/0026-draft-app-plugin.md), decisions 6 and 9, governs the
 panels of Draft and how a document gets its case.
 
+## Collection actions and conversations
+
+Use a plus for adding an item, a minus for removing a row or association without deleting its record,
+and a cross to clear a selection or dismiss a surface. Use the bin for deletion. Keep confirmations for
+destructive actions and explicit wording for access, payment, posting and other consequential changes.
+Put add at the collection and remove beside the affected item. Keep a short visible label for primary
+or ambiguous actions. Icon-only controls need a specific accessible name, matching tooltip, visible
+keyboard focus and a touch target that meets the catalogue rules. Never depend on hover alone.
+
+Group each speaker with their message. In a two-party conversation, use a compact right-aligned
+question and a full-width, unboxed answer. Keep the speaker accessible and show names when identity
+could be ambiguous. Keep citations with the answer. The host owns style, permissions and retention.
+Keep model text inert and build links only from verified sources.
+
 ## Shared design decisions
 
 These are the target behaviours for all applications. A design decision does not establish that a feature
