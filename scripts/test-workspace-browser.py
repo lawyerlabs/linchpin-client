@@ -559,6 +559,11 @@ def assisted_research(page, origin, state):
     page.locator('.strip-app-tools [aria-controls="tool-assistant"]').click()
     question = chat.get_by_label("Question")
     question.fill("Private words")
+    question.press("Escape")
+    opener = page.locator('.strip-app-tools [aria-controls="tool-assistant"]')
+    assert page.locator("#tool-assistant").is_hidden() and opener.evaluate("el => el === document.activeElement")
+    opener.click()
+    assert question.input_value() == "Private words"
     chat.get_by_text("Propose a lookup").click()
     assert chat.get_by_text("Search Research").is_hidden()
     chat.get_by_label("Terms").fill("discard")
