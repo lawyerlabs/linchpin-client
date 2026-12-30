@@ -150,6 +150,32 @@ fn a_placeholder_in_several_runs_becomes_one_value_and_keeps_its_bookmark() {
 }
 
 #[test]
+fn a_cross_reference_may_show_only_the_number_or_position_of_a_field_bookmark() {
+    let simple = |code: &str| format!(r#"<w:p><w:fldSimple w:instr=" {code} "><w:r><w:t>3</w:t></w:r></w:fldSimple></w:p>"#);
+    let complex = |code: &str| {
+        format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+        )
+    };
+    let with = |field: String| {
+        changed(
+            move |name, text| if name == "word/document.xml" { text.replacen("</w:body>", &format!("{field}</w:body>"), 1) } else { text },
+            |_| {},
+        )
+    };
+    for form in [&simple as &dyn Fn(&str) -> String, &complex] {
+        for code in [r"REF ClientName \r \h", r"REF ClientName \n", r"REF ClientName \h \w", r"REF ClientName \p", r"ClientName \r"] {
+            let field = form(code);
+            let filled = with(field.clone()).unwrap().fill(&values()).unwrap().docx;
+            assert!(part(&filled, "word/document.xml").contains(&field), "{code}");
+        }
+        for code in [r"REF ClientName", r"REF ClientName \h", r"REF ClientName \* MERGEFORMAT", r"ClientName \h"] {
+            assert_eq!(with(form(code)).unwrap_err().code, "repeated_field", "{code}");
+        }
+    }
+}
+
+#[test]
 fn tags_that_do_not_match_the_manifest_are_refused() {
     let extra = replace("word/header1.xml", "field:client_name", "field:other_name");
     assert_eq!(changed(extra, |_| {}).unwrap_err().code, "unknown_tag");

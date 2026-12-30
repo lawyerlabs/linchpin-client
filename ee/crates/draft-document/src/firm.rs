@@ -137,7 +137,8 @@ impl Package {
         if let Some(tag) = kinds.keys().find(|tag| !placed.contains(*tag)) {
             return Err(refused("field_not_placed", tag));
         }
-        // A cross-reference to a field keeps the old text. The converter puts a second control there.
+        // A cross-reference to the text of a field keeps the old text. The converter puts a second
+        // control there.
         if !marked.is_disjoint(&referenced) {
             return Err(refused("repeated_field", "template.docx"));
         }
@@ -490,13 +491,17 @@ impl Inside {
     }
 }
 
-/// The bookmark that a field code such as ` REF ClientName \h ` or ` ClientName ` reads.
+/// The bookmark that a field code such as ` REF ClientName \h ` or ` ClientName ` reads, if the
+/// code shows its text. With `\r`, `\n`, `\w` or `\p` it shows only a number or position.
 fn read_code(code: &str, references: &mut BTreeSet<String>) {
     let mut words = code.split_whitespace();
     let target = match words.next() {
         Some(word) if word.eq_ignore_ascii_case("REF") => words.next(),
         word => word,
     };
+    if words.any(|w| [r"\r", r"\n", r"\w", r"\p"].iter().any(|switch| w.eq_ignore_ascii_case(switch))) {
+        return;
+    }
     references.extend(target.map(|t| t.trim_matches('"').to_owned()));
 }
 

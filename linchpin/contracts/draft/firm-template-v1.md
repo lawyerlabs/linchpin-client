@@ -60,8 +60,9 @@ A field without a value prints `____________________`.
 - No tracked changes. No data binding or temporary control.
 - A `lines` field in a plain text control needs `w:multiLine`.
 - No `$` before a `money` field: the value prints its own.
-- No `REF` field to a bookmark that holds a field, or that is inside one. Put a control with the
-  same tag there.
+- A `REF` field to a bookmark that holds a field, or that is inside one, is permitted only if it
+  shows a number or a position: it has `\r`, `\n`, `\w` or `\p`. Such a field stays unchanged.
+  Any other `REF` field to that bookmark is refused. Put a control with the same tag there.
 - Each `field:` tag is in the manifest. Each field of the manifest has at least one control.
   Controls with other tags stay as they are.
 
