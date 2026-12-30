@@ -360,6 +360,14 @@ async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &s
     assert!(saved.contains("Saved a private copy."));
     assert!(ask(app, COPIES, &save, origin).await.1.contains("already saved"));
 
+    let reference = organize_private_copy(app, origin, identity).await;
+    let regen = resume_and_branch(app, origin, &reference, &answered).await;
+    delete_private_copy(app, origin, &reference).await;
+    let clear = submit(&regen, "", "", "clear");
+    ask(app, PANEL, &clear, origin).await.1
+}
+
+async fn organize_private_copy(app: &Router, origin: &str, identity: &Actor) -> String {
     let search = "command=search&source=agreement-v1-p2&query=Private";
     let (status, found) = ask(app, COPIES, search, origin).await;
     assert_eq!(status, 200);
@@ -381,10 +389,14 @@ async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &s
     assert_eq!(ask(app, COPIES, &format!("command=resume&{reference}"), origin).await.0, 409);
     *identity.0.lock().unwrap() = ADMIN_ID.into();
 
+    reference
+}
+
+async fn resume_and_branch(app: &Router, origin: &str, reference: &str, answered: &str) -> String {
     let (status, resumed) = ask(app, COPIES, &format!("command=resume&{reference}"), origin).await;
     assert_eq!(status, 200);
     assert!(resumed.contains(ANSWER) && resumed.contains("when its saved copy expires"));
-    assert_ne!(field(&answered, "thread"), field(&resumed, "thread"));
+    assert_ne!(field(answered, "thread"), field(&resumed, "thread"));
     let (status, branch) = ask(app, COPIES, &format!("command=branch&turn=1&{reference}"), origin).await;
     assert_eq!(status, 200);
     assert!(branch.contains(ANSWER) && branch.contains("Started a branch"));
@@ -392,6 +404,10 @@ async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &s
     assert_eq!(status, 200);
     assert!(regen.contains(">Private copy</textarea>") && !regen.contains(ANSWER));
 
+    regen
+}
+
+async fn delete_private_copy(app: &Router, origin: &str, reference: &str) {
     assert_eq!(ask(app, COPIES, &format!("command=delete&{reference}"), origin).await.0, 409);
     let (status, confirmation) = ask(app, COPIES, &format!("command=confirm_delete&{reference}"), origin).await;
     assert_eq!(status, 200);
@@ -401,6 +417,4 @@ async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &s
     assert_eq!(status, 200);
     assert!(removed.contains("Saved copy deleted.") && removed.contains("No saved conversations"));
     assert_eq!(ask(app, COPIES, &format!("command=resume&{reference}"), origin).await.0, 409);
-    let clear = submit(&regen, "", "", "clear");
-    ask(app, PANEL, &clear, origin).await.1
 }

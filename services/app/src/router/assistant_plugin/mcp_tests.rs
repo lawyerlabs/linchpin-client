@@ -158,6 +158,7 @@ fn state(grants: &Arc<Grants>) -> AppState {
             forward: grants.clone(),
         })),
         draft: None,
+        finance: None,
         convert: None,
     }
 }
