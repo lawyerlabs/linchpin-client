@@ -6,16 +6,16 @@ cca8c0789e2c3673 Document text
 b36cde9a9dd886b8 Draft
 07981ba8e93698c7 Empty list and help text
 7500f53eb38febbb Form fields
-d4bbe430702cd3a0 Groups, settings and facts
+866d21e3c896e4f2 Groups, settings and facts
 12473c343bf54231 Home, search and recordings
 fa0b70040c7fdd6e Lists
 db43827642ef73c1 Messages
 84821f4da6da0196 Page frame
-2de1b2af4e0c1f44 Plain elements
+e8ed15e1634a75a3 Plain elements
 b352d6da06996152 Plugin values
 a7831801213a1e1f Question dialog
-989e7e3f19bb591f Rows in a panel
+28069d79b8cd20cd Rows in a panel
 93ed53cdfeeeb4fb Scrollable data table
 64c33db0955f217f Status labels
 cb597ff6b3638fd9 Tool strip
-9da05199b22c53c4 Workspace panels
+aa4b30b9e9059030 Workspace panels

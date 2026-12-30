@@ -446,7 +446,15 @@ body > .message:not(:empty) { align-items: center; margin: 0; border-radius: 0; 
 }
 :where(textarea) { min-height: 6rem; resize: vertical; }
 :where(input:disabled, select:disabled, textarea:disabled) { opacity: .6; cursor: not-allowed; }
-:where(select) { appearance: none; padding-inline-end: 2rem; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+:where(select) {
+  appearance: none;
+  padding-inline-end: 2rem;
+  --chevron: transparent calc(50% - 1px), currentColor calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px);
+  background-image: linear-gradient(45deg, var(--chevron)), linear-gradient(135deg, var(--chevron));
+  background-position: calc(100% - 18px) 50%, calc(100% - 12px) 50%;
+  background-size: 6px 6px;
+  background-repeat: no-repeat;
+}
 :where(input[type="checkbox"], input[type="radio"]) { appearance: none; flex: none; display: inline-grid; place-content: center; width: 1.25rem; height: 1.25rem; margin: 0 .5rem 0 0; vertical-align: middle; border: 1px solid var(--line-control-edge); background: var(--surface-page); cursor: pointer; }
 :where(input[type="checkbox"]) { border-radius: var(--radius-control); }
 :where(input[type="radio"]) { border-radius: 50%; }
@@ -457,10 +465,11 @@ body > .message:not(:empty) { align-items: center; margin: 0; border-radius: 0; 
 input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-end: 8px; padding: 4px 12px; border: 1px solid transparent; border-radius: var(--radius-button); background: var(--soft); color: var(--text-normal); font: inherit; font-weight: 500; cursor: pointer; }
 :where(fieldset) { min-width: 0; margin: 0; padding: 0; border: 0; }
 :where(legend) { padding: 0; margin-bottom: 8px; font-weight: 600; }
-.product-panel summary { display: flex; align-items: center; gap: .5rem; min-height: var(--size-button); list-style: none; cursor: pointer; }
+.product-panel summary { display: flex; align-items: center; gap: .5rem; min-height: var(--size-button); list-style: none; cursor: pointer; overflow-wrap: anywhere; }
 .product-panel summary::-webkit-details-marker { display: none; }
-.product-panel :not(.setup-step) > summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
-.product-panel details[open]:not(.setup-step) > summary::before { transform: rotate(45deg); }
+.product-panel :not(.setup-step, .reveal) > summary::before { content: ""; flex: none; width: .45rem; height: .45rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.product-panel details[open]:not(.setup-step, .reveal) > summary::before { transform: rotate(45deg); }
+.product-panel :not(.setup-step, .reveal) > summary:is(:hover, :focus-visible) { background: var(--soft); }
 @media (forced-colors: active) {
   :where(input[type="checkbox"], input[type="radio"]) { appearance: auto; }
   :where(select) { appearance: auto; background-image: none; }
@@ -589,12 +598,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
 /* Get started: each step opens in place. Its number, name and status are on one line. */
 .setup-steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .setup-steps > li { border-bottom: 1px solid var(--line-border); }
-.setup-step > summary { display: flex; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; font-weight: 500; cursor: pointer; list-style: none; }
+.setup-step > summary { display: flex; align-items: center; gap: 2px 12px; min-height: 2.75rem; padding: 6px 8px; font-weight: 500; cursor: pointer; list-style: none; overflow-wrap: anywhere; }
 .setup-step > summary::-webkit-details-marker { display: none; }
-.setup-step > summary:hover { background: var(--state-hover); }
+.setup-step > summary:is(:hover, :focus-visible) { background: var(--state-hover); }
 ol.setup-steps .setup-step > summary::before { counter-increment: step; content: counter(step) "."; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .setup-step > summary::after, .reveal > summary:not(.quiet-button)::after { content: ""; flex: none; display: inline-block; width: .45rem; height: .45rem; margin: 0 6px 2px 10px; border: solid var(--text-muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
-.setup-step > summary > .grow { flex: 1; }
+.setup-step > summary > .grow { flex: 1; min-width: 0; }
 .setup-step[open] > summary::after, .reveal[open] > summary:not(.quiet-button)::after { transform: rotate(45deg); }
 .setup-step-body { padding: 4px 8px 20px; }
 .setup-step > summary small { display: block; color: var(--text-muted); font-size: var(--type-caption-size); font-weight: 400; }
@@ -604,9 +613,9 @@ ol.setup-steps .setup-step > summary::before { counter-increment: step; content:
 .product-panel .setup-steps { margin: 0 -8px; }
 .product-panel .setup-steps + p, .product-panel .setup-steps + div { margin-top: 16px; }
 /* A form for an extra step stays closed until a person asks for it. */
-.reveal > summary { width: fit-content; min-height: var(--size-button); margin-inline-start: -12px; padding: 6px 12px; border-radius: var(--radius-button); font-weight: 500; cursor: pointer; list-style: none; }
+.reveal > summary { width: fit-content; max-width: 100%; min-height: var(--size-button); margin-inline-start: -12px; padding: 6px 12px; border-radius: var(--radius-button); font-weight: 500; cursor: pointer; list-style: none; overflow-wrap: anywhere; }
 .reveal > summary::-webkit-details-marker { display: none; }
-.reveal > summary:hover { background: var(--soft); }
+.reveal > summary:is(:hover, :focus-visible) { background: var(--soft); }
 .reveal[open] > summary { margin-bottom: 8px; }
 @media (max-width: 700px), (max-width: 950px) and (max-height: 500px) {
   dl { grid-template-columns: 1fr; gap: 0; }

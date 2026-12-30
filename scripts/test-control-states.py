@@ -37,11 +37,26 @@ check = """(() => {
     result.disabled = css(order).cursor === "not-allowed";
     return result;
 })()"""
+reveal = """(() => {
+    const summary = document.querySelector('.reveal summary');
+    const details = summary?.closest('details');
+    if (!summary || !details) return { found: false };
+    const before = details.open;
+    summary.click();
+    const toggled = details.open !== before;
+    summary.click();
+    const restored = details.open === before;
+    const css = getComputedStyle;
+    const singleArrow = css(summary, '::before').content === 'none'
+        && css(summary, '::after').content !== 'none';
+    return { toggle: toggled && restored, singleArrow, fits: document.documentElement.scrollWidth <= innerWidth };
+})()"""
 for scheme in ("light", "dark"):
     for width in (390, 1440):
-        url = f"{args.origin}/view/{scheme}/parts"
-        output = subprocess.check_output([args.blood, "eval", "--width", str(width), url, "--script", check])
-        states = json.loads(output)
-        if not states or not all(states.values()):
-            raise SystemExit(f"{scheme} {width}px failed: {states}")
-        print(f"{scheme} {width}px passed")
+        for screen, probe in (("parts", check), ("firm-ai", reveal)):
+            url = f"{args.origin}/view/{scheme}/{screen}"
+            output = subprocess.check_output([args.blood, "eval", "--width", str(width), url, "--script", probe])
+            states = json.loads(output)
+            if not states or not all(states.values()):
+                raise SystemExit(f"{screen} {scheme} {width}px failed: {states}")
+            print(f"{screen} {scheme} {width}px passed")
