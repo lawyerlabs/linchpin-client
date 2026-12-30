@@ -22,7 +22,8 @@ check = """(() => {
         filled: field !== transparent && fields.every(el => css(el).backgroundColor === field),
         flat: fields.every(el => css(el).borderColor === transparent && css(el).boxShadow === "none"),
         inline: [sort, cell].every(el => css(el).backgroundColor === transparent && css(el).borderColor === transparent),
-        aligned: css(cell).paddingInline === "0px" && css(sort).paddingInlineStart === "0px",
+        spacing: css(cell).paddingInline === "8px" && css(sort).paddingInlineStart === "8px"
+            && css(name).paddingInline === "12px" && css(order).paddingInlineStart === "12px",
         chevrons: [order, sort].every(el => css(el).backgroundImage !== "none" && parseFloat(css(el).paddingInlineEnd) >= 28),
         fits: document.documentElement.scrollWidth <= innerWidth,
     };
@@ -37,6 +38,9 @@ check = """(() => {
             && (el === bad ? before !== transparent && before !== style.outlineColor
                 && before === style.borderTopColor : style.borderTopColor === style.outlineColor);
     }
+    const bounds = cell.closest("td").getBoundingClientRect();
+    const editor = cell.getBoundingClientRect();
+    result.focusRoom = editor.left - bounds.left >= 8 && bounds.right - editor.right >= 8;
     order.disabled = true;
     result.disabled = css(order).cursor === "not-allowed";
     const setup = document.querySelector('details.setup-step');
