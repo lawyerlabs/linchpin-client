@@ -1022,3 +1022,24 @@ async fn shared_research_rechecks_access_and_distinguishes_no_match_from_unavail
     }
     assert_eq!(desk.backend.requests().len(), 2);
 }
+
+#[tokio::test]
+#[ignore = "requires the release manifest via LINCHPIN_TEST_LEGALX_MANIFEST"]
+async fn hosted_legalx_review_requires_current_version_and_explicit_destination_approval() {
+    let desk = Desk::empty();
+    let url = "https://plugins.linchpinpractice.com/legalx/v2/action";
+    *desk.backend.destination.lock().unwrap() = Some(url);
+    let raw = std::fs::read_to_string(std::env::var("LINCHPIN_TEST_LEGALX_MANIFEST").unwrap()).unwrap();
+    for (manifest, current) in [(format!("{raw} "), false), (raw, true)] {
+        let version = format!("/app/admin/plugins/packages/firm.legalx/versions/{}", sha256_hex(manifest.as_bytes()));
+        assert_eq!(desk.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(&manifest))).await.status, StatusCode::SEE_OTHER);
+        let review = send(desk.state(make_state(true)), "GET", &version, "", None).await.body;
+        assert!(review.contains("Runs on") && review.contains("LegalX server") && review.contains(url), "{review}");
+        assert_eq!(review.contains("Approve and install"), current);
+        if current {
+            assert!(review.contains("lxf_"));
+            let form = format!("confirm={}&destination={}", encode(&hidden(&review, "confirm")), encode(url));
+            assert_eq!(desk.admin(&format!("{version}/install"), &form).await.status, StatusCode::OK);
+        }
+    }
+}
