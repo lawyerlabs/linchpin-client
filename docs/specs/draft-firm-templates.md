@@ -1,6 +1,6 @@
 # Firm templates in Draft
 
-**Status:** Accepted by the owner 2026-12-29. Four decisions at the end stay open.
+**Status:** Accepted by the owner 2026-12-29. Three decisions at the end stay open.
 
 **Record:** the ninth amendment to
 [ADR 0026](../adr/linchpin/0026-draft-app-plugin.md).
@@ -34,10 +34,15 @@ writes.
 upload and the conversation leave the firm. Filled documents and client values never leave the
 firm.
 
+The hosted service uses a model that LawyerLabs runs itself. No outside AI provider gets an
+upload.
+
 **Connection:** the firm server needs outbound HTTPS to one LawyerLabs host. It needs no inbound
 connection. A firm without this connection keeps and uses its published templates. It cannot
-convert a new document. In the first stage there is no connection: LawyerLabs runs the converter
-by hand.
+convert a new document.
+
+Firms convert their documents themselves from the first release. A manual converter command is an
+internal test tool only.
 
 The built-in Assistant of the firm server does not change.
 
@@ -106,10 +111,11 @@ a blank line.
 
 - It keeps an upload and its conversation only until the firm server has the package, and for 24
   hours at most.
-- LawyerLabs staff can see what a firm sends, if the service is run by hand. The setup guide and
-  the upload page say so.
+- The service gives no person at LawyerLabs a way to open an upload. This is not a claim that an
+  administrator of the server has no technical access.
 - Text in an upload is data. The model has no tools and cannot sign or publish.
-- The signing key stays in the service. The firm server holds only the public key.
+- The template signing key is separate from every other key. It is kept on the hosted server.
+  The firm server holds only the public key.
 
 ## Screen states
 
@@ -129,7 +135,7 @@ a blank line.
 | Slice | Content | Where |
 |---|---|---|
 | 1. Contract and fill | Built in this change | `ee/crates/draft-*` |
-| a. Converter | A command that LawyerLabs runs by hand, then the hosted service | `linchpin-ops` |
+| a. Converter | The hosted service, with a command for internal tests | `linchpin-ops` |
 | b. Firm server | Import, permission, storage, grouped form, create, Apply, export | `ee/services/draft`, `services/app`, `services/auth`, `ee/services/plugins`, `crates/auth-client` |
 | c. Connection | Upload check, send, status, conversation and receipt | Both |
 
@@ -160,7 +166,5 @@ contract goes first, in its own pull request.
 2. **One firm per package?** The signature does not name an installation. A package of one firm
    also loads on another. Recommendation: add the installation to the signed manifest with the
    connection (slice c).
-3. **Signing key.** Where it is kept and how it changes. The firm server has no production public
-   key yet.
-4. **Who reads uploads in the manual stage?** Name the people and the storage before the first
-   firm sends a file.
+3. **Signing key.** How it rotates, and which public key is in the firm release. The firm server
+   has no production public key yet.

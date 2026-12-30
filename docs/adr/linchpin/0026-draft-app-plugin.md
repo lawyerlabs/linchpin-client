@@ -384,6 +384,13 @@ This part does not change the rules above for Linchpin and LegalX content.
 - LawyerLabs converts the document in a hosted service: clean, find blanks, Assistant,
   correction by conversation, mark and sign. **This replaces the earlier rule that the AI
   stays on the firm server.** The upload and the conversation leave the firm.
+- The hosted service uses a model that LawyerLabs runs itself. No outside AI provider gets an
+  upload. No person at LawyerLabs can open an upload through the service. This is not a claim
+  that an administrator of the server has no technical access.
+- Firms convert documents themselves from the first release. A manual converter command is an
+  internal test tool only.
+- The template signing key is separate from every other key and is kept on the hosted server.
+  Its rotation, and the public key in the firm release, are not decided.
 - The firm server needs outbound HTTPS to one LawyerLabs host to convert a document. It
   checks the signature, approves, publishes, stores, fills and exports. Filled documents and
   client values never leave the firm. Published templates work without the connection.
@@ -508,7 +515,7 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | Content download shows data about the firm | The request holds only the firm key, the release number and the contract version. A proxy permits one host. | LegalX knows that the firm uses Draft, and when its stack checks. |
 | A real client document leaves the firm | A document with placeholders only, a warning that stops the upload, and a confirmation | Software can miss a detail, above all in a picture or in free words. |
 | A false or changed template package | An Ed25519 signature, a digest and the contract rules, checked on the firm server | Theft of the signing key. |
-| Firm wording at LawyerLabs | Delete after delivery, 24 hours at most. No client values are sent | LawyerLabs sees what the firm uploads. |
+| Firm wording at LawyerLabs | Delete after delivery, 24 hours at most. No outside AI provider. No person can open an upload through the service. No client values are sent | An administrator of the server can have technical access. |
 | Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |
 
 ## Alternatives rejected
