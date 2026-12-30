@@ -6,6 +6,7 @@
 //! document builder and Apply read them from here, and must not list them again. Nothing in this
 //! code may name one kind of document.
 
+pub mod firm;
 mod release;
 mod template;
 mod values;

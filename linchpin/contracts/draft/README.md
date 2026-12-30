@@ -20,6 +20,9 @@ The form, the DOCX builder and Apply use the crate. They must not list fields ag
 wording, own fields and rules. A new document is a new file. A test checks the code for the names of
 the fixture documents.
 
+[`firm-template/v1`](firm-template-v1.md) is a separate contract for the templates of one firm
+(proposed).
+
 ## Fields
 
 - A **proceeding** holds the court, parties and lawyers. One saved proceeding fills every document.

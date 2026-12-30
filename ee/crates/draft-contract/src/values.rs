@@ -250,7 +250,7 @@ fn role_name(kind: &str, role: &str, many: bool) -> &'static str {
     }
 }
 
-fn unknown<'a>(values: &Values, fields: impl Iterator<Item = &'a Field>) -> Vec<Problem> {
+pub(crate) fn unknown<'a>(values: &Values, fields: impl Iterator<Item = &'a Field>) -> Vec<Problem> {
     let known: BTreeSet<&str> = fields.map(|f| f.key.as_str()).collect();
     let extra = values.keys().filter(|k| !known.contains(k.as_str()));
     // The name of an unknown field comes from outside, so it is not repeated.
@@ -290,7 +290,7 @@ fn records_text<'a>(f: &Field, value: Option<&Value>, kind: &str, names: impl Fn
 }
 
 /// The text of one value; empty if there is none, or if it is refused.
-fn check(f: &Field, value: Option<&Value>, at: &str, problems: &mut Vec<Problem>) -> String {
+pub(crate) fn check(f: &Field, value: Option<&Value>, at: &str, problems: &mut Vec<Problem>) -> String {
     let mut refuse = |field: String, code| problems.push(Problem { field, code });
     let Some(value) = value.filter(|v| !v.is_null()) else { return String::new() };
     match f.kind {

@@ -4955,7 +4955,9 @@ dependencies = [
 name = "linchpin-draft-contract"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -4965,10 +4967,14 @@ dependencies = [
 name = "linchpin-draft-document"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "craft-docx",
  "craft-wordmodel",
  "linchpin-draft-contract",
+ "quick-xml 0.42.0",
+ "ring",
  "serde_json",
+ "sha2 0.11.3",
  "zip",
 ]
 

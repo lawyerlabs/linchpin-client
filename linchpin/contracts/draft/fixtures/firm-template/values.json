@@ -1,0 +1,22 @@
+{
+  "values": {
+    "client_name": "Rowan Ellery & <Sons>",
+    "client_address": "12 Invented Road\nNowhere",
+    "deposit": "1500.00",
+    "fee_kind": "flat",
+    "matter_number": "SYN-0042",
+    "signing_date": "2027-01-05"
+  },
+  "text": {
+    "client_name": "Rowan Ellery & <Sons>",
+    "client_address": "12 Invented Road\nNowhere",
+    "deposit": "$1,500.00",
+    "fee_kind": "a flat fee",
+    "matter_number": "SYN-0042",
+    "signing_date": "January 5, 2027",
+    "lawyer_name": "____________________"
+  },
+  "missing": [
+    "lawyer_name"
+  ]
+}

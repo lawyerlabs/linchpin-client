@@ -42,11 +42,11 @@ lets the Draft service get signed content from LegalX and keep a local copy. It 
 after the first release. Not built. The operator accepts this amendment by approving its
 PR.
 
-**Ninth amendment, proposed, not accepted:** 2026-12-29. Decision 8 would let a firm make
-its own templates from its Word documents. Decisions 1 and 5 would change to match. Not
-built. Nothing in the text marked **Proposed** is a decision until the operator accepts it.
-[The spec](../../specs/draft-firm-templates.md) holds the detail. The operator accepts this
-amendment by approving its PR.
+**Ninth amendment, proposed, not accepted:** 2026-12-29. Decision 8 would let a firm use
+its own Word documents as templates. A LawyerLabs hosted service would convert them and sign
+them. Decisions 1 and 5 would change to match. Only the package check and fill are built.
+Nothing in the text marked **Proposed** is a decision until the operator accepts it.
+[The spec](../../specs/draft-firm-templates.md) holds the detail.
 
 **Date:** 2026-12-22
 
@@ -109,8 +109,8 @@ release: a hand-off to Sign, AI-written content, a live LegalX connection, acces
 or grouping by matter, court e-filing, live co-editing and mobile editing.
 
 **Proposed:** after the first release, Draft also prepares any document of a firm, from a
-template that the firm makes under decision 8. This includes a contract, such as a retainer.
-It includes no choice that switches a clause and no wording that AI writes.
+firm template under decision 8. This includes a contract, such as a retainer. It includes no
+choice that switches a clause and no wording that AI writes.
 
 ### 2. Draft is an `app` plugin
 
@@ -199,10 +199,9 @@ administrator confirms a link. Access by matter needs a later decision.
 
 **Proposed, for firm templates:**
 
-- An administrator chooses the staff who can make templates. The default is nobody.
+- An administrator chooses the staff who can publish templates. The default is nobody.
 - All staff with Draft access can use a published template. A template belongs to the firm,
   so it has no owner. A Draft link gives no access to templates.
-- An unpublished upload is private to the person who made it.
 - Add the operations `draft.template.create`, `read`, `save`, `list` and `delete`.
 
 ### 6. Cases
@@ -374,29 +373,28 @@ Word after a download.
 
 This part does not change the rules above for Linchpin and LegalX content.
 
-- A firm template is a Word file of the firm with a content control for each field, and a
-  list of fields in groups. It has no court part, form source or legal review by Linchpin.
-  The firm is responsible for it.
-- The Word file is the master for one firm document. The alternative "one master Word file
-  for each document" stays rejected for court content only. The firm owns this layout, and
-  no shared court part repeats in it.
-- The stored file is a cleaned copy that `craft-docx` writes. It holds only allowed parts.
-  Draft does not keep the upload.
-- Draft never changes the wording. It replaces exact text that a person approved with a field.
-- A model that the firm hosts can propose fields. The server checks each proposal against the
-  text of the file. Everything also works without a model.
-- Nothing is published until a person reads the whole text and approves it. The page says that
-  software cannot find every client detail.
-- The Draft service stores templates encrypted and versioned, and the firm backup includes
-  them. A document keeps its template version.
-- A document from a firm template has no case. Apply changes only its field controls, in the
-  body, headers and footers, with the other rules of decision 7.
+- A firm template is a package: a Word file with a locked content control at each field, a
+  JSON file with the fields in groups and the digest of the Word file, and a signature. The
+  [contract](../../../linchpin/contracts/draft/firm-template-v1.md) gives the rules.
+- It has no court part, form source or legal review by Linchpin. The firm is responsible for
+  it. The alternative "one master Word file for each document" stays rejected for court
+  content only.
+- The firm supplies a document with placeholders, not a document of a real client. Before an
+  upload leaves the firm, Draft warns and stops on a likely client document. Software cannot
+  guarantee this check.
+- LawyerLabs converts the document in a hosted service: clean, find blanks, Assistant,
+  correction by conversation, mark and sign. **This replaces the earlier rule that the AI
+  stays on the firm server.** The upload and the conversation leave the firm.
+- The firm server needs outbound HTTPS to one LawyerLabs host to convert a document. It
+  checks the signature, approves, publishes, stores, fills and exports. Filled documents and
+  client values never leave the firm. Published templates work without the connection.
+- Fill and Apply change only the content of the field controls. They do not write the Word
+  file again from a document model, so the firm's layout stays.
 - Each field has a key that does not change, so that a later release can fill it from a client
   or matter. That release needs its own decision.
 
-**First gate:** before other work uses this part, synthetic firm documents must be cleaned,
-filled and opened in the editor and in Microsoft Word without a repair message and without a
-material change of layout.
+**First gate:** before staff use a firm template, a filled synthetic document must open in the
+editor and in Microsoft Word without a repair message and without a change of layout.
 
 **First gate:** before other work uses this design, a test must build an affidavit
 with a court heading, jurat and backsheet, and several parties. Apply must change
@@ -509,8 +507,9 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
 | False or changed content from LegalX | A signature with a separate key, a digest for each file, the contract rules, and no return to a lower release number. | Theft of the signing key. Keep it off the download server and rotate it with a Linchpin release. |
 | Content download shows data about the firm | The request holds only the firm key, the release number and the contract version. A proxy permits one host. | LegalX knows that the firm uses Draft, and when its stack checks. |
-| **Proposed:** an old client detail stays in a firm template | A cleaned copy, a search for each found value and a human read of the whole text before publishing | Software can miss a detail, above all in a picture or in free words. |
-| **Proposed:** instructions to the model inside an upload | The model has no tools, the server checks each proposal and a person approves | A poor or missed proposal that the person does not see. |
+| **Proposed:** a real client document leaves the firm | A document with placeholders only, a warning that stops the upload, and a confirmation | Software can miss a detail, above all in a picture or in free words. |
+| **Proposed:** a false or changed template package | An Ed25519 signature, a digest and the contract rules, checked on the firm server | Theft of the signing key. |
+| **Proposed:** firm wording at LawyerLabs | Delete after delivery, 24 hours at most. No client values are sent | LawyerLabs sees what the firm uploads. |
 | Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |
 
 ## Alternatives rejected

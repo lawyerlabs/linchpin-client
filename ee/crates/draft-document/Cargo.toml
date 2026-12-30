@@ -15,10 +15,14 @@ path = "src/lib.rs"
 craft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }
 linchpin-draft-contract = { path = "../draft-contract" }
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+base64 = { workspace = true }
+ring = "0.17"
 serde_json = { workspace = true }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+sha2 = { workspace = true }
 
 [[test]]
 name = "it"

@@ -1,0 +1,84 @@
+{
+  "schema": "firm-template/v1",
+  "name": "Retainer agreement (synthetic)",
+  "document": {
+    "sha256": "963803ab6deea69f8fbe48245310033b94a05ed289a92341f9456d5d3ca2927b",
+    "bytes": 2781
+  },
+  "groups": [
+    {
+      "label": "Client",
+      "fields": [
+        {
+          "key": "client_name",
+          "label": "Client name",
+          "type": "text",
+          "required": true,
+          "max_chars": 100
+        },
+        {
+          "key": "client_address",
+          "label": "Client address",
+          "type": "lines",
+          "required": true,
+          "max_chars": 300,
+          "max_lines": 4
+        }
+      ]
+    },
+    {
+      "label": "Fee",
+      "fields": [
+        {
+          "key": "deposit",
+          "label": "Deposit",
+          "type": "money",
+          "required": true
+        },
+        {
+          "key": "fee_kind",
+          "label": "Fee type",
+          "type": "choice",
+          "required": true,
+          "options": [
+            {
+              "id": "hourly",
+              "label": "Hourly",
+              "text": "an hourly fee"
+            },
+            {
+              "id": "flat",
+              "label": "Flat",
+              "text": "a flat fee"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "label": "Matter",
+      "fields": [
+        {
+          "key": "matter_number",
+          "label": "Matter number",
+          "type": "text",
+          "required": true,
+          "max_chars": 40
+        },
+        {
+          "key": "lawyer_name",
+          "label": "Lawyer name",
+          "type": "text",
+          "required": true,
+          "max_chars": 100
+        },
+        {
+          "key": "signing_date",
+          "label": "Signing date",
+          "type": "date",
+          "required": true
+        }
+      ]
+    }
+  ]
+}
