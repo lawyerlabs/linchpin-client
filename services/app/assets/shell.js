@@ -1141,6 +1141,10 @@
       resize.observe(region);
       resize.observe(table);
       region.addEventListener('scroll', edges, {passive: true});
+      // Native tabbing can leave a partially visible control cut off at either edge.
+      region.addEventListener('focusin', function (event) {
+        if (event.target.closest('td')) { event.target.scrollIntoView({block: 'nearest', inline: 'nearest'}); }
+      });
     });
   }
   dataTables(document);
