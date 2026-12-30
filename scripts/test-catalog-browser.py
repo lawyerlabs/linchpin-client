@@ -5,9 +5,10 @@ Start `scripts/catalog.sh` first. This script does not run in CI. Usage:
     test-catalog-browser.py --chromium /usr/bin/google-chrome [--origin http://127.0.0.1:4173] [--pictures FOLDER]
 """
 import argparse
+import re
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 SIZES = {"desk": (1366, 768, False), "tablet": (768, 1024, True), "phone": (390, 844, True)}
 SCREENS = ("parts", "sign", "share", "convert", "convert-waiting", "convert-problem", "convert-pdf", "convert-word")
@@ -44,6 +45,86 @@ FAULTS = """(touch) => {
 }"""
 
 
+def data_table(page, touch):
+    region = page.locator(".data-scroll").first
+    table = region.locator(":scope > table.data-table")
+    section = page.locator("section.card").filter(has=region)
+    for state in (".empty", "[role=status]", "[role=alert]"):
+        assert section.locator(state).first.is_visible(), state
+    expect(region).to_have_accessible_name(re.compile(r"\S"))
+    expect(table).to_have_accessible_name(re.compile(r"\S"))
+    assert region.evaluate("e => e.tabIndex === 0")
+    assert table.locator("tbody td.data-number").evaluate_all("""cells => cells.length && cells.every(cell => {
+        const style = getComputedStyle(cell);
+        return ['right', 'end'].includes(style.textAlign) && style.fontVariantNumeric.includes('tabular-nums')
+            && cell.scrollWidth <= cell.clientWidth;
+    })"""), "numbers must align and fit without clipping"
+    region.evaluate("e => e.scrollIntoView({block: 'center'})")
+    region.focus()
+
+    def positions():
+        return table.locator("thead th").last.bounding_box()["y"], table.locator("tbody th").last.bounding_box()["x"]
+
+    start = positions()
+    wide = region.evaluate("e => e.scrollWidth > e.clientWidth")
+    if touch:
+        assert wide, "exercise a wide table on smaller screens"
+
+    def edges(left, right):
+        page.wait_for_function("""([left, right]) => {
+            const e = document.querySelector('.data-scroll');
+            const shadow = getComputedStyle(e.querySelector('tbody th')).boxShadow;
+            const fade = getComputedStyle(e.parentElement, '::after').backgroundImage;
+            return (shadow !== 'none') === left && (fade !== 'none') === right;
+        }""", arg=[left, right], timeout=3000)
+
+    # Chrome can keep moving after the key, wheel or touch event returns.
+    region.evaluate("e => e.addEventListener('scrollend', () => window.atRest = true)")
+    edges(False, wide)
+    if wide:
+        page.evaluate("window.atRest = false")
+        page.keyboard.press("ArrowRight")
+        page.wait_for_function("() => window.atRest", timeout=3000)
+        edges(True, True)
+        region.evaluate("e => e.scrollTo(0, 0)")
+        edges(False, True)
+    page.evaluate("window.atRest = false")
+    if touch:
+        # Playwright's touchscreen supports tap only. Send a real swipe through Chromium.
+        box = region.bounding_box()
+        cdp = page.context.new_cdp_session(page)
+        for event, fraction in [("touchStart", .8), ("touchMove", .6), ("touchMove", .3)]:
+            point = {"x": box["x"] + box["width"] * fraction, "y": box["y"] + box["height"] / 2}
+            cdp.send("Input.dispatchTouchEvent", {"type": event, "touchPoints": [point]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        cdp.detach()
+    else:
+        region.hover()
+        page.mouse.wheel(0, 120)
+    page.wait_for_function("() => window.atRest", timeout=3000)
+    assert region.evaluate("e => e.scrollLeft > 0" if touch else "e => e.scrollTop > 0")
+    region.evaluate("e => e.scrollTo(e.scrollWidth, e.scrollHeight)")
+    edges(wide, False)
+    assert all(abs(a - b) < 1 for a, b in zip(start, positions())), "header or identifying column moved"
+    assert region.evaluate("e => e.scrollTop > 0 && e.scrollLeft + e.clientWidth >= e.scrollWidth - 1")
+    region.evaluate("e => e.scrollTo(0, 0)")
+    edges(False, wide)
+    region.focus()
+    page.keyboard.press("Tab")
+    editor = table.locator("tbody td:last-child input").first
+    expect(editor).to_be_focused()
+    expect(editor).to_have_accessible_name(re.compile(r"\S"))
+    editor.fill("42")
+    assert editor.input_value() == "42"
+    assert editor.evaluate("""e => {
+        const r = e.getBoundingClientRect();
+        const pinned = e.closest('table').querySelector('thead th').getBoundingClientRect();
+        const frame = e.closest('.data-scroll').getBoundingClientRect();
+        return r.left >= pinned.right && r.top >= pinned.bottom && r.right <= frame.right && r.bottom <= frame.bottom
+            && document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === e;
+    }"""), "sticky cells cover the focused input"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", required=True)
@@ -65,6 +146,22 @@ def main():
                     bad += len(faults)
                     if args.pictures:
                         page.screenshot(path=args.pictures / f"{screen}-{scheme}-{size}.png", full_page=True)
+            context.close()
+        for width, enlarged in [(1440, False), (900, False), (390, False), (390, True)]:
+            touch = width < 1000
+            context = browser.new_context(viewport={"width": width, "height": 900}, has_touch=touch, is_mobile=touch)
+            page = context.new_page()
+            for scheme in ("light", "dark"):
+                case = f"data-table-{scheme}-{width}" + ("-large" if enlarged else "")
+                print("Checking", case)
+                assert page.goto(f"{args.origin}/view/{scheme}/parts").ok
+                if enlarged:
+                    page.evaluate("document.documentElement.style.fontSize = '200%'")
+                page.evaluate("document.fonts.ready")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "table widened the page"
+                data_table(page, touch)
+                if args.pictures:
+                    page.locator(".data-scroll").first.screenshot(path=args.pictures / f"{case}.png")
             context.close()
         browser.close()
     raise SystemExit(1 if bad else 0)
