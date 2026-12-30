@@ -137,6 +137,7 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
             "listen":addr, "firm":FIRM, "credential_file":secret.path(), "model_origin":model_origin, "model":"synthetic"
         });
         if saved_copies {
+            options["draft_fields"] = json!(true);
             options["copies"] = json!({
                 "directory": archive.path().join("records"),
                 "key_file": archive_key.path(),
@@ -294,6 +295,33 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     assert!(!denied.contains(ANSWER));
     assert_eq!(calls.lock().unwrap().len(), if saved_copies { 12 } else { 11 });
     assert!(!plugins::logs().lock().unwrap().contains(&"d".repeat(64)));
+    if saved_copies && std::env::var("LINCHPIN_CHAT_DRAFT_CONTEXT").as_deref() == Ok("1") {
+        admission.0.store(true, Ordering::SeqCst);
+        *identity.0.lock().unwrap() = plugins::ADA.into();
+        let id = desk.chat_context_sample().await;
+        let attach = format!("document={id}&revision=1&field=deponent_name");
+        let path = "/app/assistant/panel/draft";
+        assert_eq!(ask(&app, path, &attach, &origin).await.0, 403);
+        desk.set_chat_link(true);
+        let (status, panel) = ask(&app, path, &attach, &origin).await;
+        assert_eq!(status, 200);
+        assert!(panel.contains("Synthetic Deponent") && !panel.contains("City of Toronto"));
+        assert_eq!(ask(&app, COPIES, "", &origin).await.0, 403);
+        let source = "saved-draft-field";
+        let (status, answer) = ask(&app, PANEL, &submit(&panel, source, "Notice", "send"), &origin).await;
+        assert_eq!(status, 200);
+        let sent = calls.lock().unwrap().last().unwrap().to_string();
+        assert!(sent.contains("Synthetic Deponent") && !sent.contains("City of Toronto") && !sent.contains(&id));
+        let (status, review) = ask(&app, PANEL, &submit(&answer, source, "Reviewed+synthetic+wording", "preview"), &origin).await;
+        assert_eq!(status, 200);
+        let append = submit(&answer, source, field(&review, "question"), "append");
+        let (status, result) = ask(&app, PANEL, &append, &origin).await;
+        assert_eq!(status, 200);
+        assert!(result.contains("appended to the saved Draft"));
+        assert_ne!(ask(&app, PANEL, &append, &origin).await.0, 200);
+        assert_eq!(ask(&app, path, &attach, &origin).await.0, 409);
+        desk.set_chat_link(false);
+    }
     model_task.abort();
     if let Some(task) = stand_in {
         task.abort();

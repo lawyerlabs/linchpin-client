@@ -164,6 +164,9 @@ pub(super) async fn open(State(state): State<AppState>, Extension(gateway): Exte
         let thread = gateway.thread(&staff.session, true)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
+        if thread.context.is_some() {
+            return Err(Code::FORBIDDEN);
+        }
         thread.check_matter(&gateway, &headers, &staff).await?;
         let access = Access { state: &state, gateway: &gateway, headers: &headers, staff, matter: thread.matter.clone() };
         let source = thread.source.as_deref().or_else(|| sources().next().map(|(id, _)| id)).ok_or(Code::SERVICE_UNAVAILABLE)?;
@@ -192,6 +195,9 @@ pub(super) async fn change(
         let thread = gateway.thread(&staff.session, false)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
+        if thread.context.is_some() {
+            return Err(Code::FORBIDDEN);
+        }
         thread.check_matter(&gateway, &headers, &staff).await?;
         let access = Access { state: &state, gateway: &gateway, headers: &headers, staff, matter: thread.matter.clone() };
         apply(&access, &mut thread, form).await

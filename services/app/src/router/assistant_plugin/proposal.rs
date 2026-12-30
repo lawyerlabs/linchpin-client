@@ -88,7 +88,6 @@ pub(super) async fn handle(
             let original = answer.to_owned();
             context.checked_target(state, headers, &staff.actor).await?;
             confirm_access(state, headers, gateway, staff).await?;
-            thread.check_matter(gateway, headers, staff).await?;
             let pending = Pending {
                 token: opaque_id()?,
                 thread: thread.id.clone(),
@@ -115,13 +114,15 @@ pub(super) async fn handle(
             }
             // Consume even if the write outcome is unknown. A fresh review is required.
             let pending = thread.proposal.take().ok_or(Code::CONFLICT)?;
-            let (status, message) = append(state, headers, gateway, staff, thread, &pending).await;
+            let (status, message) = append(state, headers, gateway, staff, &pending).await;
             confirm_access(state, headers, gateway, staff).await?;
-            thread.check_matter(gateway, headers, staff).await?;
             if matches!(status, Code::FORBIDDEN | Code::UNAUTHORIZED) {
                 return Err(status);
             }
-            Ok(result(status, message, &pending.wording))
+            if status == Code::OK {
+                *thread = Thread::new(None)?;
+            }
+            Ok(result(status, message))
         }
         _ => Err(Code::BAD_REQUEST),
     }
@@ -159,7 +160,7 @@ async fn append(state: &AppState, headers: &HeaderMap, gateway: &AssistantGatewa
         Err(Code::FORBIDDEN | Code::UNAUTHORIZED | Code::NOT_FOUND) => return denied,
         Err(_) => return unavailable,
     };
-    if thread.check_matter(gateway, headers, staff).await.is_err() || confirm_access(state, headers, gateway, staff).await.is_err() {
+    if confirm_access(state, headers, gateway, staff).await.is_err() {
         return denied;
     }
     let Some(draft) = &state.draft else { return unavailable };
@@ -185,15 +186,13 @@ async fn append(state: &AppState, headers: &HeaderMap, gateway: &AssistantGatewa
     }
 }
 
-fn result(status: Code, message: &str, wording: &str) -> Response {
+fn result(status: Code, message: &str) -> Response {
     frame(
         status,
         &format!(
             r#"<h1>Draft proposal</h1><p role="status">{}</p>
-            <label>Reviewed wording<textarea rows="6" readonly>{}</textarea></label>
             <p><a href="{PANEL}">Back to Assistant chat</a></p>"#,
-            html_escape(message),
-            html_escape(wording)
+            html_escape(message)
         ),
     )
 }

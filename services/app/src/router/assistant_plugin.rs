@@ -17,8 +17,10 @@ use linchpin_auth_client::Secret;
 use linchpin_html::conversation::{composer, utterance};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod assistant_copies;
+mod context;
 mod matter;
 mod mcp;
+mod proposal;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -42,7 +44,7 @@ const TOOL: AppTool = AppTool {
     phone_bar: false,
     panel: r#"<section class="tool-panel" id="tool-assistant" data-tool="assistant" aria-label="Assistant" hidden>
 <div class="product-panel-heading"><h2 tabindex="-1">Assistant</h2></div>
-<iframe title="Assistant chat" loading="lazy" width="100%" height="730" src="/app/assistant/panel"></iframe></section>"#,
+<iframe name="assistant-panel" title="Assistant chat" loading="lazy" width="100%" height="730" src="/app/assistant/panel"></iframe></section>"#,
 };
 
 tokio::task_local! { static AVAILABLE: String; }
@@ -212,8 +214,9 @@ async fn confirm_access(state: &AppState, headers: &HeaderMap, gateway: &Assista
 
 pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
     let app = Router::new().route(PANEL, get(open).post(send)).merge(mcp::routes(gateway.research.clone()));
+    let app = if context::enabled() { app.route(DRAFT_CONTEXT, axum::routing::post(select_field)) } else { app };
     let app = if gateway.saved_copies { app.route(assistant_copies::PATH, get(assistant_copies::open).post(assistant_copies::change)) } else { app };
-    app.layer(DefaultBodyLimit::max(8192)).layer(Extension(gateway))
+    app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
 }
 
 pub(super) fn placement(shell: &mut Shell, current: &str) {
@@ -257,6 +260,8 @@ fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstre
 }
 
 struct Thread {
+    context: Option<Arc<context::DraftContext>>,
+    proposal: Option<proposal::Pending>,
     matter: Option<matter::Selection>,
     id: String,
     request: String,
@@ -275,6 +280,8 @@ impl Thread {
     fn new(source: Option<String>) -> Result<Self, StatusCode> {
         Ok(Self {
             matter: None,
+            context: None,
+            proposal: None,
             id: opaque_id()?,
             request: opaque_id()?,
             revision: 0,
@@ -287,6 +294,15 @@ impl Thread {
             draft: None,
             deadline: None,
         })
+    }
+    async fn check_context(&mut self, state: &AppState, headers: &HeaderMap, staff: &Staff) -> Result<(), StatusCode> {
+        if let Some(field) = &self.context
+            && let Err(code) = field.recheck(state, headers, &staff.actor).await
+        {
+            *self = Self::new(None)?;
+            return Err(code);
+        }
+        Ok(())
     }
     async fn check_matter(&mut self, gateway: &AssistantGateway, headers: &HeaderMap, staff: &Staff) -> Result<(), StatusCode> {
         if let Some(selection) = &self.matter
@@ -328,6 +344,8 @@ struct Question {
 #[derive(Serialize)]
 struct Run<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
+    draft: Option<context::Evidence<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     project: Option<&'a str>,
     firm: &'a str,
     staff: &'a str,
@@ -363,6 +381,7 @@ async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<A
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         thread.ensure_current()?;
         thread.check_matter(&gateway, &headers, &staff).await?;
+        thread.check_context(&state, &headers, &staff).await?;
         Ok(render(&thread, "", &gateway))
     }
     .await;
@@ -384,6 +403,13 @@ async fn send(
         let thread = gateway.thread(&staff.session, false)?;
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         thread.ensure_current()?;
+        if form.thread != thread.id || form.request != thread.request || form.revision != thread.revision {
+            return Err(StatusCode::CONFLICT);
+        }
+        if matches!(form.action.as_deref(), Some("preview" | "append")) {
+            return proposal::handle(&state, &headers, &gateway, &staff, &mut thread, form).await;
+        }
+        thread.proposal = None;
         let notice = turn(&state, &gateway, &headers, &staff, &mut thread, form).await?;
         Ok(render(&thread, notice, &gateway))
     }
@@ -399,9 +425,6 @@ async fn turn(
     thread: &mut Thread,
     form: Submission,
 ) -> Result<&'static str, StatusCode> {
-    if form.thread != thread.id || form.request != thread.request || form.revision != thread.revision {
-        return Err(StatusCode::CONFLICT);
-    }
     match form.action.as_deref() {
         Some("clear") => {
             *thread = Thread::new(None)?;
@@ -425,8 +448,10 @@ async fn turn(
         Some(_) => return Err(StatusCode::BAD_REQUEST),
     }
     thread.check_matter(gateway, headers, staff).await?;
+    thread.check_context(state, headers, staff).await?;
     let question = Question { source: form.source, question: form.question.trim().to_owned() };
-    if question.question.is_empty() || question.question.len() > MAX_QUESTION || !sources().any(|(id, _)| id == question.source) {
+    let valid_source = if thread.context.is_some() { question.source == context::SOURCE } else { sources().any(|(id, _)| id == question.source) };
+    if question.question.is_empty() || question.question.len() > MAX_QUESTION || !valid_source {
         return Err(StatusCode::BAD_REQUEST);
     }
     if thread.turns.len() >= MAX_TURNS {
@@ -444,6 +469,7 @@ async fn turn(
     }
     let next_request = opaque_id()?;
     let body = serde_json::to_vec(&Run {
+        draft: thread.context.as_deref().map(context::DraftContext::evidence),
         project: thread.matter.as_ref().map(|m| m.project.as_str()),
         firm: &state.auth_installation_id,
         staff: &staff.actor,
@@ -462,6 +488,7 @@ async fn turn(
         .unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
     confirm_access(state, headers, gateway, staff).await?;
     thread.check_matter(gateway, headers, staff).await?;
+    thread.check_context(state, headers, staff).await?;
     if thread.deadline.is_some_and(|deadline| deadline <= chrono::Utc::now().timestamp()) {
         thread.ensure_current()?;
         return Err(StatusCode::GONE);
@@ -538,10 +565,19 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
         let draft = thread.pending.as_ref().map(|question| question.question.as_str()).or(thread.draft.as_deref()).unwrap_or("");
         let input = composer("question", "Question", draft, MAX_QUESTION, 4);
         let send = Button::main("Send").sends("action", "send");
-        format!(
-            "<label for=\"assistant-source\">Sample source</label><select id=\"assistant-source\" name=\"source\">{options}</select>\
+        if let Some(field) = &thread.context {
+            let (title, text) = field.passage();
+            format!(
+                r#"<p>{title} [1]</p><blockquote>{}</blockquote><input type="hidden" name="source" value="{}">{input}{send}{clear}"#,
+                html_escape(text),
+                context::SOURCE
+            )
+        } else {
+            format!(
+                "<label for=\"assistant-source\">Sample source</label><select id=\"assistant-source\" name=\"source\">{options}</select>\
              <p>Changing the sample starts a new chat.</p>{input}{send}{clear}"
-        )
+            )
+        }
     };
     let form = format!("<form method=\"post\" action=\"{PANEL}\">{fields}{controls}</form>");
     let excerpts = thread.source.as_deref().and_then(super::chat::sample_passages).map_or(String::new(), |passages| {
@@ -554,13 +590,14 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     });
     let research = if gateway.research.is_some() { format!(r#"<p><a href="{}">Search Research</a></p>"#, mcp::SEARCH) } else { String::new() };
     let matter = if gateway.register.is_some() { matter::controls(thread.matter.as_ref(), &fields) } else { String::new() };
-    let copies = if gateway.saved_copies { assistant_copies::controls(thread) } else { String::new() };
+    let proposal = proposal::controls(thread);
+    let copies = if gateway.saved_copies && thread.context.is_none() { assistant_copies::controls(thread) } else { String::new() };
     let expiry = if thread.deadline.is_some() {
         "This temporary chat expires after 15 minutes or when its saved copy expires, whichever comes first."
     } else {
         "This temporary chat expires after 15 minutes."
     };
-    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{matter}{turns}{notice}{excerpts}{form}{copies}{research}"))
+    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{matter}{turns}{notice}{excerpts}{form}{proposal}{copies}{research}"))
 }
 
 fn refusal(status: StatusCode) -> Response {
@@ -602,4 +639,55 @@ fn credentials_require_private_regular_files() {
     assert!(credential(&link).is_none());
     file.as_file().set_permissions(std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(credential(file.path()).is_none());
+}
+
+pub(super) const DRAFT_CONTEXT: &str = "/app/assistant/panel/draft";
+pub(super) fn draft_context_picker(document: &str, revision: u64, details: &serde_json::Map<String, serde_json::Value>) -> String {
+    if !context::enabled() || AVAILABLE.try_with(|_| ()).is_err() {
+        return String::new();
+    }
+    let fields = context::choices(details);
+    if fields.is_empty() {
+        return String::new();
+    }
+    let options: String = fields
+        .into_iter()
+        .map(|field| {
+            let value = html_escape(field);
+            let label = html_escape(&field.replace('_', " "));
+            format!(r#"<option value="{value}">{label}</option>"#)
+        })
+        .collect();
+    let document = html_escape(document);
+    let review = Button::soft("Review saved field in Assistant").submit().attr("form", "draft-assistant-field");
+    format!(
+        r#"<details><summary>Assistant context</summary>
+        <input type="hidden" form="draft-assistant-field" name="document" value="{document}"><input type="hidden" form="draft-assistant-field" name="revision" value="{revision}">
+        <label>Saved text field <select form="draft-assistant-field" name="field">{options}</select></label>
+        <p>Open Assistant in the right panel to review. This starts a fresh temporary chat and clears the previous chat and unsent question. The field is sent only after review and Send.</p>{review}</details>"#
+    )
+}
+
+async fn select_field(
+    State(state): State<AppState>,
+    Extension(gateway): Extension<Arc<AssistantGateway>>,
+    headers: HeaderMap,
+    Form(selection): Form<context::Selection>,
+) -> Response {
+    let result = async {
+        if !exact_origin(&headers, &state.expected_hostname) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let staff = admit(&state, &headers).await?;
+        let thread = gateway.thread(&staff.session, true)?;
+        let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
+        let context = context::DraftContext::open(&state, &headers, &staff.actor, selection).await?;
+        confirm_access(&state, &headers, &gateway, &staff).await?;
+        let mut next = Thread::new(Some(context::SOURCE.into()))?;
+        next.context = Some(Arc::new(context));
+        *thread = next;
+        Ok(render(&thread, "Review the saved field before sending.", &gateway))
+    }
+    .await;
+    result.unwrap_or_else(refusal)
 }
