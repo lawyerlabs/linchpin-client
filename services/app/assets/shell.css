@@ -246,8 +246,19 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 .strip-button[data-recording] { border-color: var(--status-bad-fg); color: var(--status-bad-fg); font-weight: 600; }
 :is(.product-strip, .tool-strip)[hidden], .tool-panel[hidden] { display: none; }
 .tool-panel { flex: 0 0 min(var(--size-dock-column), 40vw); align-self: flex-start; position: sticky; top: 0; height: 100dvh; overflow-y: auto; padding: 12px 20px; background: var(--surface-panel); }
+#tool-assistant:not([hidden]):has(.assistant-frame) { display: flex; flex-direction: column; }
+.assistant-frame { flex: 1; min-height: 0; border: 0; }
+main:has(> .assistant-conversation) { padding: 0; }
+.assistant-conversation { display: flex; flex-direction: column; height: 100dvh; overflow-wrap: anywhere; }
+.assistant-conversation > .assistant-transcript { flex: 1; overflow: auto; padding: 6px; }
+.assistant-conversation > .assistant-transcript:focus-visible { outline-offset: -3px; }
+.assistant-conversation > .assistant-compose { flex: none; max-height: 55dvh; overflow: auto; padding: 6px; }
+.assistant-conversation :is(p, blockquote) { margin: .5rem 0; }
+.assistant-conversation summary { min-height: var(--size-button); padding-block: .625rem; cursor: pointer; }
+.assistant-conversation :is(#assistant-latest, dt) { scroll-margin-block: 6px; }
+.assistant-compose [data-chat="composer"] textarea { display: block; min-height: 3rem; resize: vertical; }
 .assistant-message { margin-block: .75rem; overflow-wrap: anywhere; }
-.assistant-message p { margin: 0; }
+.assistant-message [data-chat] { margin: 0; }
 .assistant-self { margin-inline-start: 1rem; padding: .5rem .75rem; background: var(--soft); border-radius: var(--radius-control); }
 .assistant-citation { display: flex; align-items: center; min-height: var(--size-button); overflow-wrap: anywhere; }
 .tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }

@@ -32,6 +32,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 const PANEL: &str = "/app/assistant/panel";
 const ACCESS: &str = "/staff/v1/apps/assistant";
+const ANSWER_READY: &str = "Answer ready. Check the source before relying on it.";
 const MAX_QUESTION: usize = 2048;
 const MAX_ANSWER: usize = 8192;
 const MAX_TURNS: usize = 8;
@@ -45,7 +46,7 @@ const TOOL: AppTool = AppTool {
     phone_bar: false,
     panel: r#"<section class="tool-panel" id="tool-assistant" data-tool="assistant" aria-label="Assistant" hidden>
 <div class="product-panel-heading"><h2 tabindex="-1">Assistant</h2></div>
-<iframe name="assistant-panel" title="Assistant chat" loading="lazy" width="100%" height="730" src="/app/assistant/panel"></iframe></section>"#,
+<iframe name="assistant-panel" title="Assistant chat" loading="lazy" width="100%" class="assistant-frame" src="/app/assistant/panel"></iframe></section>"#,
 };
 
 tokio::task_local! { static AVAILABLE: String; }
@@ -569,11 +570,22 @@ async fn turn(
     thread.check_context(state, headers, staff).await?;
     let question = Question { source: form.source, question: form.question.trim().to_owned() };
     let valid_source = if thread.context.is_some() { question.source == context::SOURCE } else { sources().any(|(id, _)| id == question.source) };
-    if question.question.is_empty() || question.question.len() > MAX_QUESTION || !valid_source {
+    if !valid_source {
         return Err(StatusCode::BAD_REQUEST);
     }
     if thread.turns.len() >= MAX_TURNS {
         return Err(StatusCode::GONE);
+    }
+    if question.question.is_empty() {
+        return Ok("Enter a question before sending.");
+    }
+    if question.question.len() > MAX_QUESTION {
+        // HTML maxlength counts UTF-16 units. Keep a browser-sized draft for correction.
+        if question.question.encode_utf16().count() > MAX_QUESTION {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        thread.draft = Some(question.question);
+        return Ok("Shorten your question. Some characters take more than one byte of the 2,048-byte limit.");
     }
     if thread.pending.as_ref().is_some_and(|pending| pending != &question) {
         return Err(StatusCode::CONFLICT);
@@ -626,7 +638,7 @@ async fn turn(
                 && !answer.contains(&staff.session) =>
         {
             thread.turns.push((question.question, answer));
-            "Answer ready. Check the source before relying on it."
+            ANSWER_READY
         }
         (TurnStatus::Insufficient, None) if reply.revision == thread.revision => "The selected sample does not support an answer.",
         (TurnStatus::Invalid, None) if reply.revision == thread.revision => "Assistant could not verify the answer.",
@@ -695,8 +707,18 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
         .map(|passage| passage.as_slice())
         .or_else(|| thread.source.as_deref().and_then(super::chat::sample_passages))
         .unwrap_or_default();
-    let turns: String = thread.turns.iter().map(|(question, answer)| message("You", question) + &cited_answer(answer, passages)).collect();
-    let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
+    let mut turns = String::new();
+    for (index, (question, answer)) in thread.turns.iter().enumerate() {
+        turns.push_str(&message("You", question));
+        let response = cited_answer(answer, passages);
+        if notice == ANSWER_READY && index + 1 == thread.turns.len() {
+            turns.push_str(&format!(r#"<div id="assistant-latest" tabindex="-1">{response}</div>"#));
+        } else {
+            turns.push_str(&response);
+        }
+    }
+    let target = if notice == ANSWER_READY { "" } else { r#" id="assistant-latest" tabindex="-1""# };
+    let notice = if notice.is_empty() { String::new() } else { format!(r#"<p role="status"{target}>{}</p>"#, html_escape(notice)) };
     let clear = Button::quiet("Start new chat").sends("action", "clear").attr("formnovalidate", "");
     let fields = format!(
         "<input type=\"hidden\" name=\"thread\" value=\"{}\"><input type=\"hidden\" name=\"request\" value=\"{}\">\
@@ -715,8 +737,8 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             })
             .collect();
         let draft = thread.pending.as_ref().map(|question| question.question.as_str()).or(thread.draft.as_deref()).unwrap_or("");
-        let input = composer("question", "Question", draft, MAX_QUESTION, 4);
-        let send = Button::main("Send").sends("action", "send");
+        let input = composer("question", "Question", draft, MAX_QUESTION, 2);
+        let send = Button::main("Send").sends("action", "send").attr("formaction", &format!("{PANEL}#assistant-latest"));
         if thread.context.is_some() {
             format!(r#"<input type="hidden" name="source" value="{}">{input}{send}{clear}"#, context::SOURCE)
         } else {
@@ -782,7 +804,11 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     };
     frame(
         StatusCode::OK,
-        &format!("<p>Use invented text only. {expiry}</p>{profile}{matter}{turns}{notice}{excerpts}{form}{proposal}{copies}{research}"),
+        &format!(
+            r#"<div class="assistant-conversation">
+            <section class="assistant-transcript" aria-label="Conversation" tabindex="0"><p>Use invented text only. {expiry}</p>{profile}{matter}{turns}{notice}{excerpts}</section>
+            <div class="assistant-compose">{form}{proposal}{copies}{research}</div></div>"#
+        ),
     )
 }
 
