@@ -1,6 +1,6 @@
 63609c2d7913e4fc Assistant conversation
 04cf794101641266 Buttons
-3624be5d22e4e0a3 Colours and sizes
+362b2812ebd5e7e0 Colours and sizes
 46a5953d16efe6c1 Document pages and fields
 cca8c0789e2c3673 Document text
 b36cde9a9dd886b8 Draft
@@ -11,7 +11,7 @@ d4bbe430702cd3a0 Groups, settings and facts
 fa0b70040c7fdd6e Lists
 db43827642ef73c1 Messages
 84821f4da6da0196 Page frame
-5e6343ea44a87c3e Plain elements
+2de1b2af4e0c1f44 Plain elements
 b352d6da06996152 Plugin values
 a7831801213a1e1f Question dialog
 989e7e3f19bb591f Rows in a panel
