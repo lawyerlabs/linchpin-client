@@ -12,7 +12,7 @@ GROUPS = {
     "mcp": ["linchpin-mcp-http-transport", "linchpin-mcp-admission", "linchpin-canlii-plugin", "capture-mcp"],
     "plugins": ["linchpin-plugins-service"],
     "draft": ["linchpin-draft-service"],
-    "firm-setup": ["linchpin-firm-setup", "linchpin-sendmail", "linchpin-theme"],
+    "firm-setup": ["linchpin-firm-setup", "linchpin-app-package", "linchpin-sendmail", "linchpin-theme"],
     "convert-cli": ["linchpin-convert-cli"],
 }
 

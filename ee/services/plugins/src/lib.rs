@@ -26,7 +26,7 @@ use linchpin_plugin_contract::{
 };
 use receipt::ReceiptState;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use store::{ActiveInstall, Confirmation, Store};
 
 pub const WIRE_LIMIT: usize = 64 * 1024;
@@ -56,10 +56,9 @@ impl From<rusqlite::Error> for Failure {
     }
 }
 
-pub const DRAFT_PACKAGE: &str = "linchpin.draft";
 /// Trusted app-plugin public keys, compiled in. The operator key was created
-/// 2026-12-23; no signed manifest exists yet, so Draft stays unavailable
-/// until one ships and verifies against it.
+/// 2026-12-23; no signed manifest exists yet, so each app stays unavailable
+/// until its manifest ships and verifies against it.
 pub const APP_PLUGIN_KEYS: &[(&str, [u8; 32])] = &[(
     "app-plugin-20261223-f1f677a0",
     [
@@ -75,23 +74,24 @@ pub trait Boundary: Send + Sync + 'static {
     fn destination(&self, package: &str) -> Option<&str>;
     fn healthy(&self, package: &str) -> Outcome<()>;
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)>;
-    /// Shipped app manifest bytes and signature, if draft is configured.
-    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
+    /// What this server has for an app plugin. `None`: it is not configured.
+    fn app(&self, _app: AppPlugin) -> Option<AppState> {
         None
     }
-    fn draft_configured(&self) -> bool {
-        false
-    }
-    fn draft_available(&self) -> bool {
-        false
-    }
-    fn draft_receipt_state(&self) -> ReceiptState {
-        ReceiptState::Missing
-    }
-    /// Expected service credential as 64 lower-hex bytes (decoded), if configured.
-    fn draft_access_credential(&self) -> Option<[u8; 32]> {
-        None
-    }
+}
+
+/// An app plugin that is configured on this server.
+#[derive(Clone)]
+pub struct AppState {
+    /// The manifest and its signature, as they are now. `None`: the server does not have the package.
+    pub shipped: Option<(Vec<u8>, [u8; 64])>,
+    /// False when a file or credential is missing or used twice.
+    pub available: bool,
+    pub receipt: ReceiptState,
+    /// When the verified receipt expires, or expired.
+    pub expires_at: Option<i64>,
+    /// The credential of the app's own service.
+    pub credential: Option<[u8; 32]>,
 }
 
 pub struct Service {
@@ -100,6 +100,8 @@ pub struct Service {
     vault: FileKeyVault,
     key_lock: std::sync::Mutex<()>,
     app_keys: Vec<[u8; 32]>,
+    /// The digest of each app manifest that the store has. An installation adds a manifest while this service runs.
+    recorded: std::sync::Mutex<BTreeMap<&'static str, String>>,
 }
 
 impl Service {
@@ -164,37 +166,71 @@ impl Service {
                 vault.unproject(package)?;
             }
         }
-        let service = Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys };
-        if let Some((_, raw, digest)) = service.verified_draft_manifest() {
-            // Draft has no keys. Deleting on every start retries a delete that failed before.
-            let recorded = service.store.record_shipped(DRAFT_PACKAGE, &digest, &raw).and_then(|()| service.vault.delete_package(DRAFT_PACKAGE));
-            if let Err(error) = recorded {
-                eprintln!("record_shipped failed for {DRAFT_PACKAGE}: {error:?}");
+        let service =
+            Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys, recorded: std::sync::Mutex::default() };
+        for app in AppPlugin::ALL {
+            if service.verified_app_manifest(app).is_none() && service.boundary.app(app).is_some_and(|state| state.shipped.is_some()) {
+                eprintln!("{} unavailable: no trusted key verifies the manifest", app.name());
             }
-        } else if service.boundary.draft_shipped().is_some() {
-            eprintln!("draft unavailable: no trusted key verifies the manifest");
         }
         Ok(service)
     }
 
-    fn is_draft(package: &str) -> bool {
+    fn is_app(package: &str) -> bool {
         AppPlugin::from_package_id(package).is_some()
     }
-    fn module_for(package: &str) -> ModuleId {
-        if Self::is_draft(package) { ModuleId::Draft } else { ModuleId::ExternalPlugins }
+
+    /// The licence module of an app. `None`: this version of Linchpin does not have the app.
+    pub(crate) fn app_module(app: AppPlugin) -> Option<ModuleId> {
+        match app {
+            AppPlugin::Draft => Some(ModuleId::Draft),
+            AppPlugin::Finance => Some(ModuleId::Finance),
+            AppPlugin::Assistant => None,
+        }
     }
 
-    fn verified_draft_manifest(&self) -> Option<(AppManifest, Vec<u8>, String)> {
-        let (raw, signature) = self.boundary.draft_shipped()?;
+    fn module_for(package: &str) -> Outcome<ModuleId> {
+        AppPlugin::from_package_id(package).map_or(Ok(ModuleId::ExternalPlugins), |app| Self::app_module(app).ok_or(Failure::NotFound))
+    }
+
+    fn verified_app_manifest(&self, app: AppPlugin) -> Option<(AppManifest, Vec<u8>, String)> {
+        let (raw, signature) = self.boundary.app(app)?.shipped?;
         let manifest = self.app_keys.iter().find_map(|key| AppManifest::verify(&raw, &signature, key).ok())?;
+        // The signed manifest of one app must not stand in for another.
+        if manifest.app() != app {
+            return None;
+        }
         let digest = sha256_hex(&raw);
+        self.record_manifest(app.package_id(), &digest, &raw);
         Some((manifest, raw, digest))
     }
 
-    /// Draft is usable only when configured, available, and a trusted key
-    /// verifies the shipped manifest. Otherwise receipt routes stay refused.
-    fn draft_usable(&self) -> bool {
-        self.boundary.draft_available() && self.verified_draft_manifest().is_some()
+    /// Record a manifest when it is new to this process.
+    fn record_manifest(&self, package: &'static str, digest: &str, raw: &[u8]) {
+        let Ok(mut recorded) = self.recorded.lock() else { return };
+        if recorded.get(package).is_some_and(|known| known == digest) {
+            return;
+        }
+        // An app has no keys. Deleting on every start retries a delete that failed before.
+        match self.store.record_shipped(package, digest, raw).and_then(|()| self.vault.delete_package(package)) {
+            Ok(()) => drop(recorded.insert(package, digest.to_owned())),
+            Err(error) => eprintln!("record_shipped failed for {package}: {error:?}"),
+        }
+    }
+
+    /// Finance is a separate download, and the download needs its licence. Thus the licence comes first.
+    fn awaits_package(&self, app: AppPlugin) -> bool {
+        app != AppPlugin::Draft && self.boundary.app(app).is_some_and(|state| state.available && state.shipped.is_none())
+    }
+
+    /// An app is usable only when configured, available, and a trusted key
+    /// verifies the shipped manifest.
+    fn app_usable(&self, app: AppPlugin) -> bool {
+        self.boundary.app(app).is_some_and(|state| state.available) && self.verified_app_manifest(app).is_some()
+    }
+
+    fn app_receipt(&self, app: AppPlugin) -> ReceiptState {
+        self.boundary.app(app).map_or(ReceiptState::Missing, |state| state.receipt)
     }
 
     fn manage(&self, bearer: &str, active: bool) -> Outcome<String> {
@@ -217,28 +253,32 @@ impl Service {
             Err(Failure::Inactive) => "expired",
             Err(_) => "unavailable",
         };
-        let apps = if self.boundary.draft_configured() {
-            let activation = if !self.draft_usable() {
-                "unavailable"
-            } else {
-                match self.boundary.draft_receipt_state() {
+        let apps: Vec<Value> = AppPlugin::ALL
+            .into_iter()
+            .filter_map(|app| {
+                let state = self.boundary.app(app)?;
+                let absent = self.awaits_package(app);
+                let activation = match state.receipt {
+                    _ if !absent && !self.app_usable(app) => "unavailable",
                     ReceiptState::Current => "active",
                     ReceiptState::Missing => "not_activated",
                     ReceiptState::Expired => "expired",
                     ReceiptState::Unverifiable => "unavailable",
+                };
+                let mut entry = json!({"package": app.package_id(), "activation": activation});
+                if absent {
+                    entry["absent"] = json!(true);
                 }
-            };
-            json!([{"package": DRAFT_PACKAGE, "activation": activation}])
-        } else {
-            json!([])
-        };
+                Some(entry)
+            })
+            .collect();
         Ok(json!({"activation": activation, "packages": self.store.inventory()?, "apps": apps}))
     }
 
     fn package_detail(&self, bearer: &str, package: &str, digest: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
-        if Self::is_draft(package) {
-            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+        if let Some(app) = AppPlugin::from_package_id(package) {
+            let (manifest, raw, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
@@ -276,7 +316,7 @@ impl Service {
     fn access_list(&self, bearer: &str, package: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
         let mut reply = json!({"package": package, "staff": self.store.access_list(package)?});
-        if package == DRAFT_PACKAGE {
+        if package == AppPlugin::Draft.package_id() {
             reply["publishers"] = json!(self.store.publishers(package)?);
         }
         Ok(reply)
@@ -292,70 +332,94 @@ impl Service {
         self.manage(bearer, false).map(|_| ())
     }
 
-    fn draft_receipt_access(&self, bearer: &str) -> Outcome<()> {
+    fn app_receipt_access(&self, bearer: &str, app: AppPlugin) -> Outcome<()> {
         self.manage(bearer, false)?;
-        if !self.boundary.draft_configured() || !self.draft_usable() {
-            return Err(Failure::Unavailable);
-        }
-        Ok(())
+        if self.app_usable(app) || self.awaits_package(app) { Ok(()) } else { Err(Failure::Unavailable) }
     }
 
-    /// Draft access for the Draft service. The caller must first check the
-    /// staff session with Auth; this only checks the service credential.
-    /// `access` is computed from install, shipped digest, approval and grant,
-    /// independently of `licence`, which the Draft service limits by.
-    pub fn draft_access(&self, credential: &[u8; 32], staff: &str) -> Outcome<Value> {
-        let expected = self.boundary.draft_access_credential().ok_or(Failure::Unavailable)?;
+    /// The caller is the service of the app. It must first check the staff session with Auth.
+    fn check_app_credential(&self, app: AppPlugin, credential: &[u8; 32]) -> Outcome<()> {
+        let expected = self.boundary.app(app).and_then(|state| state.credential).ok_or(Failure::Unavailable)?;
         let mut diff = 0u8;
         for (a, b) in credential.iter().zip(expected.iter()) {
             diff |= a ^ b;
         }
         if diff != 0 {
-            let _ = self.store.audit("unattributed", DRAFT_PACKAGE, None, "access_refused");
+            let _ = self.store.audit("unattributed", app.package_id(), None, "access_refused");
             return Err(Failure::Denied);
         }
-        let licence = match self.boundary.draft_receipt_state() {
+        Ok(())
+    }
+
+    /// The epoch of the installed app, if it is the shipped version and has the approval of the firm.
+    fn open_app(&self, app: AppPlugin) -> Outcome<Option<i64>> {
+        let package = app.package_id();
+        if self.store.changing(package)? {
+            return Ok(None);
+        }
+        let Some((manifest, raw, shipped)) = self.verified_app_manifest(app) else { return Ok(None) };
+        let install = match self.store.active(package) {
+            Ok(install) if install.digest == shipped => install,
+            Ok(_) | Err(Failure::NotReady) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match self.store.approval(package, &install.digest) {
+            Ok(approval) if check_app_approval(&manifest, &raw, &approval).is_ok() => Ok(Some(install.epoch)),
+            Ok(_) | Err(Failure::NotReady) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether this person can open the app, and the state of its licence.
+    /// `access` is computed from install, shipped digest, approval and grant,
+    /// independently of `licence`, which the service of the app limits by.
+    pub fn app_access(&self, app: AppPlugin, credential: &[u8; 32], staff: &str) -> Outcome<Value> {
+        self.check_app_credential(app, credential)?;
+        let access = match self.open_app(app)? {
+            None => false,
+            Some(epoch) => match self.store.check_access(app.package_id(), staff, epoch) {
+                Ok(()) => true,
+                Err(Failure::Denied) => false,
+                Err(error) => return Err(error),
+            },
+        };
+        let state = self.boundary.app(app).ok_or(Failure::Unavailable)?;
+        let licence = match state.receipt {
             ReceiptState::Current => "active",
             ReceiptState::Expired => "expired",
-            _ => "unverifiable",
+            // Draft does not know this value, and treats both in the same way.
+            ReceiptState::Missing if app != AppPlugin::Draft => "missing",
+            ReceiptState::Missing | ReceiptState::Unverifiable => "unverifiable",
         };
-        let mut access = false;
-        if !self.store.changing(DRAFT_PACKAGE)?
-            && let Some((manifest, raw, shipped)) = self.verified_draft_manifest()
-        {
-            match self.store.active(DRAFT_PACKAGE) {
-                Ok(install) if install.digest == shipped => match self.store.approval(DRAFT_PACKAGE, &install.digest) {
-                    Ok(approval) if check_app_approval(&manifest, &raw, &approval).is_ok() => {
-                        match self.store.check_access(DRAFT_PACKAGE, staff, install.epoch) {
-                            Ok(()) => access = true,
-                            Err(Failure::Denied) => {}
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    Ok(_) | Err(Failure::NotReady) => {}
-                    Err(error) => return Err(error),
-                },
-                Ok(_) | Err(Failure::NotReady) => {}
-                Err(error) => return Err(error),
-            }
+        let mut reply = json!({"access": access, "licence": licence});
+        if app != AppPlugin::Draft {
+            // The receipt is valid before `expires_at`, so its last second gives the last day.
+            let last_day = state.expires_at.and_then(|at| chrono::DateTime::from_timestamp(at - 1, 0));
+            reply["last_day"] = last_day.map_or(Value::Null, |at| json!(at.format("%Y-%m-%d").to_string()));
+        } else {
+            reply["templates"] = json!(access && self.store.publishers(AppPlugin::Draft.package_id())?.iter().any(|id| id == staff));
         }
-        let templates = access && self.store.publishers(DRAFT_PACKAGE)?.iter().any(|id| id == staff);
-        Ok(json!({"access": access, "licence": licence, "templates": templates}))
+        Ok(reply)
+    }
+
+    /// Everybody who can open the app now.
+    fn app_staff(&self, app: AppPlugin, credential: &[u8; 32]) -> Outcome<Value> {
+        self.check_app_credential(app, credential)?;
+        let staff = if self.open_app(app)?.is_some() { self.store.access_list(app.package_id())? } else { vec![] };
+        Ok(json!({"staff": staff}))
     }
 
     fn install_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
         self.install_receipt_for(bearer, data, ModuleId::ExternalPlugins, "external_plugins")
     }
 
-    fn install_draft_receipt(&self, bearer: &str, data: Outcome<Vec<u8>>) -> Outcome<()> {
-        self.install_receipt_for(bearer, data, ModuleId::Draft, DRAFT_PACKAGE)
+    fn install_app_receipt(&self, bearer: &str, app: AppPlugin, data: Outcome<Vec<u8>>) -> Outcome<()> {
+        self.app_receipt_access(bearer, app)?;
+        self.install_receipt_for(bearer, data, Self::app_module(app).ok_or(Failure::NotFound)?, app.package_id())
     }
 
     fn install_receipt_for(&self, bearer: &str, data: Outcome<Vec<u8>>, module: ModuleId, audit_name: &str) -> Outcome<()> {
         let actor = self.manage(bearer, false)?;
-        if module == ModuleId::Draft && (!self.boundary.draft_configured() || !self.draft_usable()) {
-            return Err(Failure::Unavailable);
-        }
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Receipt {
@@ -373,8 +437,10 @@ impl Service {
 
     fn upload(&self, bearer: &str, raw: &[u8]) -> Outcome<Value> {
         let actor = self.manage(bearer, true)?;
-        if serde_json::from_slice::<Value>(raw).ok().and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)).as_deref()
-            == Some(DRAFT_PACKAGE)
+        if serde_json::from_slice::<Value>(raw)
+            .ok()
+            .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
+            .is_some_and(|id| Self::is_app(&id))
         {
             return Err(Failure::AppPluginNotAllowed);
         }
@@ -387,13 +453,13 @@ impl Service {
         Ok(json!({"package": manifest.id(), "digest": digest}))
     }
 
-    /// Draft approve/enable need an active receipt, except an upgrade of an
+    /// To approve or enable an app needs an active receipt, except an upgrade of an
     /// already-active install may proceed on an expired, unverifiable or
     /// missing receipt. A first install always needs a current receipt.
-    fn draft_receipt_gate(&self) -> Outcome<()> {
-        match self.boundary.draft_receipt_state() {
+    fn app_receipt_gate(&self, app: AppPlugin) -> Outcome<()> {
+        match self.app_receipt(app) {
             ReceiptState::Current => Ok(()),
-            ReceiptState::Expired | ReceiptState::Unverifiable | ReceiptState::Missing if self.store.active(DRAFT_PACKAGE).is_ok() => Ok(()),
+            ReceiptState::Expired | ReceiptState::Unverifiable | ReceiptState::Missing if self.store.active(app.package_id()).is_ok() => Ok(()),
             ReceiptState::Expired => Err(Failure::Inactive),
             ReceiptState::Unverifiable => Err(Failure::Unavailable),
             ReceiptState::Missing => Err(Failure::NotActivated),
@@ -401,21 +467,21 @@ impl Service {
     }
 
     fn approve(&self, bearer: &str, package: &str, digest: &str, approval: &[u8]) -> Outcome<()> {
-        if Self::is_draft(package) {
+        if let Some(app) = AppPlugin::from_package_id(package) {
             let actor = self.manage(bearer, false)?;
             let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
             if actor != self.manage(bearer, false)? {
                 return Err(Failure::Denied);
             }
-            self.draft_receipt_gate()?;
-            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            self.app_receipt_gate(app)?;
+            let (manifest, raw, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
             check_app_approval(&manifest, &raw, approval).map_err(|_| Failure::NotReady)?;
             return self.store.approve(&actor, package, digest, approval);
         }
-        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
+        let actor = self.manage_module(bearer, Some(Self::module_for(package)?))?;
         let manifest = self.store.manifest(package, digest)?;
         check_approval(&manifest, approval, self.boundary.destination(package)).map_err(|_| Failure::NotReady)?;
         self.store.approve(&actor, package, digest, approval)
@@ -424,12 +490,12 @@ impl Service {
     fn revoke(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
         // Allowed after licence expiry, like disable and uninstall.
         let actor = self.manage(bearer, false)?;
-        if Self::is_draft(package) {
+        if let Some(app) = AppPlugin::from_package_id(package) {
             let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
             if actor != self.manage(bearer, false)? {
                 return Err(Failure::Denied);
             }
-            let (_, _, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            let (_, _, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
@@ -441,16 +507,17 @@ impl Service {
     }
 
     fn enable(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
-        let actor = if Self::is_draft(package) { self.manage(bearer, false)? } else { self.manage_module(bearer, Some(Self::module_for(package)))? };
-        if Self::is_draft(package) {
+        let app = AppPlugin::from_package_id(package);
+        let actor = if app.is_some() { self.manage(bearer, false)? } else { self.manage(bearer, true)? };
+        if let Some(app) = app {
             let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
             if actor != self.manage(bearer, false)? {
                 return Err(Failure::Denied);
             }
             // Gate and install-state checks run under the lock, so a disable
             // or uninstall cannot slip in between them.
-            self.draft_receipt_gate()?;
-            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            self.app_receipt_gate(app)?;
+            let (manifest, raw, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
@@ -476,11 +543,11 @@ impl Service {
     }
 
     fn stop(&self, bearer: &str, package: &str, remove: bool) -> Outcome<()> {
-        if !remove && !Self::is_draft(package) {
+        if !remove && !Self::is_app(package) {
             return self.store.stop(&self.manage(bearer, false)?, package, false);
         }
         let actor = self.manage(bearer, false)?;
-        // Draft disable takes the same lock as enable/approve, so the gate
+        // To disable an app takes the same lock as enable/approve, so the gate
         // and the install-state check cannot race a disable.
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
         if actor != self.manage(bearer, false)? {
@@ -498,7 +565,7 @@ impl Service {
 
     fn set_key(&self, bearer: &str, package: &str, secret: &str, value: &str) -> Outcome<()> {
         let actor = self.manage(bearer, true)?;
-        if Self::is_draft(package) {
+        if Self::is_app(package) {
             return Err(Failure::NotFound);
         }
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
@@ -558,7 +625,7 @@ impl Service {
     }
 
     fn grant(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
-        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)))? } else { self.manage(bearer, false)? };
+        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)?))? } else { self.manage(bearer, false)? };
         if staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }
@@ -567,8 +634,8 @@ impl Service {
 
     /// Who may publish firm templates. Only Draft has them.
     fn publisher(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
-        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)))? } else { self.manage(bearer, false)? };
-        if package != DRAFT_PACKAGE || staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
+        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)?))? } else { self.manage(bearer, false)? };
+        if package != AppPlugin::Draft.package_id() || staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }
         self.store.publisher(&actor, package, staff, allow)
@@ -597,7 +664,7 @@ impl Service {
         Ok(installs
             .into_iter()
             .filter_map(|(package, install)| {
-                if Self::is_draft(&package) {
+                if Self::is_app(&package) {
                     return None;
                 }
                 let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
@@ -641,7 +708,7 @@ impl Service {
     }
 
     fn authorize_access(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
-        if Self::is_draft(package) {
+        if Self::is_app(package) {
             return Err(Failure::Denied);
         }
         self.boundary.require_active_module(ModuleId::ExternalPlugins)?;

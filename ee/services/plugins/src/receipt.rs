@@ -33,6 +33,10 @@ impl ReceiptFile {
         Self { path, deployment, keys, module }
     }
 
+    pub(crate) fn module(&self) -> ModuleId {
+        self.module
+    }
+
     fn folder(&self) -> &Path {
         self.path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
     }
@@ -66,17 +70,22 @@ impl ReceiptFile {
     }
 
     pub fn state(&self) -> ReceiptState {
+        self.state_and_expiry().0
+    }
+
+    /// The state, and the expiry time of a receipt that verifies.
+    pub fn state_and_expiry(&self) -> (ReceiptState, Option<i64>) {
         let raw = match self.read() {
-            Err(_) => return ReceiptState::Unverifiable,
-            Ok(None) => return ReceiptState::Missing,
+            Err(_) => return (ReceiptState::Unverifiable, None),
+            Ok(None) => return (ReceiptState::Missing, None),
             Ok(Some(raw)) => raw,
         };
-        let Ok(text) = std::str::from_utf8(&raw) else { return ReceiptState::Unverifiable };
-        let Ok(grant) = self.verify(text.trim()) else { return ReceiptState::Unverifiable };
-        if grant.module != self.module {
-            return ReceiptState::Unverifiable;
+        let grant = std::str::from_utf8(&raw).ok().and_then(|text| self.verify(text.trim()).ok());
+        match grant.filter(|grant| grant.module == self.module) {
+            None => (ReceiptState::Unverifiable, None),
+            Some(grant) if grant.validity == Validity::Current => (ReceiptState::Current, Some(grant.expires_at)),
+            Some(grant) => (ReceiptState::Expired, Some(grant.expires_at)),
         }
-        if grant.validity == Validity::Current { ReceiptState::Current } else { ReceiptState::Expired }
     }
 
     pub fn require_active(&self) -> Outcome<()> {

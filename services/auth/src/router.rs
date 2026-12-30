@@ -357,6 +357,8 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         admission_check(browser, headers, body).await
     } else if path == "/internal/v1/draft/linked-owners" {
         draft_linked_owners(browser, headers, body).await
+    } else if path == "/internal/v1/finance/people" {
+        finance_people(browser, headers, body).await
     } else if path == "/internal/v1/session/delegate" {
         session_delegate_handler(browser, headers, body).await
     } else if path == "/internal/v1/tls/mode" {
@@ -1130,6 +1132,31 @@ async fn draft_linked_owners(browser: &Browser, headers: &HeaderMap, body: Body)
         Ok(owners) => {
             let owners: Vec<_> = owners.into_iter().map(|(id, name)| serde_json::json!({ "user_id": id, "display_name": name })).collect();
             json_reply(StatusCode::OK, serde_json::json!({ "owners": owners }).to_string())
+        }
+        Err(AuthError::NotAuthorized) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
+        Err(error) => api_error(&error),
+    }
+}
+
+/// `POST /internal/v1/finance/people`: the names of the staff, for the Finance service.
+/// Read-only; grants no access.
+async fn finance_people(browser: &Browser, headers: &HeaderMap, body: Body) -> Response {
+    if !browser.admission {
+        return api_error(&AuthError::AdmissionUnavailable);
+    }
+    let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
+    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        product_installation_id: String,
+    }
+    let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return api_error(&AuthError::InvalidRequest) };
+    match browser.store(move |s| s.finance_people(&service, &request.product_installation_id)).await {
+        Ok(people) => {
+            let people: Vec<_> =
+                people.into_iter().map(|(id, name, active)| serde_json::json!({ "user_id": id, "display_name": name, "active": active })).collect();
+            json_reply(StatusCode::OK, serde_json::json!({ "people": people }).to_string())
         }
         Err(AuthError::NotAuthorized) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
         Err(error) => api_error(&error),

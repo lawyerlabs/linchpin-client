@@ -5,7 +5,7 @@
 //! and destination, and then uses the plugin service's single-use confirmation
 //! for exactly those request bytes. Plugin text is always shown as plain text.
 
-use super::plugins::{Page, Stop, Submitted, Undelivered, alert, deliver, is_draft, valid_digest, valid_id};
+use super::plugins::{Page, Stop, Submitted, Undelivered, alert, app_of, deliver, valid_digest, valid_id};
 use super::ui::{Button, Message, empty, field};
 use super::{AppState, Shell, exact_origin, gate, html_escape, missing, navigation, page, session_tag};
 use crate::plugins::{PluginExchange, Upstream};
@@ -170,7 +170,7 @@ impl Client {
     /// The plugins that this person can use.
     pub(super) async fn usable(&self) -> Result<Vec<Entry>, Unread> {
         let mut usable: Usable = self.read(SERVICE.to_owned()).await?;
-        usable.packages.retain(|entry| valid_id(&entry.package) && !is_draft(&entry.package));
+        usable.packages.retain(|entry| valid_id(&entry.package) && app_of(&entry.package).is_none());
         Ok(usable.packages)
     }
 
@@ -182,8 +182,8 @@ impl Client {
             setup_required: bool,
             revision: String,
         }
-        // Draft has its own pages. It is not a plugin that staff run here.
-        if !valid_id(package) || is_draft(package) {
+        // An app has its own pages. It is not a plugin that staff run here.
+        if !valid_id(package) || app_of(package).is_some() {
             return Err(Unread::Problem(StatusCode::NOT_FOUND, "That plugin was not found."));
         }
         let wire: Wire = self.read(format!("{SERVICE}/{package}")).await?;

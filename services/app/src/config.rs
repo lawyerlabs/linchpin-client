@@ -73,6 +73,32 @@ pub struct Config {
     /// Convert PDF and Word files to text on this host (ADR 0020). Without it, the menu does not show Convert.
     #[serde(default)]
     pub convert: Option<ConvertConfig>,
+    /// Finance in the browser. Without it, the menu does not show Finance.
+    #[serde(default)]
+    pub finance: Option<FinanceConfig>,
+    /// Installation of a separate app from the Plugins pages. It also needs `licence`.
+    #[serde(default)]
+    pub installer: Option<InstallerConfig>,
+}
+
+/// The two folders between this program and the installer on the firm's server.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerConfig {
+    /// This program writes the signed packages and its request here.
+    pub downloads_dir: PathBuf,
+    /// Only the installer writes here.
+    pub status_dir: PathBuf,
+}
+
+/// Finance: the Finance service's loopback listener, and its credential.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FinanceConfig {
+    /// The Finance service, e.g. `http://127.0.0.1:8099`.
+    pub origin: String,
+    /// Path to the service credential for `linchpin:finance:staff`.
+    pub credential_file: PathBuf,
 }
 
 impl Config {

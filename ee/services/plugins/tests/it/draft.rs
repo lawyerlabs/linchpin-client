@@ -225,7 +225,7 @@ async fn empty_app_keys_and_bad_signature_give_no_access() {
     for i in 0..32 {
         c[i] = u8::from_str_radix(&CRED_HEX[i * 2..i * 2 + 2], 16).unwrap();
     }
-    assert_eq!(empty.draft_access(&c, STAFF).unwrap()["access"], false);
+    assert_eq!(empty.app_access(AppPlugin::Draft, &c, STAFF).unwrap()["access"], false);
     let raw = manifest("1.0.0");
     *f.flags.draft_shipped.lock().unwrap() = Some((raw, [7u8; 64]));
     assert_eq!(ask(&f, STAFF).await["access"], false);
@@ -464,7 +464,8 @@ async fn record_shipped_clears_old_external_package_including_grants_and_confirm
 
 struct Hook {
     inner: Synthetic,
-    fired: std::sync::atomic::AtomicBool,
+    /// Set after the service is open. The first question about the app then runs `act`.
+    armed: Arc<std::sync::atomic::AtomicBool>,
     act: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl Boundary for Hook {
@@ -486,25 +487,13 @@ impl Boundary for Hook {
     fn post(&self, p: &str, r: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         self.inner.post(p, r)
     }
-    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
-        self.inner.draft_shipped()
-    }
-    fn draft_configured(&self) -> bool {
-        self.inner.draft_configured()
-    }
-    fn draft_available(&self) -> bool {
-        self.inner.draft_available()
-    }
-    fn draft_receipt_state(&self) -> linchpin_plugins_service::receipt::ReceiptState {
-        if !self.fired.swap(true, SeqCst)
+    fn app(&self, app: AppPlugin) -> Option<AppState> {
+        if self.armed.swap(false, SeqCst)
             && let Some(f) = self.act.lock().unwrap().take()
         {
             f();
         }
-        self.inner.draft_receipt_state()
-    }
-    fn draft_access_credential(&self) -> Option<[u8; 32]> {
-        self.inner.draft_access_credential()
+        self.inner.app(app)
     }
 }
 
@@ -524,8 +513,10 @@ async fn enable_refused_when_disable_lands_after_first_check() {
         let status = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(other.oneshot(req)).unwrap().status();
         assert_eq!(status, 204);
     });
-    let hook = Hook { inner: Synthetic(f.flags.clone()), fired: Default::default(), act: Mutex::new(Some(act)) };
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook = Hook { inner: Synthetic(f.flags.clone()), armed: armed.clone(), act: Mutex::new(Some(act)) };
     let app = routes(Arc::new(Service::open_with_app_keys(&f.db, hook, vec![pubkey(&f.key)]).unwrap()));
+    armed.store(true, SeqCst);
     let req = Request::builder()
         .method("POST")
         .uri(format!("/management/v1/packages/{DRAFT}/{}/enable", f.digest))
@@ -533,6 +524,7 @@ async fn enable_refused_when_disable_lands_after_first_check() {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.oneshot(req).await.unwrap().status(), 503);
+    assert!(!armed.load(SeqCst), "the disable happened during the request");
 }
 
 fn lm1_token(key: &Ed25519KeyPair, module: &str) -> String {
@@ -564,20 +556,8 @@ impl Boundary for RuntimeDraft {
     fn post(&self, p: &str, r: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         self.0.post(p, r)
     }
-    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
-        self.0.draft_shipped()
-    }
-    fn draft_configured(&self) -> bool {
-        self.0.draft_configured()
-    }
-    fn draft_available(&self) -> bool {
-        self.0.draft_available()
-    }
-    fn draft_receipt_state(&self) -> linchpin_plugins_service::receipt::ReceiptState {
-        self.0.draft_receipt_state()
-    }
-    fn draft_access_credential(&self) -> Option<[u8; 32]> {
-        self.0.draft_access_credential()
+    fn app(&self, app: AppPlugin) -> Option<AppState> {
+        self.0.app(app)
     }
 }
 
@@ -687,6 +667,123 @@ async fn startup_draft_faults_keep_external_plugins_and_make_draft_unavailable()
     run("short sig", &r, &dr, "man", "shortsig", "ok", false).await;
     run("wrong sig", &r, &dr, "man", "wrongsig", "ok", false).await;
     run("relative x vs ./x", "zz-rel", "./zz-rel", "man", "sig", "ok", false).await;
+
+    // Two apps must not share a receipt or a credential. Each one says so, and the service still starts.
+    w("ok2", &"9".repeat(64));
+    w("ok3", CRED_HEX);
+    let mut config: Value = serde_json::from_slice(&std::fs::read(p("cfg")).unwrap()).unwrap();
+    config["receipt_file"] = json!(r);
+    config["draft"]["receipt_file"] = json!(dr);
+    config["finance"] = config["draft"].clone();
+    for (receipt, credential, expected) in [("fr", "ok2", true), ("dr", "ok2", false), ("fr", "ok", false), ("fr", "ok3", false)] {
+        config["finance"]["receipt_file"] = json!(p(receipt));
+        config["finance"]["access_credential_file"] = json!(p(credential));
+        std::fs::write(p("cfg"), config.to_string()).unwrap();
+        let runtime = Runtime::new(Config::read(&PathBuf::from(p("cfg"))).unwrap()).unwrap();
+        assert!(runtime.app(AppPlugin::Assistant).is_none(), "this version does not have it");
+        for app in [AppPlugin::Draft, AppPlugin::Finance] {
+            assert_eq!(runtime.app(app).unwrap().available, expected, "{app:?} {receipt} {credential}");
+        }
+    }
+}
+
+/// The same rules for the second app. Its reply also has the last day of the licence, and a list of its staff.
+#[tokio::test]
+async fn finance_is_an_app_with_its_own_manifest_and_licence() {
+    let f = draft_fixture();
+    let (finance, access, list) = ("linchpin.finance", "/service/v1/apps/finance/access", "/service/v1/apps/finance/staff");
+    let who = |staff: &str| json!({"staff": staff}).to_string();
+    // Without Finance on this server, its routes give nothing. The signed Draft manifest does not stand in for it.
+    assert_eq!(f.call("POST", access, CRED_HEX, &who(STAFF)).await.0, 503);
+    f.flags.finance.store(true, SeqCst);
+    assert_eq!(f.call("GET", "/management/v1/apps/finance/receipt", ADMIN, "").await.0, 503);
+    assert_eq!(f.call("POST", access, CRED_HEX, &who(STAFF)).await.1["access"], false);
+
+    let raw = json!({"schema":2,"type":"app","id":finance,"version":"1.0.0","label":"Finance","app":"finance"}).to_string().into_bytes();
+    let digest = linchpin_plugin_contract::sha256_hex(&raw);
+    *f.flags.draft_shipped.lock().unwrap() = Some((raw.clone(), sign(&f.key, &raw)));
+    drop(Service::open_with_app_keys(&f.db, Synthetic(f.flags.clone()), vec![pubkey(&f.key)]).unwrap());
+    assert_eq!(f.call("GET", MANAGE, ADMIN, "").await.1["apps"], json!([{"package": finance, "activation": "active"}]));
+    assert_eq!(f.call("POST", list, CRED_HEX, "{}").await.1, json!({"staff": []}));
+    let approval = json!({"schema":1,"type":"app","package_id":finance,"manifest_sha256":digest}).to_string();
+    let package = format!("/management/v1/packages/{finance}");
+    assert_eq!(f.call("PUT", &format!("{package}/{digest}/approval"), ADMIN, &approval).await.0, 204);
+    assert_eq!(f.call("POST", &format!("{package}/{digest}/enable"), ADMIN, "").await.0, 204);
+    assert_eq!(f.call("PUT", &format!("{package}/access/{STAFF}"), ADMIN, r#"{"allow":true}"#).await.0, 204);
+
+    for (mode, licence, last_day) in
+        [(1, "active", json!("2027-01-31")), (2, "expired", json!("2027-01-31")), (3, "unverifiable", Value::Null), (0, "missing", Value::Null)]
+    {
+        f.flags.draft_receipt_mode.store(mode, SeqCst);
+        let expected = json!({"access": true, "licence": licence, "last_day": last_day});
+        assert_eq!(f.call("POST", access, CRED_HEX, &who(STAFF)).await.1, expected);
+        assert_eq!(f.call("POST", access, CRED_HEX, &who(OTHER)).await.1["access"], false);
+    }
+    assert_eq!(f.call("POST", list, CRED_HEX, "{}").await.1, json!({"staff": [STAFF]}));
+    assert_eq!(f.call("POST", list, ADMIN, "{}").await.0, 403);
+    assert_eq!(f.call("POST", "/service/v1/apps/draft/staff", CRED_HEX, "{}").await.0, 503);
+    assert_eq!(f.call("POST", "/service/v1/apps/other/staff", CRED_HEX, "{}").await.0, 404);
+    assert_eq!(f.call("POST", &format!("{package}/disable"), ADMIN, "").await.0, 204);
+    assert_eq!(f.call("POST", list, CRED_HEX, "{}").await.1, json!({"staff": []}));
+    f.flags.draft_receipt_mode.store(1, SeqCst);
+    assert_eq!(f.call("POST", &format!("{package}/{digest}/enable"), ADMIN, "").await.0, 204);
+    assert_eq!(f.call("POST", list, CRED_HEX, "{}").await.1, json!({"staff": [STAFF]}));
+    // Without the approval, nobody can use this version or enable it again.
+    let approved = format!("{package}/{digest}/approval");
+    assert_eq!(f.call("DELETE", &format!("{package}/{}/approval", "0".repeat(64)), ADMIN, "").await.0, 404);
+    assert_eq!(f.call("DELETE", &approved, ADMIN, "").await.0, 204);
+    assert_eq!(f.call("POST", list, CRED_HEX, "{}").await.1, json!({"staff": []}));
+    assert_ne!(f.call("POST", &format!("{package}/{digest}/enable"), ADMIN, "").await.0, 204);
+}
+
+/// Finance comes as a separate download. Its licence comes first, and its manifest while this service runs.
+#[tokio::test]
+async fn finance_takes_a_licence_before_its_package_and_opens_without_a_restart() {
+    let f = draft_fixture();
+    let finance = "linchpin.finance";
+    let raw = json!({"schema":2,"type":"app","id":finance,"version":"1.0.0","label":"Finance","app":"finance"}).to_string().into_bytes();
+    let digest = linchpin_plugin_contract::sha256_hex(&raw);
+    *f.flags.draft_shipped.lock().unwrap() = Some((raw.clone(), sign(&f.key, &raw)));
+    f.flags.finance.store(true, SeqCst);
+    let absent = |absent: bool| f.flags.package_absent.store(absent, SeqCst);
+    let inventory = async || f.call("GET", MANAGE, ADMIN, "").await.1;
+    let receipt = "/management/v1/apps/finance/receipt";
+    let access = async || f.call("POST", "/service/v1/apps/finance/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await.1["access"].clone();
+
+    absent(true);
+    f.flags.draft_receipt_mode.store(0, SeqCst);
+    assert_eq!(f.call("GET", receipt, ADMIN, "").await.0, 204);
+    assert_eq!(inventory().await["apps"], json!([{"package": finance, "activation": "not_activated", "absent": true}]));
+    f.flags.draft_receipt_mode.store(1, SeqCst);
+    assert_eq!(inventory().await["apps"], json!([{"package": finance, "activation": "active", "absent": true}]));
+    let package = format!("/management/v1/packages/{finance}");
+    let approval = json!({"schema":1,"type":"app","package_id":finance,"manifest_sha256":digest}).to_string();
+    assert_eq!(f.call("PUT", &format!("{package}/{digest}/approval"), ADMIN, &approval).await.0, 404);
+    // A wrong configuration is still refused.
+    f.flags.draft_available.store(false, SeqCst);
+    assert_eq!(f.call("GET", receipt, ADMIN, "").await.0, 503);
+    f.flags.draft_available.store(true, SeqCst);
+
+    absent(false);
+    assert_eq!(f.call("PUT", &format!("{package}/{digest}/approval"), ADMIN, &approval).await.0, 204);
+    assert_eq!(f.call("POST", &format!("{package}/{digest}/enable"), ADMIN, "").await.0, 204);
+    assert_eq!(f.call("PUT", &format!("{package}/access/{STAFF}"), ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(access().await, true);
+    assert_eq!(inventory().await["apps"], json!([{"package": finance, "activation": "active"}]));
+
+    // A removal and a second installation of the same version keep the approval and the access.
+    absent(true);
+    assert_eq!(access().await, false);
+    absent(false);
+    assert_eq!(access().await, true);
+    let shipped = inventory().await["packages"].as_array().unwrap().iter().filter(|entry| entry["package"] == finance).count();
+    assert_eq!(shipped, 1);
+
+    // Draft comes with Linchpin, so it has no licence without its package.
+    f.flags.finance.store(false, SeqCst);
+    absent(true);
+    assert_eq!(f.call("GET", "/management/v1/apps/draft/receipt", ADMIN, "").await.0, 503);
+    assert_eq!(inventory().await["apps"], json!([{"package": DRAFT, "activation": "unavailable"}]));
 }
 
 #[tokio::test]
