@@ -86,6 +86,7 @@ enum Action<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Options {
+    tasks: Option<super::tasks::Options>,
     endpoints: Vec<Endpoint>,
     openrouter_models: Vec<String>,
     active: Option<Active>,
@@ -170,6 +171,9 @@ fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))
 }
 fn options_valid(o: &Options) -> bool {
+    if o.tasks.as_ref().is_some_and(|t| !t.valid()) {
+        return false;
+    }
     o.endpoints.len() <= 64
         && o.openrouter_models.len() <= 128
         && o.openrouter_models.iter().all(|m| model_id(m))
@@ -237,7 +241,7 @@ pub(super) async fn panel_options(
     gateway: &Arc<AssistantGateway>,
     headers: &HeaderMap,
     staff: &Staff,
-) -> Result<(Vec<PanelProfile>, Option<String>, bool), Code> {
+) -> Result<(Vec<PanelProfile>, Option<String>, bool, Option<super::tasks::Options>), Code> {
     let options: Options = call(state, gateway, headers, staff, Action::Options).await?;
     if !options_valid(&options) {
         return Err(Code::BAD_GATEWAY);
@@ -251,26 +255,7 @@ pub(super) async fn panel_options(
         })
         .collect();
     let visible = options.visible();
-    Ok((choices, options.active.map(|a| a.id), visible))
-}
-pub(super) async fn select(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff, id: &str) -> Result<(), Code> {
-    if !profile_id(id) {
-        return Err(Code::BAD_REQUEST);
-    }
-    let (profiles, active, _) = panel_options(state, gateway, headers, staff).await?;
-    if !profiles.iter().any(|p| p.id == id && p.available) {
-        return Err(Code::FORBIDDEN);
-    }
-    if active.as_deref() == Some(id) {
-        return Ok(());
-    }
-    gateway.invalidate_actor(&staff.actor)?;
-    let staff = admit(state, headers, gateway).await?;
-    let response: Updated = call(state, gateway, headers, &staff, Action::SelectProfile { profile_id: Some(id) }).await?;
-    if !response.updated || response.profile_id.as_deref().is_some_and(|id| !profile_id(id)) {
-        return Err(Code::BAD_GATEWAY);
-    }
-    gateway.invalidate_actor(&staff.actor)
+    Ok((choices, options.active.map(|a| a.id), visible, options.tasks))
 }
 fn secured(mut r: Response) -> Response {
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -445,6 +430,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
 pub(crate) fn example() -> String {
     let active = Active { id: "1".repeat(32), endpoint_id: "openrouter".into(), model: "example/research".into() };
     let options = Options {
+        tasks: None,
         endpoints: vec![Endpoint { id: "firm".into(), name: "Firm server".into(), models: vec!["example-local".into()], key_required: true }],
         openrouter_models: vec![active.model.clone(), "example/alternate".into()],
         profiles: vec![
@@ -837,7 +823,7 @@ mod tests {
 
     #[test]
     fn unavailable_profiles_remain_visible_for_removal_but_cannot_be_selected() {
-        let mut o = Options { endpoints: vec![], openrouter_models: vec![], active: None, profiles: vec![] };
+        let mut o = Options { tasks: None, endpoints: vec![], openrouter_models: vec![], active: None, profiles: vec![] };
         assert!(!o.visible());
         o.endpoints.push(Endpoint { id: "local".into(), name: "Local".into(), models: vec!["example".into()], key_required: false });
         assert!(o.visible());

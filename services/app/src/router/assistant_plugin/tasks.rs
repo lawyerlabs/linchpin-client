@@ -1,0 +1,156 @@
+//! Conversation-local routes. The panel never writes a personal or firm selection.
+use super::{Button, PANEL, StatusCode, Thread, html_escape, opaque_id};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Options {
+    revision: String,
+    choices: Vec<Choice>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    task: String,
+    model: String,
+    provider: String,
+    label: String,
+    local: bool,
+    default: bool,
+    available: bool,
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct Pin {
+    task: String,
+    model: String,
+    revision: String,
+}
+
+impl Choice {
+    fn matches(&self, pin: &Pin) -> bool {
+        self.task == pin.task && self.model == pin.model
+    }
+    fn pin(&self, revision: &str) -> Pin {
+        Pin { task: self.task.clone(), model: self.model.clone(), revision: revision.into() }
+    }
+    fn title(&self) -> String {
+        let task = match self.task.as_str() {
+            "general" => "General",
+            "writer" => "Writer",
+            _ => "Research",
+        };
+        let destination = if self.local { "Local".to_owned() } else { format!("External · {}", self.provider) };
+        html_escape(&format!("{task} · {destination} · {}", self.label))
+    }
+}
+
+impl Options {
+    pub fn valid(&self) -> bool {
+        let id = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        id(&self.revision)
+            && self.choices.len() <= 51
+            && self.choices.iter().all(|c| {
+                id(&c.model)
+                    && c.label.len() <= 128
+                    && c.provider.len() <= 64
+                    && (matches!(c.task.as_str(), "general" | "writer") || c.task == "research" && c.local)
+            })
+    }
+    fn find(&self, pin: &Pin) -> Option<&Choice> {
+        self.choices.iter().find(|choice| choice.available && choice.matches(pin))
+    }
+}
+
+impl Thread {
+    pub(super) fn update_tasks(&mut self, tasks: Option<Options>) -> Result<bool, StatusCode> {
+        let changed = (self.profiles_known || self.profiles_unavailable_seen)
+            && self.tasks.as_ref().map(|t| &t.revision) != tasks.as_ref().map(|t| &t.revision);
+        if changed {
+            self.request = opaque_id()?;
+            self.proposal = None;
+        }
+        if let Some(options) = &tasks {
+            let now = chrono::Utc::now().timestamp();
+            self.parked.retain(|t| t.deadline.is_none_or(|d| d > now) && t.pin.as_ref().is_some_and(|p| options.find(p).is_some()));
+            if let Some(pin) = &mut self.pin {
+                if options.find(pin).is_some() {
+                    pin.revision.clone_from(&options.revision);
+                }
+            } else if self.turns.is_empty() && self.pending.is_none() {
+                self.pin = options.choices.iter().find(|c| c.task == "general" && c.default && c.available).map(|c| c.pin(&options.revision));
+            }
+        }
+        self.tasks = tasks;
+        Ok(changed)
+    }
+
+    pub(super) fn allowed_task(&self) -> bool {
+        match (&self.tasks, &self.pin) {
+            (None, None) => true,
+            (Some(options), Some(pin)) => options.find(pin).is_some() && pin.revision == options.revision,
+            _ => false,
+        }
+    }
+
+    pub(super) fn switch_task(&mut self, index: usize) -> Result<(), StatusCode> {
+        let options = self.tasks.as_ref().ok_or(StatusCode::FORBIDDEN)?;
+        let choice = options.choices.get(index).filter(|c| c.available).ok_or(StatusCode::FORBIDDEN)?;
+        if self.pin.as_ref().is_some_and(|pin| choice.matches(pin)) {
+            return Ok(());
+        }
+        let pin = choice.pin(&options.revision);
+        let mut next = if let Some(at) = self.parked.iter().position(|t| t.pin.as_ref().is_some_and(|p| choice.matches(p))) {
+            self.parked.remove(at)
+        } else {
+            let mut fresh = Self::new(None)?;
+            fresh.matter = self.matter.clone();
+            fresh.context = self.context.clone();
+            if fresh.context.is_some() {
+                fresh.source = Some(super::context::SOURCE.into())
+            }
+            fresh
+        };
+        // Rotate the form nonce while preserving any pending inference id for retries.
+        next.request = opaque_id()?;
+        next.proposal = None;
+        self.carry_profiles(&mut next);
+        next.pin = Some(pin);
+        next.parked = std::mem::take(&mut self.parked);
+        let previous = std::mem::replace(self, next);
+        if previous.allowed_task() && previous.pin.is_some() && (!previous.turns.is_empty() || previous.pending.is_some() || previous.draft.is_some())
+        {
+            self.parked.push(previous);
+        }
+        Ok(())
+    }
+
+    pub(super) fn task_picker(&self, fields: &str) -> String {
+        let Some(tasks) = &self.tasks else { return String::new() };
+        let active = self.pin.as_ref().and_then(|pin| tasks.find(pin));
+        let mut options = String::new();
+        for (index, c) in tasks.choices.iter().enumerate() {
+            let selected = if self.pin.as_ref().is_some_and(|p| c.matches(p)) { " selected" } else { "" };
+            let disabled = if c.available { "" } else { " disabled" };
+            let hint = if !c.available {
+                " · Connection required"
+            } else if c.default {
+                " · Default"
+            } else {
+                ""
+            };
+            options += &format!(r#"<option value="{index}"{selected}{disabled}>{}{hint}</option>"#, c.title());
+        }
+        let current = active.map_or_else(|| "This task is unavailable. Check your connection or ask an administrator.".into(), Choice::title);
+        if tasks.choices.is_empty() || (tasks.choices.len() == 1 && active.is_some()) {
+            return format!("<p>{current}</p>");
+        }
+        let change = Button::soft("Switch task").sends("action", "switch_task");
+        format!(
+            r#"<p>{current}</p><form method="post" action="{PANEL}">{fields}<input type="hidden" name="source" value=""><input type="hidden" name="question" value="">
+        <label>Task and model <select name="choice" required>{options}</select></label>
+        <p>Switch back to resume this chat. Unsent text will be lost.</p>{change}</form>"#
+        )
+    }
+}

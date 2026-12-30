@@ -497,7 +497,16 @@ async fn personal_ai_connections() {
                 if action == "options" && options_down.load(Ordering::SeqCst) { return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))); }
                 let current = { let a = active.lock().unwrap(); if a.is_null() { Value::Null } else { json!({"id":a["id"],"endpoint_id":a["endpoint_id"],"model":a["model"]}) } };
                 let answer = match action.as_str() {
-                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a","vendor/model-b"],"active":current,"profiles":profiles.lock().unwrap().clone()}),
+                    "options" => { let mut view=json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a","vendor/model-b"],"active":current,"profiles":profiles.lock().unwrap().clone()});
+                        if current["model"]=="model-b" || current["model"]=="vendor/model-b" {
+                            let provider=if current["endpoint_id"]=="openrouter" {"OpenRouter"}else{"Firm Shared"};
+                            view["tasks"]=json!({"revision":"b".repeat(64),"choices":(["general","writer"].map(|task|json!({
+                                "task":task,"model":"a".repeat(64),"label":current["model"],"provider":provider,
+                                "local":false,"default":true,"available":true
+                            })))});
+                        }
+                        view
+                    },
                     "connect_custom" => {
                         let id = if body["action"]["endpoint_id"] == "firm_a" { "1".repeat(32) } else { "2".repeat(32) };
                         let profile = json!({"id":id,"endpoint_id":body["action"]["endpoint_id"],"model":body["action"]["model"],"available":true});
@@ -620,7 +629,7 @@ async fn personal_ai_connections() {
     let stale_send = submit(&unavailable_panel, "agreement-v1-p2", "not+silently+switched", "send");
     assert_eq!(ask(&app, PANEL, &stale_send, &origin).await.0, 409);
     let (_, panel) = ask(&app, PANEL, "", &origin).await;
-    assert!(panel.contains("Connection and model") && panel.contains("Firm Local") && panel.contains("Firm Shared"));
+    assert!(panel.contains("Task and model") && panel.contains("Firm Shared") && !panel.contains("Use connection"));
     let switch = format!(
         "thread={}&request={}&revision={}&source=&question=&action=select_profile&profile_id={}",
         field(&panel, "thread"),
@@ -628,7 +637,24 @@ async fn personal_ai_connections() {
         field(&panel, "revision"),
         "1".repeat(32)
     );
-    assert_eq!(ask(&app, PANEL, &switch, &origin).await.0, 303);
+    assert_eq!(ask(&app, PANEL, &switch, &origin).await.0, 400);
+    let current = submit(&panel, "agreement-v1-p2", "first+question", "send");
+    let (_, answered) = ask(&app, PANEL, &current, &origin).await;
+    assert!(answered.contains("first question"));
+    let count = turns.lock().unwrap().len();
+    let change = |page: &str, index: usize| format!("{}&choice={index}", submit(page, "", "", "switch_task"));
+    assert_eq!(ask(&app, PANEL, &change(&answered, 99), &origin).await.0, 403);
+    let (_, writer) = ask(&app, PANEL, &change(&answered, 1), &origin).await;
+    assert!(!writer.contains("first question"));
+    assert_eq!(ask(&app, PANEL, &change(&answered, 1), &origin).await.0, 409);
+    assert_eq!(turns.lock().unwrap().len(), count);
+    let (_, written) = ask(&app, PANEL, &submit(&writer, "agreement-v1-p2", "second+question", "send"), &origin).await;
+    assert_eq!(turns.lock().unwrap().last().unwrap()["pin"]["task"], "writer");
+    let (_, returned) = ask(&app, PANEL, &change(&written, 0), &origin).await;
+    assert!(returned.contains("first question") && !returned.contains("second question"));
+    assert_eq!(ask(&app, PANEL, &change(&answered, 1), &origin).await.0, 409);
+    assert_eq!(turns.lock().unwrap().len(), count + 1);
+    assert_eq!(ask(&app, "/app/settings/ai", &format!("action=select_profile&profile_id={}", "1".repeat(32)), &origin).await.0, 303);
     let (_, panel) = ask(&app, PANEL, "", &origin).await;
     let send = submit(&panel, "agreement-v1-p2", "pinned+question", "send");
     assert_eq!(ask(&app, PANEL, &send, &origin).await.0, 200);

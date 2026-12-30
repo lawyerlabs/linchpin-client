@@ -128,14 +128,17 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
             page.get_by_role("button", name="More", exact=True).click()
             page.get_by_role("button", name="Assistant", exact=True).filter(visible=True).first.click()
         panel = page.frame_locator('iframe[title="Assistant chat"]')
-        picker = panel.get_by_label("Connection and model")
+        expect(panel.get_by_label("Connection and model")).to_have_count(0)
+        picker = panel.get_by_label("Task and model")
         expect(picker).to_be_visible()
-        picker.select_option("1" * 32)
-        with page.expect_response(lambda res: res.url.endswith("/app/assistant/panel") and res.request.method == "POST") as switched:
-            panel.get_by_role("button", name="Use connection", exact=True).click()
-        assert switched.value.status == 303
-        expect(picker).to_have_value("1" * 32)
+        picker.select_option("1")
+        panel.get_by_role("button", name="Switch task", exact=True).click()
+        expect(panel.get_by_text("Writer · External · OpenRouter · vendor/model-b", exact=True).first).to_be_visible()
+        expect(panel.get_by_label("Task and model")).to_have_value("1")
+        page.screenshot(path=args.evidence / f"task-picker-{width}.png")
         page.goto(origin + "/app/settings/ai")
+        expect(page.get_by_role("row").filter(has_text="OpenRouter").get_by_text("Selected", exact=True)).to_be_visible()
+        page.get_by_role("row").filter(has_text="Firm Local").get_by_role("button", name="Use Firm Local").click()
         expect(page.get_by_role("row").filter(has_text="Firm Local").get_by_text("Selected", exact=True)).to_be_visible()
         for provider in ["Firm Local", "OpenRouter"]:
             row = page.get_by_role("row").filter(has_text=provider)
