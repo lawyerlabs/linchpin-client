@@ -67,7 +67,6 @@ fn place(app: PackageId) -> u32 {
         PackageId::Finance => 3,
         PackageId::Register => 4,
         PackageId::Assistant => 5,
-        PackageId::Glimmer => 6,
     }
 }
 
@@ -75,7 +74,6 @@ fn place(app: PackageId) -> u32 {
 fn users(app: PackageId) -> &'static [PackageId] {
     match app {
         PackageId::Register => &[PackageId::Finance],
-        PackageId::Glimmer => &[PackageId::Assistant],
         PackageId::Finance | PackageId::Assistant => &[],
     }
 }
@@ -168,7 +166,7 @@ impl Stack {
     pub fn install_app(&self, folder: &Path, app: PackageId, approved: Approved<'_>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let (release, host) = self.app_host()?;
-        if matches!(app, PackageId::Assistant | PackageId::Glimmer) && !host.assistant_relay {
+        if app == PackageId::Assistant && !host.assistant_relay {
             return Err(Error::Package("the stack files have no Assistant relay. Run the guided setup with the new release first"));
         }
         let (envelope, package) = self.accept(folder, app)?;
@@ -640,11 +638,9 @@ impl Host {
                 Connection::Auth => out(8443, self.address(LINCHPIN)),
                 Connection::Plugins => out(8784, self.address(LINCHPIN)),
                 Connection::Register => out(PackageId::Register.port(), self.address(place(PackageId::Register))),
-                Connection::Glimmer => out(PackageId::Glimmer.port(), self.address(place(PackageId::Glimmer))),
             }
         }
-        // Only the Register calls its dependants back. Glimmer accepts inference
-        // traffic from Assistant and gets no relay to any application.
+        // Only the Register calls its dependants back.
         if app == PackageId::Register {
             for user in users(app) {
                 out(user.port(), self.address(place(*user)));

@@ -773,14 +773,16 @@ def configure_apps(connection, plugins_origin):
 
 
 def configure_assistant(auth):
-    """Prepare the optional Assistant and Glimmer packages without starting either service."""
-    for name in ("assistant", "glimmer"):
-        for folder in ("config", "state"):
-            (APPS / name / folder).mkdir(parents=True, exist_ok=True)
+    """Prepare the optional Assistant package without starting it or choosing a model."""
+    for folder in ("config", "state"):
+        (APPS / "assistant" / folder).mkdir(parents=True, exist_ok=True)
     assistant = APPS / "assistant" / "config"
     origin = f"http://{LOOPBACK}:8788"
     runtime_path = assistant / "assistant.json"
     runtime = json.loads(runtime_path.read_text()) if runtime_path.is_file() else {}
+    # The previous package always wrote these fields for its bundled model.
+    runtime.pop("model_origin", None)
+    runtime.pop("model", None)
     credential_file = shared_credential("assistant.credential", APP, assistant)
     admin_file = shared_credential("assistant-admin.credential", APP, assistant)
     ai_installation = identifiers()["ai_installation_id"]
@@ -790,8 +792,6 @@ def configure_assistant(auth):
         "listen": f"{LOOPBACK}:8788",
         "firm": auth,
         "credential_file": credential_file,
-        "model_origin": f"http://{LOOPBACK}:8789",
-        "model": "glimmer-multi",
         "admin": {**runtime.get("admin", {}), "credential_file": admin_file},
     })
     update_app(assistant_plugin={

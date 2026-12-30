@@ -30,12 +30,10 @@ fn description(app: PackageId, revision: u64) -> Value {
     };
     let connections = match app {
         PackageId::Finance => json!(["auth", "plugins", "register"]),
-        PackageId::Assistant => json!(["glimmer"]),
         _ => json!([]),
     };
     let requires = match app {
         PackageId::Finance => json!([{"id": "linchpin.register", "revision": revision}]),
-        PackageId::Assistant => json!([{"id": "linchpin.glimmer", "revision": revision}]),
         _ => json!([]),
     };
     json!({
@@ -77,21 +75,13 @@ impl Fixture {
     }
 
     fn download_assistant(&self, revision: u64) {
-        for name in [
-            "downloads",
-            "data/apps/assistant/config",
-            "data/apps/assistant/state",
-            "data/apps/glimmer/config",
-            "data/apps/glimmer/state",
-            "data/app-packages",
-        ] {
+        for name in ["downloads", "data/apps/assistant/config", "data/apps/assistant/state", "data/app-packages"] {
             fs::create_dir_all(self.path(name)).unwrap();
         }
-        for app in [PackageId::Glimmer, PackageId::Assistant] {
-            let archive = format!("{}\n", image_of(app, revision));
-            self.write(&format!("downloads/{}.tar", sha256_hex(archive.as_bytes())), &archive);
-            self.put(app, &description(app, revision));
-        }
+        let app = PackageId::Assistant;
+        let archive = format!("{}\n", image_of(app, revision));
+        self.write(&format!("downloads/{}.tar", sha256_hex(archive.as_bytes())), &archive);
+        self.put(app, &description(app, revision));
     }
 
     fn install_assistant(&self) -> Result<(), Error> {
@@ -130,22 +120,20 @@ impl Fixture {
 }
 
 #[test]
-fn assistant_installs_glimmer_first_and_relays_only_inference_from_assistant() {
+fn assistant_installs_standalone_with_only_the_staff_relay() {
     let fixture = Fixture::installed();
     fixture.download_assistant(1);
     assert_eq!(fixture.install_assistant(), Ok(()));
     let log = fixture.read("fake.log");
-    assert!(log.find("glimmer up").unwrap() < log.find("assistant up").unwrap());
+    assert!(log.contains("assistant up"));
+    assert!(!log.contains("glimmer"));
     let assistant = fixture.read(".release/apps/assistant/gate.conf");
-    let glimmer = fixture.read(".release/apps/glimmer/gate.conf");
-    assert!(assistant.contains("listen 127.0.0.2:8789; proxy_pass 10.197.7.30:8789;"));
     assert!(assistant.contains("listen 10.197.7.29:8788; allow 10.197.7.26; deny all; proxy_pass 127.0.0.2:8788;"));
-    assert!(glimmer.contains("listen 10.197.7.30:8789; allow 10.197.7.29; deny all; proxy_pass 127.0.0.2:8789;"));
-    assert_eq!(glimmer.matches("proxy_pass").count(), 1);
-    assert_eq!(fixture.stack.remove_app(PackageId::Glimmer), Err(Error::Package("another installed app needs this app")));
+    assert_eq!(assistant.matches("proxy_pass").count(), 1);
+    assert!(!fixture.path("data/apps/glimmer").exists());
     assert_eq!(fixture.stack.remove_app(PackageId::Assistant), Ok(()));
     assert!(fixture.stack.apps().unwrap().is_empty());
-    assert!(fixture.path("data/apps/assistant/state").is_dir() && fixture.path("data/apps/glimmer/state").is_dir());
+    assert!(fixture.path("data/apps/assistant/state").is_dir());
 }
 
 #[test]
@@ -164,11 +152,15 @@ fn assistant_waits_for_a_release_with_the_staff_relay() {
 }
 
 #[test]
-fn assistant_refuses_a_signed_package_that_omits_glimmer_or_changes_its_entry_point() {
+fn assistant_refuses_a_signed_package_that_adds_a_dependency_or_connection_or_changes_its_entry_point() {
     let fixture = Fixture::installed();
     fixture.download_assistant(1);
     let mut assistant = description(PackageId::Assistant, 1);
-    assistant["requires"] = json!([]);
+    assistant["requires"] = json!([{"id": "linchpin.glimmer", "revision": 1}]);
+    fixture.put(PackageId::Assistant, &assistant);
+    assert!(preview(&fixture.path("downloads"), PackageId::Assistant).is_err());
+    assistant = description(PackageId::Assistant, 1);
+    assistant["connections"] = json!(["glimmer"]);
     fixture.put(PackageId::Assistant, &assistant);
     assert!(preview(&fixture.path("downloads"), PackageId::Assistant).is_err());
     assistant = description(PackageId::Assistant, 1);

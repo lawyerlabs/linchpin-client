@@ -149,9 +149,6 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
             PackageId::Register => {
                 format!("<dt>Also installs</dt><dd>The Register {}. It keeps the companies, contacts and matters.</dd>", html_escape(&other.version))
             }
-            PackageId::Glimmer => {
-                format!("<dt>Also installs</dt><dd>Glimmer {}. It runs the selected local model for Assistant.</dd>", html_escape(&other.version))
-            }
             PackageId::Finance | PackageId::Assistant => String::new(),
         })
         .collect();
@@ -160,7 +157,6 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
             Connection::Auth => "Sign-in, to check who opens it",
             Connection::Plugins => "The plugin service, to check the access and the licence",
             Connection::Register => "The Register, for contacts and matters",
-            Connection::Glimmer => "Glimmer, for local model inference",
         }
         .to_owned()
     });
