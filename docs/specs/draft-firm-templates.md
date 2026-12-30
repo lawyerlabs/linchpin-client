@@ -5,8 +5,9 @@
 **Record:** the ninth amendment to
 [ADR 0026](../adr/linchpin/0026-draft-app-plugin.md).
 
-**Built:** the [package contract](../../linchpin/contracts/draft/firm-template-v1.md) and the code
-that checks and fills a package. No page, store, converter or service is built.
+**Built:** the [package contract](../../linchpin/contracts/draft/firm-template-v1.md), the code
+that checks and fills a package, the publisher permission and the Draft service routes. No page,
+converter or hosted service is built in this repository.
 
 ## Intent
 
