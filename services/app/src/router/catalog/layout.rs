@@ -12,13 +12,20 @@ pub(super) fn example() -> String {
   <option value="bluebird-components">Bluebird Components</option>
 </select>"#;
 
+    let matter_control = r#"<select id="matter" name="matter" data-combobox><option value="">No matter</option><option value="m42">2026-042 · Commercial lease review</option></select>"#;
+
     let reference_control = r#"<input id="reference" name="reference" type="text" autocomplete="off" placeholder="INV-1001">"#;
 
     let date_control = r#"<input id="invoice-date" name="invoice-date" type="date">"#;
 
+    let due_date_control = r#"<input id="due-date" name="due-date" type="date">"#;
+
     let client = field("client", "Client", client_control, "");
+    let matter = field("matter", "Matter (optional)", matter_control, "");
     let reference = field("reference", "Reference", reference_control, "");
     let date = field("invoice-date", "Invoice date", date_control, "");
+    let due_date = field("due-date", "Due date", due_date_control, "");
+    let dates = format!(r#"<div class="field-row" data-pair>{date}{due_date}</div>"#);
     let facts = super::table(
         "example-usage",
         &[super::Column::Name("Measure"), super::Column::Fact("Value")],
@@ -26,7 +33,7 @@ pub(super) fn example() -> String {
     );
     format!(
         r##"<h1>Editable rows</h1><h2>Invoice</h2>
-        <form method="post"><div class="field-row" data-mixed>{client}{reference}{date}</div></form>
+        <form method="post"><div class="field-row" data-mixed>{client}{matter}{reference}{dates}</div></form>
         <h2>Settings</h2>
         <form method="post"><div class="property-row"><strong>Access</strong>
         <details class="reveal" data-choices><summary><span>Permissions (<span data-count>1</span>)</span></summary>

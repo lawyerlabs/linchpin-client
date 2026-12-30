@@ -14,7 +14,11 @@ layout = """(() => {
   const date = document.querySelector('input[type=date]');
   const reference = document.querySelector('#reference');
   const row = client.closest(".field-row").getBoundingClientRect();
-  const boxes = [client, reference, date].map(el => el.getBoundingClientRect());
+  const controls = [client, document.querySelector('#matter'), reference, date, document.querySelector('#due-date')]
+    .map(el => el.hidden ? el.previousElementSibling : el);
+  const boxes = controls.map(el => el.getBoundingClientRect());
+  const overlap = (a,b) => Math.min(a.right,b.right) - Math.max(a.left,b.left) > 1 &&
+                           Math.min(a.bottom,b.bottom) - Math.max(a.top,b.top) > 1;
   function type(value) {
     client.value = value;
     client.dispatchEvent(new Event("input", {bubbles:true}));
@@ -44,9 +48,10 @@ layout = """(() => {
     retained: rows.length === 1 && roles.join() === "read,edit" && details.querySelector("[data-count]").textContent === "2",
     pointer, filtered, chosen, cleared, closed: client.getAttribute("aria-expanded") === "false",
     contained: boxes.every(b => b.left >= row.left - 1 && b.right <= row.right + 1),
-    separate: boxes.every((a,i) => boxes.slice(i+1).every(b => a.right <= b.left || a.bottom <= b.top)),
-    aligned: row.width < 800 || (boxes.every(b => Math.abs(b.top - boxes[0].top) < 2) && boxes[2].width < boxes[0].width),
-    labelled: [client, date, reference].every(el => el.labels.length),
+    separate: boxes.every((a,i) => boxes.slice(i+1).every(b => !overlap(a,b))),
+    aligned: row.width < 1040 || (boxes.every(b => Math.abs(b.top - boxes[0].top) < 2) && boxes[3].width < boxes[0].width),
+    paired: row.width < 336 || boxes[3].top === boxes[4].top,
+    labelled: controls.every(el => el.labels.length),
     options: select.options.length >= 8,
     fits: document.documentElement.scrollWidth <= innerWidth + 1,
   };

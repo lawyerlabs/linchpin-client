@@ -722,7 +722,8 @@ button.workspace-item:hover { background: var(--state-hover); }
 .field-row[data-mixed] { display: flex; flex-wrap: wrap; }
 .field-row[data-mixed] > * { flex: 1 1 13rem; }
 .field-row[data-mixed] > :has(select) { flex-grow: 2; }
-.field-row[data-mixed] > :has(input:is([type=date], [type=number])) { flex: 0 1 12rem; }
+.field-row[data-mixed] > .field-row[data-pair] { flex: 0 1 22rem; grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr)); }
+.field-row[data-mixed] > .field:has(input:is([type=date], [type=number])) { flex: 0 1 12rem; }
 .property-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; overflow-wrap: anywhere; }
 .property-row > * { min-width: 0; max-width: 100%; }
 .property-row > :first-child { margin-inline-end: auto; }
