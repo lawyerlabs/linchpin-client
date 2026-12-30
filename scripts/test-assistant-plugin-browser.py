@@ -1,5 +1,6 @@
 """Run against the synthetic ASSISTANT_BROWSER_PORT fixture with the real service."""
 import argparse
+import os
 import runpy
 import tempfile
 from pathlib import Path
@@ -69,12 +70,19 @@ def check(page, width):
     assert "Question" in snapshot and "30 days" in snapshot
     (args.evidence / f"assistant-{width}.txt").write_text(snapshot)
     page.screenshot(path=args.evidence / f"assistant-{width}.png", full_page=True)
+
     def click(label):
         panel.get_by_role("button", name=label, exact=True).click()
 
     def copies():
         panel.get_by_role("link", name="View private copies").click()
         expect(panel.get_by_role("heading", name="Private copies")).to_be_visible()
+
+    if not os.environ.get("LINCHPIN_TEST_ASSISTANT_PROTECTED_EXECUTABLE"):
+        expect(panel.get_by_role("link", name="View private copies")).to_have_count(0)
+        click("Start new chat")
+        expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_have_count(0)
+        return
 
     click("Save private copy")
     expect(panel.get_by_text("Saved a private copy.")).to_be_visible()
@@ -101,6 +109,25 @@ def check(page, width):
     panel.get_by_role("link", name="Back to Assistant chat").click()
     click("Start new chat")
     expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_have_count(0)
+
+    if width == 1550 and os.environ.get("LINCHPIN_CHAT_DRAFT_CONTEXT") == "1":
+        picker = page.locator('select[form="draft-assistant-field"]')
+        expect(picker).to_have_count(1)
+        draft["tool"](page, "To finish")
+        page.get_by_text("Assistant context", exact=True).click()
+        picker.select_option("deponent_name")
+        page.get_by_role("button", name="Review saved field in Assistant").click()
+        panel = open_panel(page)
+        expect(panel.get_by_text("Synthetic Deponent", exact=True)).to_be_visible()
+        expect(panel.get_by_role("link", name="View private copies")).to_have_count(0)
+        question.fill("What is the selected name?")
+        click("Send")
+        panel.get_by_text("Use the latest answer in Draft", exact=True).click()
+        panel.get_by_label("Proposed wording").fill("Reviewed synthetic wording")
+        click("Review proposal")
+        expect(panel.get_by_label("Wording to append")).to_have_value("Reviewed synthetic wording")
+        click("Append to saved Draft")
+        expect(panel.get_by_role("status")).to_contain_text("appended to the saved Draft")
 
 
 with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:

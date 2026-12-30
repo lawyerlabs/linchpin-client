@@ -293,8 +293,8 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
          <noscript><div class=\"message\" data-tone=\"warn\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
          <section class=\"product-panel product-tools\" data-panel-name=\"Document tools\" data-short-name=\"To finish\" aria-label=\"Document tools\" data-product-tabs=\"draft-tools\"><h2>Document tools</h2>\
-         <details open data-product-tab><summary>To finish</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
-         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}{assistant_context}</section>\
+         <details open data-product-tab><summary>To finish</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div>{assistant_context}</details>\
+         <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}</section>\
          </div></form></div><script type=\"module\" src=\"/app/draft/page.js\"></script>",
         assistant_form = if assistant_context.is_empty() {
             String::new()

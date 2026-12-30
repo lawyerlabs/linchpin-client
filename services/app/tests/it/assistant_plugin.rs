@@ -215,6 +215,14 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     if let Ok(port) = std::env::var("ASSISTANT_BROWSER_PORT") {
         admission.0.store(true, Ordering::SeqCst);
         let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await.unwrap();
+        let document = if saved_copies && std::env::var("LINCHPIN_CHAT_DRAFT_CONTEXT").as_deref() == Ok("1") {
+            *identity.0.lock().unwrap() = plugins::ADA.into();
+            let sample = desk.chat_context_sample().await;
+            desk.set_chat_link(true);
+            sample
+        } else {
+            document
+        };
         println!("Assistant browser fixture listening on {}; sample {document}", listener.local_addr().unwrap());
         axum::serve(listener, app).await.unwrap();
         return;
