@@ -90,6 +90,11 @@ that is not in the catalog, and for a look that is not approved.
 
 ### Quiet controls and active states
 
+Give every control room inside its boundary and every group space around it. Keep 16px phone
+gutters, 12px horizontal padding in form fields and 8px in inline editors. Allow at least 8px
+around editable rows and dense cells for focus rings. Leave 6px between labels and fields,
+8px between related controls and 24px between sections. Keep touch targets intact.
+
 Give form fields and dropdowns a subtle flat fill, including empty fields. Omit resting underlines and shadows.
 Keep inline editors, sort controls and editable table cells transparent until hover or focus.
 Show a consistent chevron on dropdowns in both contexts.
