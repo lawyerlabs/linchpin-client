@@ -83,13 +83,48 @@ impl Model {
 }
 
 impl Policy {
-    pub fn render(&self) -> Result<String, StatusCode> {
+    fn validate(&self) -> Result<(), StatusCode> {
         if !revision(&self.revision)
             || self.models.len() > 288
             || self.models.iter().any(|m| !revision(&m.id) || m.name.is_empty() || m.provider.is_empty())
         {
             return Err(StatusCode::BAD_GATEWAY);
         }
+        Ok(())
+    }
+
+    pub(super) fn compare(&self, proposed: &Rules) -> Result<String, StatusCode> {
+        self.validate()?;
+        let label = |id: &String| self.models.iter().find(|model| &model.id == id).map_or_else(|| "Unavailable model".to_owned(), Model::label);
+        let describe = |rule: &Rule| {
+            let mut text = rule.default.as_ref().map_or_else(|| "Off".to_owned(), label);
+            if !rule.alternatives.is_empty() {
+                text += &format!("<div>Alternatives: {}</div>", rule.alternatives.iter().map(label).collect::<Vec<_>>().join(", "));
+            }
+            text
+        };
+        let rows = [
+            ("General", &self.rules.general, &proposed.general),
+            ("Research", &self.rules.research, &proposed.research),
+            ("Writer", &self.rules.writer, &proposed.writer),
+        ];
+        let comparison = table(
+            "comparison",
+            &[Column::Name("Task"), Column::Detail("Saved"), Column::Detail("Your changes")],
+            rows.map(|(task, saved, draft)| {
+                vec![
+                    task.into(),
+                    format!("<strong class=\"narrow\">Saved</strong> {}", describe(saved)),
+                    format!("<strong class=\"narrow\">Your changes</strong> {}", describe(draft)),
+                ]
+            }),
+        );
+        let notice = Message::warn("The task policy changed. Your changes were not saved.").focused();
+        Ok(format!(r#"{notice}<h2 id="comparison">Compare task settings</h2>{comparison}<a href="/app/admin/ai">Reload Firm AI</a>"#))
+    }
+
+    pub fn render(&self) -> Result<String, StatusCode> {
+        self.validate()?;
         let models = table(
             "models",
             &[Column::Name("Model"), Column::Detail("Provider"), Column::Fact("Processing and cost"), Column::State("Availability")],

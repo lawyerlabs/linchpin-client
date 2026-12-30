@@ -603,7 +603,11 @@ data: [DONE]
     assert!(recovery.contains("Research: Choose a default") && recovery.contains(r#"class="reveal" open"#));
     assert_eq!(recovery.matches(&format!(r#"<option value="{id}" selected"#)).count(), 2);
     assert_eq!(private_admin_http(app.clone(), path, "POST", &browser, &form).await.0, StatusCode::OK);
-    assert_eq!(private_admin_http(app.clone(), path, "POST", &browser, &form).await.0, StatusCode::CONFLICT);
+    let stale = form.replace(&format!("writer={id}"), "writer=off");
+    let (code, conflict) = private_admin_http(app.clone(), path, "POST", &browser, &stale).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(conflict.contains("Compare task settings") && conflict.contains("Your changes</strong> Off"));
+    assert!(!conflict.contains("Save task policy") && !conflict.contains(revision));
     let (_, saved) = private_admin_http(app.clone(), "/app/admin/ai", "GET", &browser, "").await;
     assert_eq!(saved.matches(&format!(r#"<option value="{id}" selected"#)).count(), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 0);

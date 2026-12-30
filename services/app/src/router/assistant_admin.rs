@@ -246,17 +246,28 @@ impl Integration {
         };
 
         let result = async {
-            if let Action::SetTaskPolicy { current, rules } = &action
-                && rules.invalid()
+            let submitted = match &action {
+                Action::SetTaskPolicy { current, rules } => Some((current, rules)),
+                _ => None,
+            };
+            let invalid = submitted.is_some_and(|(_, rules)| rules.invalid());
+            let response = if invalid { Err(StatusCode::BAD_REQUEST) } else { request(gateway, state, headers, token, staff, action.clone()).await };
+            if let Some((current, rules)) = submitted
+                && (invalid || matches!(response, Err(StatusCode::CONFLICT)))
             {
-                // Read through the normal admission checks. Never forward an invalid write.
+                // Read through the normal admission checks. Never retry a write on a new revision.
                 let bytes = request(gateway, state, headers, token, staff, Action::Summary { review_disconnect: false }).await?;
                 let mut summary: Summary = serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_GATEWAY)?;
-                let policy = summary.tasks.as_mut().filter(|p| &p.revision == current).ok_or(StatusCode::CONFLICT)?;
-                policy.rules = rules.clone();
-                return Ok((StatusCode::BAD_REQUEST, summary.render()?));
+                let policy = summary.tasks.as_mut().ok_or(StatusCode::CONFLICT)?;
+                if &policy.revision != current {
+                    return Ok((StatusCode::CONFLICT, policy.compare(rules)?));
+                }
+                if invalid {
+                    policy.rules = rules.clone();
+                    return Ok((StatusCode::BAD_REQUEST, summary.render()?));
+                }
             }
-            let bytes = request(gateway, state, headers, token, staff, action.clone()).await?;
+            let bytes = response?;
             Ok((StatusCode::OK, parse(action, &bytes)?))
         }
         .await;
