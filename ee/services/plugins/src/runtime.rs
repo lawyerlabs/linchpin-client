@@ -54,6 +54,8 @@ pub struct Config {
     pub finance: Option<AppConfig>,
     #[serde(default)]
     pub assistant: Option<AssistantConfig>,
+    #[serde(default)]
+    pub time: Option<AppConfig>,
 }
 
 #[derive(Deserialize)]
@@ -368,7 +370,7 @@ fn load_assistant(config: &Config, receipt_keys: &BTreeMap<String, [u8; 32]>) ->
     let own = config.assistant.as_ref()?;
     let available = [&config.receipt_file]
         .into_iter()
-        .chain(config.draft.iter().chain(&config.finance).map(|app| &app.receipt_file))
+        .chain(config.draft.iter().chain(&config.finance).chain(&config.time).map(|app| &app.receipt_file))
         .all(|other| !same_file(&own.receipt_file, other));
     if !available {
         eprintln!("assistant unavailable: receipt path is also used by another module");
@@ -386,12 +388,18 @@ fn load_assistant(config: &Config, receipt_keys: &BTreeMap<String, [u8; 32]>) ->
 /// The faults of an app make it configured-but-unavailable; they never fail startup.
 /// Each fault logs one fixed phrase: no paths, contents or secrets.
 fn load_app(app: AppPlugin, config: &Config, receipt_keys: &BTreeMap<String, [u8; 32]>) -> Option<LoadedApp> {
-    let (own, other) = match app {
-        AppPlugin::Draft => (config.draft.as_ref()?, config.finance.as_ref()),
-        AppPlugin::Finance => (config.finance.as_ref()?, config.draft.as_ref()),
-        AppPlugin::Assistant => return load_assistant(config, receipt_keys),
+    if app == AppPlugin::Assistant {
+        return load_assistant(config, receipt_keys);
+    }
+    let settings = |app| match app {
+        AppPlugin::Draft => config.draft.as_ref(),
+        AppPlugin::Finance => config.finance.as_ref(),
+        AppPlugin::Time => config.time.as_ref(),
+        AppPlugin::Assistant => None,
     };
-    let module = crate::Service::app_module(app)?;
+    let own = settings(app)?;
+    let others: Vec<_> = AppPlugin::ALL.into_iter().filter(|other| *other != app).filter_map(settings).collect();
+    let module = crate::Service::app_module(app);
     let mut available = true;
     let mut fault = |reason: &str| {
         available = false;
@@ -400,18 +408,20 @@ fn load_app(app: AppPlugin, config: &Config, receipt_keys: &BTreeMap<String, [u8
     if same_file(&own.receipt_file, &config.receipt_file) {
         fault("receipt path is also used by External Plugins");
     }
-    if other.is_some_and(|other| same_file(&own.receipt_file, &other.receipt_file)) {
+    if others.iter().any(|other| same_file(&own.receipt_file, &other.receipt_file))
+        || config.assistant.as_ref().is_some_and(|assistant| same_file(&own.receipt_file, &assistant.receipt_file))
+    {
         fault("receipt path is also used by another app");
     }
     let credential = read_hex_credential(&own.access_credential_file).ok();
     match credential {
         None => fault("access credential file missing or malformed"),
         Some(credential) => {
-            let mut others = vec![&config.management_credential_file, &config.staff_credential_file];
-            others.extend(config.backends.values().map(|b| &b.credential_file));
-            others.extend(other.map(|other| &other.access_credential_file));
-            if others.iter().any(|p| same_file(p, &own.access_credential_file))
-                || others.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == credential)
+            let mut files = vec![&config.management_credential_file, &config.staff_credential_file];
+            files.extend(config.backends.values().map(|b| &b.credential_file));
+            files.extend(others.iter().map(|other| &other.access_credential_file));
+            if files.iter().any(|p| same_file(p, &own.access_credential_file))
+                || files.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == credential)
             {
                 fault("access credential is also used elsewhere");
             }

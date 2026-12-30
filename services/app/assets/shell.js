@@ -234,6 +234,8 @@
           if (!other.hidden && panelSetters.has(other)) { panelSetters.get(other)(false, false, true); displaced.push(other); }
         });
       }
+      // Another tab can have changed it.
+      if (open && panel.hidden) { refreshTool(panel); }
       panel.hidden = !open;
       if (!open) { panel.dispatchEvent(new Event('toolclosed')); }
       button.setAttribute('aria-expanded', String(open));
@@ -256,14 +258,97 @@
       }
       if (returnToEditor) { opener = null; return; }
       var launch = document.querySelector('.rail-tools [aria-controls="' + panel.id + '"]');
-      if (launch && narrow.matches && railState) {
+      var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
+      // On a phone, the tool opens from More, or from its bar while it has a state.
+      if (launch && narrow.matches && railState && !button.getClientRects().length) {
         railState.open();
         launch.focus();
       } else {
-        var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
         (opener && opener.isConnected && opener.getClientRects().length ? opener : button).focus();
       }
       opener = null;
+    }
+    // The service of an app draws the contents of its tool, such as the timer of Time. They load after the page, so
+    // a slow service does not hold it. The forms of the tool work in the panel, so the page and its work stay.
+    // `form` is the form that a person sent. Without it, this only reads.
+    function fillTool(panel, address, focus, form, submitter) {
+      var name = panel.getAttribute('aria-label');
+      var body = panel.querySelector('[data-tool-body]');
+      var turn = String(Number(panel.dataset.turn || 0) + 1);
+      panel.dataset.turn = turn;
+      panel.setAttribute('aria-busy', 'true');
+      function show(next, status) {
+        body.querySelectorAll('form').forEach(function (form) { dirty.delete(form); });
+        body.replaceWith(next);
+        next.querySelectorAll('form[data-unsaved]').forEach(function (form) { dirty.add(form); });
+        strip.querySelector('[aria-controls="' + panel.id + '"] [data-tool-status]').replaceChildren(...(status ? document.importNode(status, true).childNodes : []));
+        startClocks();
+        // A message about a refused change has its own focus. The other contents start at the title of the tool.
+        if (focus && !panel.hidden) { (next.querySelector('[tabindex="-1"]') || panel.querySelector('h2')).focus(); }
+      }
+      var request = {cache: 'no-store'};
+      if (form) { Object.assign(request, {method: 'POST', body: new URLSearchParams(new FormData(form, submitter))}); }
+      fetch(address, request).then(function (response) {
+        return response.text();
+      }).then(function (text) {
+        // A form that a person started to use while this was on its way stays.
+        if (panel.dataset.turn !== turn || !focus && (typedIn(panel) || body.contains(document.activeElement))) { return; }
+        var view = new DOMParser().parseFromString(text, 'text/html');
+        var next = view.querySelector('[data-tool-body]');
+        if (next) { show(document.importNode(next, true), view.querySelector('[data-tool-status]')); return; }
+        if (form) { throw new Error('unconfirmed'); }
+        // Signed out, no access, or a service that does not answer. Its page says what to do.
+        next = document.createElement('div');
+        next.dataset.toolBody = 'failed';
+        var note = document.createElement('p');
+        var link = document.createElement('a');
+        note.setAttribute('role', 'alert');
+        note.textContent = name + ' cannot show its contents here. ';
+        link.href = panel.dataset.toolSource;
+        link.textContent = 'Open ' + name;
+        note.append(link);
+        next.append(note);
+        show(next, null);
+      }).catch(function () {
+        if (panel.dataset.turn !== turn) { return; }
+        if (form) {
+          // The form stays, with its values.
+          dirty.add(form);
+          say('Linchpin cannot confirm this change in ' + name + '. Look at the result there before you repeat it.');
+        } else {
+          body.dataset.toolBody = 'failed';
+          body.textContent = name + ' cannot answer now. Close and open it to try again.';
+        }
+      }).finally(function () {
+        if (panel.dataset.turn === turn) { panel.removeAttribute('aria-busy'); delete panel.dataset.sending; }
+      });
+    }
+    function typedIn(panel) { return Array.from(dirty).some(function (form) { return panel.contains(form); }); }
+    function refreshTool(panel) {
+      if (panel.dataset.toolSource && !panel.dataset.sending && !typedIn(panel)) { fillTool(panel, panel.dataset.toolSource); }
+    }
+    function serveTool(panel) {
+      if (!panel.dataset.toolSource) { return; }
+      panel.addEventListener('submit', function (event) {
+        var form = event.target;
+        event.preventDefault();
+        // One change at a time: a second click does not send it again.
+        if (panel.dataset.sending) { return; }
+        // The answer replaces the contents, so it also clears each other form.
+        var other = Array.from(dirty).some(function (item) { return item !== form && panel.contains(item); });
+        if (other && !confirm('Another form in ' + panel.getAttribute('aria-label') + ' has values that are not saved. Continue without them?')) { return; }
+        panel.dataset.sending = '';
+        // Not `form.action`: a button of the form can have that name.
+        fillTool(panel, form.getAttribute('action'), true, form, event.submitter);
+      });
+      panel.addEventListener('click', function (event) {
+        var link = event.target.closest('a[data-in-tool]');
+        if (!link || event.button !== 0 || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) { return; }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        fillTool(panel, link.href, true);
+      });
+      refreshTool(panel);
     }
     function mountPanel(panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
@@ -272,6 +357,7 @@
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
+      serveTool(panel);
       close.addEventListener('click', function () { dismiss(panel); });
       button.addEventListener('click', function () {
         if (panel.hidden) { opener = button; setTool(panel, true, true); } else { dismiss(panel); }
@@ -341,9 +427,11 @@
         next.forEach(function (item) {
           var id = item.firstElementChild.getAttribute('aria-controls');
           var existing = panels.find(function (panel) { return panel.id === id; });
-          if (existing) {
+          if (existing && !existing.dataset.toolSource) {
             refreshClocks(group.querySelector('[aria-controls="' + id + '"]'), item);
             refreshClocks(existing, view.getElementById(id));
+          }
+          if (existing) {
             document.querySelector('.rail-tools [aria-controls="' + id + '"]').setAttribute('aria-expanded', String(!existing.hidden));
             return;
           }

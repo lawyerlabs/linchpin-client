@@ -30,6 +30,7 @@ fn package_of(app: AppPlugin) -> Option<PackageId> {
         AppPlugin::Draft => None,
         AppPlugin::Assistant => Some(PackageId::Assistant),
         AppPlugin::Finance => Some(PackageId::Finance),
+        AppPlugin::Time => Some(PackageId::Time),
     }
 }
 

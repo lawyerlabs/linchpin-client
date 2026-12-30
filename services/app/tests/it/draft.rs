@@ -605,6 +605,26 @@ async fn a_draft_link_opens_the_documents_of_that_owner_only() {
     assert!(!desk.get("/app/draft").await.text().contains(&id), "Ada's own list stays separate");
 }
 
+/// The editor loads as its own page. Time works there, and Record does not, because a new page ends a recording.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_has_the_place_and_the_tool_of_time() {
+    use linchpin_app::app_service::{AppService, TIME};
+    let desk = Desk::new(true);
+    let id = data(&desk.document(ADA).await, "id").to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, axum::Router::new().fallback(|| async { "Timesheet" })).await.unwrap() });
+    let time = Some(Arc::new(AppService::new(&TIME, Arc::new(Fake(desk.world.clone())), &origin)));
+    let state = AppState { draft: Some(desk.draft.clone()), time, ..make_staff_state() };
+    let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", FORM)];
+    let page = ask(state, "POST", "/app/draft/open", form(&[("id", &id)]), &headers).await;
+    page.says(200, "id=\"draft-editor\"");
+    for part in ["href=\"/app/time\"", "aria-controls=\"tool-time\"", "data-tool-source=\"/app/time/tool\""] {
+        page.says(200, part);
+    }
+    assert!(!page.text().contains("tool-record"));
+}
+
 #[tokio::test]
 async fn the_menu_shows_draft_only_to_people_who_can_use_it() {
     let link = "href=\"/app/draft\"";

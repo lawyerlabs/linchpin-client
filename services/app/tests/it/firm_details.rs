@@ -34,6 +34,7 @@ fn state(bridge: Arc<dyn Exchange>, store: Option<Arc<FirmSettingsStore>>) -> Ap
         draft: None,
         convert: None,
         finance: None,
+        time: None,
     }
 }
 

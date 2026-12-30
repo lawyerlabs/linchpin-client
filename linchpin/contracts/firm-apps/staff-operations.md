@@ -143,6 +143,21 @@ returns `{"people": [{"user_id", "display_name", "active"}]}`. It includes
 people who left, because the change history of the books shows names. It never
 includes an email address, and grants no access.
 
+### `linchpin:time:staff`
+
+| Operation | Kind | Target type | Who | Phases |
+|---|---|---|---|---|
+| `time.use` | read | `time_installation` | Each active person of the firm | Admission, Disclosure |
+| `time.administer` | read | `time_installation` | Active administrators only; others receive `not_permitted` | Admission, Disclosure |
+
+The rules are the same as for `linchpin:finance:staff`. `time.administer`
+permits a person to give and remove Time access for each company. It gives no
+access to the time of another person.
+
+**Names of the staff:** `POST /internal/v1/time/people` (service credential
+bound to `linchpin:time:staff`). The request and the answer are the same as for
+Finance. The credential of one app is refused on the address of the other.
+
 ### `linchpin:share:staff`
 
 | Operation | Kind | Target type | Phases |

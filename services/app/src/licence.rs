@@ -90,6 +90,7 @@ pub enum Module {
     Draft,
     Finance,
     Chat,
+    Time,
 }
 
 impl Module {
@@ -100,6 +101,7 @@ impl Module {
             Self::Draft => "draft",
             Self::Finance => "finance",
             Self::Chat => "chat",
+            Self::Time => "time",
         }
     }
 }

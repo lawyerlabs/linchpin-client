@@ -45,3 +45,4 @@ and browser Sign release still need qualification.
 | [0028 — The browser application is the only staff app](0028-browser-only-staff-app.md) | Accepted. Native Sign, Share and Admin are removed; Auth's desktop sign-in retires; Firm Setup and the CLIs stay. Amends 0009, 0012, 0014, 0022 and 0023. |
 | [0029 — Licence sales](0029-licence-sales.md) | Accepted. A reduced copy of Keypost sells any offer; the licensing authority stays the only issuer, through one private sales API. Amends 0016 decisions 1 and 5. Not implemented. |
 | [0030 — Finance, an app plugin with its own pages](0030-finance-app-plugin.md) | Proposed. The second app plugin. The staff application sends `/app/finance` to a separate loopback service. Own `finance` module. |
+| [0031 — Time, an app plugin with an app-wide tool](0031-time-app-plugin.md) | Proposed. The third app plugin. Timesheet is a place in the rail, and Time is an app-wide tool that its service draws. Own `time` module. |

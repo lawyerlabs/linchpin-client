@@ -223,7 +223,10 @@ Choose a placement for each distinct plugin entry:
   plugin service cannot delay it.
 - A form plugin stays on the Plugins page. It does not get a place in the rail.
 - A placement gives no access. An administrator still gives access to each person.
+- The service of an app plugin can draw the panel of its tool. The panel loads after the page, and a change stays in the panel (ADR 0031).
 - On a phone, app-wide plugin tools open from More. Record keeps its place in the bottom bar.
+  While such a tool has a state, for example a running timer, a bar above the menu shows the state and opens the tool. The service of
+  the app gives the text. The page keeps the same room below its contents, so the bar covers nothing at the end of a page.
 - A plugin with no button works only after an administrator approves its files, its times and its destination.
 - Today the manifest has Plugins, Sign, Share and Draft. The other placements come with the first plugin that needs them.
 - **Plugins** is the list that a person can use. **Manage plugins** is the Settings page of the administrator.

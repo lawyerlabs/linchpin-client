@@ -520,6 +520,10 @@ fn module_http_request_bodies_use_the_credential_not_its_hash() {
         (false, Module::Draft, "draft"),
         (true, Module::Finance, "finance"),
         (false, Module::Finance, "finance"),
+        (true, Module::Chat, "chat"),
+        (false, Module::Chat, "chat"),
+        (true, Module::Time, "time"),
+        (false, Module::Time, "time"),
     ] {
         let response = json!({"receipt": RECEIPT, "revision": 1, "expires_at": 1924992000}).to_string();
         let (client, handle, dir) = http_authority(200, response);

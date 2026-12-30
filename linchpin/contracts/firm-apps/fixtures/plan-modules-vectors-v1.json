@@ -26,7 +26,8 @@
         "extraction": false,
         "external_plugins": false,
         "draft": false,
-        "finance": false
+        "finance": false,
+        "time": false
       },
       "note": "Legacy fallback: Active means LP2 covers sign and share only."
     },
@@ -89,7 +90,8 @@
         "extraction": false,
         "external_plugins": false,
         "draft": false,
-        "finance": false
+        "finance": false,
+        "time": false
       },
       "note": "allowance_used means enabled but quota exhausted: has_module is true."
     },
@@ -319,7 +321,8 @@
         "extraction": true,
         "external_plugins": false,
         "draft": false,
-        "finance": false
+        "finance": false,
+        "time": false
       },
       "note": "Extraction included row enables has_module(Extraction)."
     },
@@ -382,7 +385,8 @@
         "extraction": false,
         "external_plugins": false,
         "draft": false,
-        "finance": false
+        "finance": false,
+        "time": false
       },
       "note": "Expired extraction row is fail-closed: has_module(Extraction) is false."
     },
@@ -416,7 +420,8 @@
         "extraction": false,
         "external_plugins": true,
         "draft": false,
-        "finance": false
+        "finance": false,
+        "time": false
       },
       "note": "Included external_plugins row enables has_module(ExternalPlugins) without a usage count."
     },
@@ -450,7 +455,8 @@
         "extraction": false,
         "external_plugins": false,
         "draft": false,
-        "finance": false
+        "finance": false,
+        "time": false
       },
       "note": "Expired external_plugins row is fail-closed: has_module(ExternalPlugins) is false."
     },
@@ -510,7 +516,8 @@
         "extraction": false,
         "external_plugins": false,
         "draft": true,
-        "finance": false
+        "finance": false,
+        "time": false
       },
       "note": "Included draft row enables has_module(Draft) without a usage count, and does not enable external_plugins."
     },
@@ -570,7 +577,8 @@
         "extraction": false,
         "external_plugins": false,
         "draft": false,
-        "finance": true
+        "finance": true,
+        "time": false
       },
       "note": "Included finance row enables has_module(Draft) without a usage count, and does not enable external_plugins."
     },
@@ -599,6 +607,67 @@
       "expected": "invalid",
       "has_module": null,
       "note": "finance is unmetered and never reports a usage count."
+    },
+    {
+      "name": "time_included",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "time",
+            "state": "included",
+            "expires_at": 1831622400
+          }
+        ]
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": false,
+        "share": false,
+        "redaction": false,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": false,
+        "external_plugins": false,
+        "draft": false,
+        "finance": false,
+        "time": true
+      },
+      "note": "Included time row enables has_module(Time) only."
+    },
+    {
+      "name": "time_metered_invalid",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "time",
+            "state": "free",
+            "used": 0,
+            "limit": 5,
+            "remaining": 5,
+            "resets_at": 1802592000
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null,
+      "note": "time is unmetered and never reports a usage count."
     }
   ]
 }

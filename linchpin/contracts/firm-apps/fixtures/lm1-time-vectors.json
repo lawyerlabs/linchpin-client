@@ -1,0 +1,186 @@
+{
+  "schema": 1,
+  "description": "Synthetic LM1 Ed25519 vectors for the time module. Public keys and signed tokens only; the lm1-time-test seed is 32 bytes of 0x54, for tests of the issuer. time is bound to one installation, has no monthly_limit (its presence is invalid) and has the five-year maximum term.",
+  "envelope": "LM1.<key_id>.<base64url-payload>.<base64url-signature>",
+  "key_encoding": "base64url-unpadded",
+  "five_year_seconds": 158112000,
+  "status_values": [
+    "valid",
+    "expired",
+    "invalid"
+  ],
+  "keys": {
+    "lm1-time-test": "n0lDnp2wlbxBEe0l01eV2DG8VaBH9LHX9q7jd3u0EiA"
+  },
+  "vectors": [
+    {
+      "name": "time_valid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.Xo8RZNwfUiXVBpLCNFIX1z4k9XjJSz51dqY-A3fw2z83ac2LPUZUAVOR8ih2mW60qRRKSQUCHCCAKRVSfQaHDw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 1
+      }
+    },
+    {
+      "name": "time_five_year_valid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjIsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTk1ODExMjAwMH0.wBvF19u7Jd-1lN0efUKCjdgjbFEADORiHifKQC7GdY8IMI-XeLLKfFHoQKKjjHGkG6Ldev4DRCpcNxwxFYxFAA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "valid",
+      "receipt": {
+        "expires_at": 1958112000,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 2
+      }
+    },
+    {
+      "name": "expired",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTc2NDkwMDAwMCwiZXhwaXJlc19hdCI6MTc2NTUwNDgwMH0.jWPsgYFCJLwfDJuRy1TqGnLpz8c1W8Gbcdx9IHWM0zyT5Un1uT40akKGMn_CfAwirxYUlKWU5KPY2KYHf9KWAw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1766000000,
+      "status": "expired",
+      "receipt": {
+        "expires_at": 1765504800,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1764900000,
+        "module": "time",
+        "revision": 1
+      }
+    },
+    {
+      "name": "wrong_installation",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiI5Yzg1ODkwMS04YTU3LTQ3OTEtODFmZS00YzQ1NWIwOTliYzkiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.5BOii6__v_n8qc9qu299EaokcqPsDJfaNJNPfPR1hrlamDrnt7HsZquW6jAiNPAGMQqh9C1h5BQEc8diyzcjDA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "9c858901-8a57-4791-81fe-4c455b099bc9",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 1
+      }
+    },
+    {
+      "name": "monthly_limit_present_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMCwibW9udGhseV9saW1pdCI6NX0.6xEVUlUmKxgnQ9oEZ0H0DSL4YNsxa3VFcwYCFGcAjAE81mNecScR-b0BcW_IYUqZoMF8XchuU-29DUay4JXwCg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "monthly_limit": 5,
+        "revision": 1
+      }
+    },
+    {
+      "name": "over_five_years_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTk1ODExMjAwMX0.MJTD_EaBZKAFO31tXygehgHbAYrEhO96dKXCydIEULdrMiJIdBlvsmTukDudLsv7LjHLXNFMc1MTWdezV6KaCw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1958112001,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 1
+      }
+    },
+    {
+      "name": "revision_zero_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjAsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.FizwnLtIlEpgfxOtrWUL2tQnSzsXOiPLXcNpTq5vmQmvefdFvtAFsOPD9k09vfAwM64DoO82VBHdS3cqWmFHBQ",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 0
+      }
+    },
+    {
+      "name": "issued_in_future_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMTAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.g10-OiArNNghwLLjSa3AonTAItZedViSZHUDZ7a9-RDCldqpk6TANiNNYXZutVHeAQd6ITHuQ2qWZioazBXGAA",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800001000,
+        "module": "time",
+        "revision": 1
+      }
+    },
+    {
+      "name": "unknown_module_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lcyIsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.XiT0mW-hMej5trkIFxouwPu8rrQ-JnEuyKLmqJqSHBobg9dPZyPriA-pIUIuimIpxy5cVmRlNGKhfJoP-JT_Cw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "times",
+        "revision": 1
+      }
+    },
+    {
+      "name": "unknown_field_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMCwic2NvcGUiOiJpbnN0YWxsYXRpb24ifQ.eUHNe1xnU9EBlDg5nULoDzm54lPuT3WONpcrnJ4BD8ESUfI13fXi75Lclw2gMesQc1yeHrugSprMWEpUu6EMCg",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 1
+      }
+    },
+    {
+      "name": "duplicate_field_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsInJldmlzaW9uIjoxLCJpc3N1ZWRfYXQiOjE4MDAwMDAwMDAsImV4cGlyZXNfYXQiOjE4MzE2MjI0MDB9.qeXJaT4fRwOJGEuBqzB4-r6diq5hF3lyy_6BXJMhwt2fdksVH_yLFLGzSe_qRWXF4FA0YQB7X-mI0qcTiZ8UCw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 1
+      }
+    },
+    {
+      "name": "bad_signature_invalid",
+      "token": "LM1.lm1-time-test.eyJpbnN0YWxsYXRpb25faWQiOiIzZjI1MDRlMC00Zjg5LTQxZDMtOWEwYy0wMzA1ZTgyYzMzMDEiLCJtb2R1bGUiOiJ0aW1lIiwicmV2aXNpb24iOjEsImlzc3VlZF9hdCI6MTgwMDAwMDAwMCwiZXhwaXJlc19hdCI6MTgzMTYyMjQwMH0.X48RZNwfUiXVBpLCNFIX1z4k9XjJSz51dqY-A3fw2z83ac2LPUZUAVOR8ih2mW60qRRKSQUCHCCAKRVSfQaHDw",
+      "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+      "now": 1800000001,
+      "status": "invalid",
+      "receipt": {
+        "expires_at": 1831622400,
+        "installation_id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+        "issued_at": 1800000000,
+        "module": "time",
+        "revision": 1
+      }
+    }
+  ]
+}

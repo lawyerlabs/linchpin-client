@@ -78,7 +78,10 @@ pub struct Config {
     pub convert: Option<ConvertConfig>,
     /// Finance in the browser. Without it, the menu does not show Finance.
     #[serde(default)]
-    pub finance: Option<FinanceConfig>,
+    pub finance: Option<AppServiceConfig>,
+    /// Time in the browser. Without it, the menu and the tools do not show Time.
+    #[serde(default)]
+    pub time: Option<AppServiceConfig>,
     /// Installation of a separate app from the Plugins pages. It also needs `licence`.
     #[serde(default)]
     pub installer: Option<InstallerConfig>,
@@ -94,13 +97,13 @@ pub struct InstallerConfig {
     pub status_dir: PathBuf,
 }
 
-/// Finance: the Finance service's loopback listener, and its credential.
+/// An app plugin that draws its own pages: the loopback listener of its service, and its credential.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FinanceConfig {
-    /// The Finance service, e.g. `http://127.0.0.1:8099`.
+pub struct AppServiceConfig {
+    /// The service, e.g. `http://127.0.0.1:8099`.
     pub origin: String,
-    /// Path to the service credential for `linchpin:finance:staff`.
+    /// Path to the service credential for the audience of the app, e.g. `linchpin:finance:staff`.
     pub credential_file: PathBuf,
 }
 

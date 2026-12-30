@@ -1,4 +1,4 @@
-//! Finance: the staff app sends each request on. A pretend Finance service on a loopback port records what arrives.
+//! Finance and Time: the staff app sends each request on. A pretend service on a loopback port records what arrives.
 
 use super::plugins::ADA;
 use super::*;
@@ -8,7 +8,10 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, header},
     response::IntoResponse,
 };
-use linchpin_app::{draft::DraftExchange, finance::FinanceState};
+use linchpin_app::{
+    app_service::{AppService, FINANCE, TIME},
+    draft::DraftExchange,
+};
 use std::sync::Mutex;
 
 struct Seen {
@@ -65,7 +68,7 @@ async fn desk() -> (axum::Router, Fake) {
 }
 
 fn app(fake: &Fake, origin: &str) -> axum::Router {
-    routes(AppState { finance: Some(Arc::new(FinanceState::new(Arc::new(fake.clone()), origin))), ..make_staff_state() })
+    routes(AppState { finance: Some(Arc::new(AppService::new(&FINANCE, Arc::new(fake.clone()), origin))), ..make_staff_state() })
 }
 
 fn ask(method: &str, path: &str) -> axum::http::request::Builder {
@@ -219,4 +222,36 @@ async fn the_menu_shows_finance_only_to_people_who_can_open_it() {
     let request = Request::get("/app/").header(header::HOST, "other.example").header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
     assert_eq!(send(&app, request.body(Body::empty()).unwrap()).await.0, StatusCode::MISDIRECTED_REQUEST);
     assert_eq!(fake.0.lock().unwrap().tokens, 0);
+}
+
+/// The rail of a page of Time shows the other apps. The tool of Time is on the pages of the other apps.
+#[tokio::test(flavor = "multi_thread")]
+async fn time_gets_the_rail_and_gives_a_tool_to_the_other_pages() {
+    let (_, fake) = desk().await;
+    let (_, other) = desk().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let service = axum::Router::new().fallback(finance).with_state(fake.clone());
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    let served = |app, fake: &Fake| Some(Arc::new(AppService::new(app, Arc::new(fake.clone()), &origin)));
+    let app = routes(AppState { finance: served(&FINANCE, &other), time: served(&TIME, &fake), ..make_staff_state() });
+    let request = ask("GET", "/app/time/tool").header("x-linchpin-shell", "firm=Invented&app=draft").body(Body::empty()).unwrap();
+    assert_eq!(send(&app, request).await.0, StatusCode::OK);
+    {
+        let world = fake.0.lock().unwrap();
+        let seen = world.seen.iter().find(|seen| seen.address == "/app/time/tool").unwrap();
+        let shell: Vec<_> = seen.headers.get_all("x-linchpin-shell").iter().map(|line| line.to_str().unwrap()).collect();
+        assert!(shell.len() == 1 && shell[0].contains("app=finance&app=time") && !shell[0].contains("Invented"), "{shell:?}");
+        assert!(!shell[0].contains("app=draft"), "{shell:?}");
+    }
+    let home = || ask("GET", "/app/").body(Body::empty()).unwrap();
+    let (_, _, body) = send(&app, home()).await;
+    assert!(body.contains("href=\"/app/time\"") && body.contains("data-tool-source=\"/app/time/tool\""), "{body}");
+    let (_, _, body) = send(&app, ask("GET", "/app/draft").body(Body::empty()).unwrap()).await;
+    assert!(body.contains("href=\"/app/time\""), "the Draft pages have the place too: {body}");
+    // Nobody without access sees the place or the tool.
+    fake.0.lock().unwrap().status = StatusCode::FORBIDDEN;
+    let app = routes(AppState { time: served(&TIME, &fake), ..make_staff_state() });
+    let (_, _, body) = send(&app, home()).await;
+    assert!(!body.contains("/app/time"), "{body}");
 }

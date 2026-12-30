@@ -204,14 +204,8 @@ impl Registry {
                 ],
             )
             .with_audience(REGISTER_STAFF_AUDIENCE, vec![Operation::read("register.matter.read", &["register_matter"])])
-            .with_audience(
-                FINANCE_STAFF_AUDIENCE,
-                vec![
-                    Operation::read("finance.use", &["finance_installation"]),
-                    // Finance asks this to know whether the person is an administrator.
-                    Operation::read("finance.administer", &["finance_installation"]).admin_only(),
-                ],
-            )
+            .with_audience(FINANCE_STAFF_AUDIENCE, app_operations("finance"))
+            .with_audience(TIME_STAFF_AUDIENCE, app_operations("time"))
             .with_audience(
                 AI_AUDIENCE,
                 vec![
@@ -262,6 +256,9 @@ pub const DRAFT_STAFF_AUDIENCE: &str = "linchpin:draft:staff";
 pub const FINANCE_STAFF_AUDIENCE: &str = "linchpin:finance:staff";
 /// The audience for a staff read of an authorized Register matter.
 pub const REGISTER_STAFF_AUDIENCE: &str = "linchpin:register:staff";
+/// The audience of Time staff operations.
+pub const TIME_STAFF_AUDIENCE: &str = "linchpin:time:staff";
+
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 /// The administrator audience for plugin management.
@@ -273,6 +270,25 @@ pub const MAX_LINKED_OWNERS: usize = 32;
 
 /// The audience linchpin-app exchanges a browser session for, to check it is live (ADR 0014).
 pub const LINCHPIN_APP_SESSION_AUDIENCE: &str = "linchpin:app:session";
+
+/// The audience of an app that draws its own pages.
+pub fn app_audience(app: &str) -> Option<&'static str> {
+    match app {
+        "finance" => Some(FINANCE_STAFF_AUDIENCE),
+        "time" => Some(TIME_STAFF_AUDIENCE),
+        _ => None,
+    }
+}
+
+/// The operations of an app that draws its own pages.
+fn app_operations(app: &str) -> Vec<Operation> {
+    let target = format!("{app}_installation");
+    vec![
+        Operation::read(&format!("{app}.use"), &[&target]),
+        // The app asks this to know whether the person is an administrator.
+        Operation::read(&format!("{app}.administer"), &[&target]).admin_only(),
+    ]
+}
 
 /// A delegated credential as issued. Debug never shows the token.
 pub struct Delegated {
@@ -489,10 +505,11 @@ impl Store {
                     | PLUGINS_STAFF_AUDIENCE
                     | FINANCE_STAFF_AUDIENCE
                     | REGISTER_STAFF_AUDIENCE
+                    | TIME_STAFF_AUDIENCE
             ) {
                 return Err(AuthError::RateLimited);
             }
-            // The app takes one new token for each page check, each Finance page and each Share, Sign or plugin request.
+            // The app takes one new token for each page check, each page of Finance or Time and each Share, Sign or plugin request.
             // One publication, signing request or lookup is several requests. A refusal here would
             // stop a person who works quickly, so the oldest tokens end early instead.
             tx.execute(
@@ -643,7 +660,8 @@ impl Store {
             let user_phase = operation.all_phases_user || matches!(request.phase, Phase::Effect | Phase::Disclosure);
             let shape_ok = operation.target_types.contains(&target.kind)
                 && plain_id(&target.id)
-                && (!matches!(target.kind.as_str(), "plan_installation" | "finance_installation") || target.id == bound_product)
+                && (!matches!(target.kind.as_str(), "plan_installation" | "finance_installation" | "time_installation")
+                    || target.id == bound_product)
                 && (bound_audience != REGISTER_STAFF_AUDIENCE || register_target(&target.id));
             let user_ok = if operation.owner {
                 target.auth_user_id.as_deref() == Some(subject.user_id.as_str())
@@ -713,6 +731,7 @@ impl Store {
                 | PLUGINS_STAFF_AUDIENCE
                 | FINANCE_STAFF_AUDIENCE
                 | REGISTER_STAFF_AUDIENCE
+                | TIME_STAFF_AUDIENCE
         );
         if !subject.is_admin && (!staff_audience || operation.admin) {
             return deny(DenyReason::NotPermitted);
@@ -763,15 +782,15 @@ impl Store {
         Ok(owners)
     }
 
-    /// Read-only: the ID, display name and active state of everybody in the firm, for the Finance
-    /// service. It includes people who left, because the change history of the books shows names.
-    pub fn finance_people(&self, service_token: &str, product_installation_id: &str) -> Result<Vec<(String, String, bool)>, AuthError> {
+    /// Read-only: the ID, display name and active state of everybody in the firm, for the
+    /// service of an app. It includes people who left, because the records of an app show names.
+    pub fn app_people(&self, audience: &str, service_token: &str, product_installation_id: &str) -> Result<Vec<(String, String, bool)>, AuthError> {
         if !is_token(service_token) {
             return Err(AuthError::InvalidRequest);
         }
         let tx = self.conn.unchecked_transaction()?;
         let binding = service_binding(&tx, service_token)?;
-        if binding != Some((FINANCE_STAFF_AUDIENCE.to_owned(), product_installation_id.to_owned())) {
+        if binding != Some((audience.to_owned(), product_installation_id.to_owned())) {
             return Err(AuthError::NotAuthorized);
         }
         let mut stmt = tx.prepare("SELECT id, display_name, active FROM users WHERE firm_id = ?1 ORDER BY display_name, id")?;
