@@ -118,10 +118,12 @@ Install an app in the staff app or with commands. The examples use Finance. For 
 
 The private network named `finance` grows from `.40/29` to `.48/28` to give Time its own address. Existing stacks can still run Finance and Assistant on the old network. Before installing Time, schedule downtime and back up the stack and each app separately.
 
-1. Use the new tool to run `linchpin-stack stop <stack folder>` while the old stack files are in place.
-2. In the stack folder, run `docker compose down` to release the old network. Keep the data folders and volumes.
-3. Install the updated stack files, including `compose.desktop.yaml` and `app-gate.conf`. Run `docker compose run --rm init` with the updated setup image to prepare the app settings and credentials.
-4. Run `linchpin-stack start <stack folder>` and `linchpin-stack check <stack folder>`. The tool refreshes the installed app gates for the new addresses.
+1. Keep the current stack files and settings. With the stack healthy, [update](#update) to a signed release that supports Time. Run `linchpin-stack check <stack folder>`. If the update fails or rolls back, stop here. The old Auth image cannot prepare credentials for Time. Use the matching Auth, staff, plugin and Draft images from the same signed release. Mixing versions can make Draft unavailable.
+2. Run `linchpin-stack stop <stack folder>` with the new tool while the old stack files are still in place. In that folder run `docker compose down` to release the old network. Keep the data folders and volumes.
+3. Save the old stack files and settings. Install the matching `compose.desktop.yaml`, `desktop-setup.py` and `app-gate.conf`. Keep the release image settings in `.env`. Run `docker compose run --rm init` to prepare the app settings and credentials.
+4. Run `linchpin-stack start <stack folder>` and `linchpin-stack check <stack folder>`. The tool refreshes the installed app gates for the new addresses. Check that staff can open the existing apps before installing Time.
+
+If setup or startup fails, keep Time uninstalled. Stop the affected stack, retain its data and restore the saved stack files and settings together. Check the restored stack before allowing staff back in. Never point older services at the new settings or bypass the release downgrade check.
 
 ### Install an app with the button
 
@@ -175,6 +177,8 @@ If the computer stops during an installation, the installer runs `recover` when 
 4. In the staff app, an administrator approves and enables Finance in **Settings** > **Manage plugins**.
 
 The installer adds or updates the Register when needed. Time needs Register revision 2 or later. To update an app, do the same steps.
+
+When reinstalling Time over saved records, keep the last verified backup until you have checked a new snapshot. The first snapshot can run before the installer publishes the signed manifest. The Register refuses that request, and Time retries after an hour. After installation, use the Time maintenance commands to make and check a snapshot if you need one sooner. Keep the Register running and leave the manifest checks enabled.
 
 > **Warning:** The app stops during an update. If you update the Register, both Finance and Time stop during the update.
 
