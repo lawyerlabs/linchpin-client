@@ -301,6 +301,93 @@
   var hasWork = function () {
     return dirty.size > 0 || !!document.body.dataset.captureBusy || !!document.body.dataset.shareBusy || !!document.body.dataset.signBusy || !!document.body.dataset.convertBusy || !!document.body.dataset.busy;
   };
+  // The server returns the edit URL, new revision and next request key together.
+  document.querySelectorAll('form[data-autosave]').forEach(form => {
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    const retry = makeButton('quiet-button', 'Retry');
+    retry.hidden = true;
+    const saveButton = document.querySelector('button[form="' + form.id + '"]');
+    if (saveButton) saveButton.before(status, retry);
+    else form.prepend(status, retry);
+    let timer, pending, sending = false, edits = 0;
+    function schedule() {
+      edits++;
+      clearTimeout(timer);
+      if (!pending) {
+        status.textContent = 'Not saved';
+        timer = setTimeout(save, 1200);
+      }
+    }
+    async function save() {
+      clearTimeout(timer);
+      if (sending || !form.isConnected || !dirty.has(form)) return;
+      if (!pending) {
+        if (!form.checkValidity()) {
+          status.textContent = 'Unable to save. Complete the required fields.';
+          return;
+        }
+        const body = new URLSearchParams(new FormData(form));
+        body.set('autosave', 'yes');
+        pending = {body, edits};
+      }
+      sending = true;
+      retry.hidden = true;
+      status.textContent = 'Saving…';
+      try {
+        const response = await fetch(form.action, {method:'POST', body:pending.body, mode:'same-origin', redirect:'error'});
+        if (!response.ok) {
+          if (response.status === 422) pending = null;
+          throw Error();
+        }
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const receipt = page.querySelector('output[data-saved][data-edit]');
+        const key = page.querySelector('input[name=key]')?.value;
+        if (!receipt?.dataset.saved || !key || !form.isConnected) throw Error();
+        const edit = new URL(receipt.dataset.edit, location.href);
+        if (edit.origin !== location.origin || !edit.pathname.startsWith(form.action.replace(location.origin, '').replace(/(new|[0-9]+\/edit)$/, ''))) throw Error();
+        form.action = edit.href;
+        form.elements.revision.value = receipt.dataset.saved;
+        form.elements.key.value = key;
+        history.replaceState(history.state, '', edit);
+        const changed = edits !== pending.edits;
+        pending = null;
+        if (changed) schedule();
+        else {
+          dirty.delete(form);
+          status.textContent = 'Saved';
+        }
+      } catch (_) {
+        status.textContent = 'Unable to save. Your edits are still in this tab.';
+        retry.hidden = false;
+      } finally { sending = false; }
+    }
+    form.addEventListener('input', schedule);
+    form.addEventListener('change', schedule);
+    retry.onclick = save;
+    window.addEventListener('online', () => { if (pending) save(); });
+    form.addEventListener('submit', event => {
+      clearTimeout(timer);
+      if (pending) {
+        event.preventDefault();
+        event.stopPropagation();
+        save();
+      }
+    });
+  });
+  let submitting = new WeakSet();
+  document.addEventListener('submit', event => {
+    const form = event.target;
+    if (!form.hasAttribute('data-confirm') && !form.hasAttribute('data-autosave')) return;
+    if (submitting.has(form) || (form.dataset.confirm && !confirm(form.dataset.confirm))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    submitting.add(form);
+    queueMicrotask(() => { if (event.defaultPrevented) submitting.delete(form); });
+  }, true);
+  window.addEventListener('pageshow', () => { submitting = new WeakSet(); });
   function guardEdit(event) {
     var form = event.target.closest('form[data-guard]');
     if (form) { dirty.add(form); }

@@ -270,14 +270,14 @@ fn parts() -> Vec<Part> {
             &[
                 "product-grid", "page-grid", "product-panel", "product-panel-heading", "product-panel-open", "product-preview",
                 "product-preview-content", "product-signed-in", "product-strip", "product-tablist", "product-taskbar", "product-taskbar-panels",
-                "product-tools", "product-workspace", "product-actions", "task-head", "share-preview-content",
+                "register-panel", "product-tools", "product-workspace", "product-actions", "task-head", "share-preview-content",
             ],
             String::new(),
         ),
         part(
             "Tool strip",
             "The tools of the app and of the open item. It is on the right of this page. On a phone, a tool with a state is a bar above the menu.",
-            &["tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-desktop-tool", "strip-phone-tool"],
+            &["activity-button", "activity-controls", "tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-desktop-tool", "strip-phone-tool"],
             String::new(),
         ),
         part(
