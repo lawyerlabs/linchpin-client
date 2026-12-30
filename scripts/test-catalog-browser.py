@@ -176,6 +176,28 @@ def application_settings(page, origin, scheme, width, enlarged, pictures):
                 assert page.goto(url).ok
 
 
+def task_settings(page, origin, scheme, width, enlarged, pictures):
+    case = f"firm-ai-{scheme}-{width}" + ("-large" if enlarged else "")
+    assert page.goto(f"{origin}/view/{scheme}/firm-ai").ok
+    if enlarged:
+        page.evaluate("document.documentElement.style.fontSize = '200%'")
+    page.evaluate("document.fonts.ready")
+    for task in ("General", "Research", "Writer"):
+        expect(page.get_by_label(f"{task} default")).to_be_visible()
+    expect(page.get_by_role("table", name="Cloud test budget")).to_be_visible()
+    if pictures:
+        page.screenshot(path=pictures / f"{case}.png")
+        (pictures / f"{case}.txt").write_text(page.locator("main").aria_snapshot(), encoding="utf-8")
+    for opened in (False, True):
+        if opened:
+            page.get_by_label("General default").select_option(index=2)
+            page.get_by_label("General alternatives").press("Enter")
+            expect(page.locator('[name="general_allow"]').first).to_be_visible()
+        faults = page.evaluate(FAULTS, width < 1000)
+        assert not faults, (case, faults)
+    print("Checked", case)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", required=True)
@@ -204,6 +226,7 @@ def main():
             for scheme in ("light", "dark"):
                 for enlarged in (False, True):
                     application_settings(page, args.origin, scheme, width, enlarged, args.pictures)
+                    task_settings(page, args.origin, scheme, width, enlarged, args.pictures)
             context.close()
         for width, enlarged in [(1440, False), (900, False), (390, False), (390, True)]:
             touch = width < 1000

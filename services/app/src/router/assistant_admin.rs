@@ -1,4 +1,5 @@
 //! Admin gateway for the signed Assistant runtime. Browser requests cannot carry model input.
+pub(super) mod tasks;
 use super::{
     AppState, HeaderMap, StatusCode, admin_gate,
     ai::dollars,
@@ -107,6 +108,7 @@ struct Request<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Summary {
+    tasks: Option<tasks::Policy>,
     local: Option<Local>,
     local_configured: bool,
     cloud: Option<Cloud>,
@@ -353,14 +355,24 @@ fn parse(action: Action, bytes: &[u8]) -> Result<String, StatusCode> {
 
 impl Summary {
     fn render(&self) -> Result<String, StatusCode> {
-        let mut body = "<h2>Local model</h2>".to_owned();
+        let mut body = match &self.tasks {
+            Some(tasks) => tasks.render()?,
+            None => String::new(),
+        };
+        body.push_str("<h2>Local model</h2>");
         if self.local_configured {
             let selector = match &self.local {
+                Some(_) if self.tasks.is_some() => String::new(),
                 Some(local) => local.selector().ok_or(StatusCode::BAD_GATEWAY)?,
                 None => String::new(),
             };
             let status = state_html("Local model configured.", Icon::Check, Tone::Good);
-            body.push_str(&format!(r#"{status}<div class="list-filter">{selector}{}</div><p>The test sends fixed text to the saved model. Changing models ends active conversations.</p>"#, test_form()));
+            let help = if self.tasks.is_some() {
+                "The test sends fixed text to the operator’s test model. It does not change task settings."
+            } else {
+                "The test sends fixed text to the saved model. Changing models ends active conversations."
+            };
+            body.push_str(&format!(r#"<div class="product-actions">{status}{selector}{}</div><p>{help}</p>"#, test_form()));
         } else {
             body.push_str(&state_html("No local model is configured", Icon::Info, Tone::Plain));
         }
@@ -406,7 +418,7 @@ impl Cloud {
         let budget =
             table("cloud-budget", &[Column::Name("Spending"), Column::Fact("Amount")], rows.map(|(metric, amount)| vec![metric.into(), usd(amount)]));
         let mut body = format!(
-            r#"<h2 id="cloud-budget">Cloud test budget</h2><p>OpenAI GPT-4o mini · Requests {}</p>{budget}<p>Maximum per test {} · Per input token {} · Per output token {}</p>"#,
+            r#"<h2 id="cloud-budget">Cloud test budget</h2><p>Firm usage for fixed tests only. Personal usage is separate.</p><p>OpenAI GPT-4o mini · Requests {}</p>{budget}<p>Maximum per test {} · Per input token {} · Per output token {}</p>"#,
             self.count,
             usd(self.maximum_per_test_nusd),
             usd(price.input_nusd),
@@ -430,7 +442,7 @@ impl Cloud {
             let firm = cap("firm-cap", "Firm cap (USD)", "firm", price.firm_limit_nusd);
             let staff = cap("staff-cap", "Staff cap (USD)", "staff", price.staff_limit_nusd);
             let fields = format!(r#"<input type="hidden" name="control" value="{control}">{firm}{staff}"#);
-            let save = form("connect", &fields, Button::main(if connected { "Save caps" } else { "Connect provider" }));
+            let save = form("connect", &fields, Button::soft(if connected { "Save caps" } else { "Connect provider" }));
             let remove = if connected { form("review_disconnect", "", Button::danger("Disconnect provider")) } else { String::new() };
             body.push_str(&format!(r#"{status}<p>Caps cover cumulative spending. Reconnect after the server credential changes.</p><div class="list-filter">{save}{remove}</div>"#));
         } else {
@@ -443,6 +455,7 @@ impl Cloud {
 #[cfg(any(test, feature = "catalog"))]
 pub(super) fn catalogue_example() -> String {
     let summary = Summary {
+        tasks: Some(tasks::example()),
         local_configured: true,
         local: Some(Local { models: vec!["sample".into(), "alternate".into()], selected: "sample".into() }),
         cloud: Some(Cloud {

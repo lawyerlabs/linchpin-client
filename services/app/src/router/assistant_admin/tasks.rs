@@ -1,0 +1,134 @@
+//! The service supplies opaque deployment IDs. The host owns task names and controls.
+use super::{Button, Column, Deserialize, Icon, Message, Serialize, StatusCode, Tone, revision, state_html, table};
+use crate::router::html_escape;
+
+#[derive(Clone, Deserialize, Serialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rule {
+    pub default: Option<String>,
+    pub alternatives: Vec<String>,
+}
+#[derive(Clone, Deserialize, Serialize, Default)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Rules {
+    pub general: Rule,
+    pub research: Rule,
+    pub writer: Rule,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Model {
+    pub id: String,
+    pub provider: String,
+    pub name: String,
+    pub local: bool,
+    pub eligible: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Policy {
+    pub revision: String,
+    pub configured: bool,
+    pub models: Vec<Model>,
+    pub rules: Rules,
+}
+
+impl Model {
+    pub fn label(&self) -> String {
+        html_escape(&format!("{} · {}", self.provider, self.name))
+    }
+}
+
+impl Policy {
+    pub fn render(&self) -> Result<String, StatusCode> {
+        if !revision(&self.revision)
+            || self.models.len() > 288
+            || self.models.iter().any(|m| !revision(&m.id) || m.name.is_empty() || m.provider.is_empty())
+        {
+            return Err(StatusCode::BAD_GATEWAY);
+        }
+        let models = table(
+            "models",
+            &[Column::Name("Model"), Column::Detail("Provider"), Column::Fact("Processing and cost"), Column::State("Availability")],
+            self.models.iter().map(|model| {
+                vec![
+                    html_escape(&model.name),
+                    html_escape(&model.provider),
+                    if model.local { "Local · Firm" } else { "External · Personal account" }.into(),
+                    if model.eligible {
+                        state_html("Eligible", Icon::Check, Tone::Good)
+                    } else {
+                        state_html("Pricing required", Icon::Warn, Tone::Warn)
+                    },
+                ]
+            }),
+        );
+        let mut body = format!(
+            r#"<h2 id="models">Models</h2><p>Only operator-approved models are listed. Eligibility does not confirm a connection.</p>{models}<h2 id="tasks">Tasks</h2>"#
+        );
+        if !self.configured {
+            body.push_str(
+                &Message::info("Existing connections stay in use until you save a task policy. Set a default for each task you want to enable.")
+                    .to_string(),
+            );
+        }
+        let rows = [("General", &self.rules.general), ("Research", &self.rules.research), ("Writer", &self.rules.writer)].map(|(label, rule)| {
+            let name = label.to_ascii_lowercase();
+            let mut options = String::new();
+            let mut overrides = String::new();
+            let mut available = false;
+            for model in self.models.iter().filter(|m| m.eligible && (label != "Research" || m.local)) {
+                let id = &model.id;
+                let text = model.label();
+                let selected = if rule.default.as_ref() == Some(id) {
+                    available = true;
+                    " selected"
+                } else {
+                    ""
+                };
+                options += &format!(r#"<option value="{id}"{selected}>{text}</option>"#);
+                let checked = if rule.alternatives.contains(id) { " checked" } else { "" };
+                overrides += &format!(r#"<p><label><input type="checkbox" name="{name}_allow" value="{id}"{checked}> {text}</label></p>"#);
+            }
+            let stale = rule.default.is_some() && !available;
+            let missing = if stale { r#"<option value="" selected disabled>Choose a replacement</option>"# } else { "" };
+            let help = if label == "Research" { "<div>Local only</div>" } else { "" };
+            let picker =
+                format!(r#"<select aria-label="{label} default" name="{name}" required>{missing}<option value="off">Off</option>{options}</select>"#);
+            let choices = if overrides.is_empty() {
+                "No eligible model".into()
+            } else {
+                format!(
+                    r#"<details class="reveal"><summary aria-label="{label} alternatives">Alternatives ({})</summary>{overrides}</details>"#,
+                    rule.alternatives.len()
+                )
+            };
+            vec![format!("{label}{help}"), picker, choices]
+        });
+        let tasks = table("tasks", &[Column::Name("Task"), Column::Fact("Default model"), Column::Fact("Staff overrides")], rows);
+        let save = Button::main("Save task policy").submit();
+        let current = &self.revision;
+        body += &format!(
+            r#"<form method="post" action="/app/admin/ai/configure" data-guard><input type="hidden" name="kind" value="set_task_policy"><input type="hidden" name="current" value="{current}">{tasks}
+        <p>Staff can choose only the default and selected alternatives. Research requires a local model. Changing a task never grants access to more tools or documents.</p>
+        <p><label><input type="checkbox" required name="confirm" value="yes"> Apply to new conversations. Removing approval blocks further replies on that model.</label></p>
+        <div class="product-actions">{save} <a href="/app/admin/ai">Cancel</a></div></form>"#
+        );
+        Ok(body)
+    }
+}
+
+#[cfg(any(test, feature = "catalog"))]
+pub(super) fn example() -> Policy {
+    let model = |name: &str, id: &str| Model { id: id.repeat(64), name: name.into(), provider: "Local".into(), local: true, eligible: true };
+    let first = model("sample", "1");
+    let second = model("alternate", "2");
+    let rules = Rules {
+        general: Rule { default: Some(first.id.clone()), alternatives: vec![second.id.clone()] },
+        research: Rule { default: Some(second.id.clone()), alternatives: vec![] },
+        writer: Rule { default: Some(first.id.clone()), alternatives: vec![] },
+    };
+    Policy { revision: "a".repeat(64), configured: true, models: vec![first, second], rules }
+}
