@@ -206,6 +206,18 @@ fn a_second_fill_changes_the_values_and_keeps_the_text_of_staff() {
 }
 
 #[test]
+fn the_outline_has_all_the_text_and_marks_each_field() {
+    let sections = fixture_package().outline().unwrap();
+    let parts: Vec<&str> = sections.iter().map(|s| s.part).collect();
+    assert_eq!(parts, ["header", "body", "footer"]);
+    let marked = |at: usize| -> Vec<&str> { sections[at].paragraphs.iter().flatten().filter_map(|p| p.field.as_deref()).collect() };
+    assert_eq!(marked(0), ["client_name"]);
+    assert!(marked(1).contains(&"deposit") && marked(2).contains(&"matter_number"));
+    let body: String = sections[1].paragraphs.iter().flatten().map(|p| p.text.as_str()).collect();
+    assert!(body.contains("[Client Name]"));
+}
+
+#[test]
 fn tags_that_do_not_match_the_manifest_are_refused() {
     let extra = replace("word/header1.xml", "field:client_name", "field:other_name");
     assert_eq!(changed(extra, |_| {}).unwrap_err().code, "unknown_tag");

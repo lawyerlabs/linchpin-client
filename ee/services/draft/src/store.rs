@@ -396,6 +396,7 @@ impl Store {
             revision: meta.revision,
             template_slug: meta.template_slug.clone(),
             template_version: meta.template_version,
+            template_name: self.template_name(&meta.template_slug),
             version_count: meta.versions.len(),
             versions: meta.versions.iter().map(|v| v.revision).collect(),
             saved: meta.versions.iter().map(|v| v.saved).collect(),

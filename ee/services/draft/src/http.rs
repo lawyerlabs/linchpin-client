@@ -19,6 +19,7 @@ use linchpin_auth_client::Secret;
 use linchpin_auth_client::admission::{AdmissionError, DraftGrant, DraftOperation as Op, Phase};
 use linchpin_draft_contract::Values;
 use linchpin_draft_contract::firm::TrustedKey;
+use linchpin_draft_document::firm::Piece;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -662,6 +663,16 @@ fn template_read(service: &Service, token: &Secret, body: OneTemplate) -> Outcom
     let manifest: Value = serde_json::from_slice(&files.manifest).map_err(|_| Fail::Store(Error::Damaged))?;
     let mut view = template_view(summary);
     view["groups"] = manifest["groups"].clone();
+    view["sections"] = service
+        .store()
+        .template_outline(&body.id)?
+        .into_iter()
+        .map(|section| {
+            let piece = |p: Piece| json!({"text": p.text, "field": p.field});
+            let paragraphs: Vec<Vec<Value>> = section.paragraphs.into_iter().map(|p| p.into_iter().map(piece).collect()).collect();
+            json!({"part": section.part, "paragraphs": paragraphs})
+        })
+        .collect();
     view["docx"] = STANDARD.encode(files.docx).into();
     ok(view)
 }
@@ -712,7 +723,7 @@ fn draft_view(s: DraftSummary) -> Value {
     json!({
         "id": s.id, "owner": s.owner, "last_person": s.last_person, "created": s.created, "updated": s.updated,
         "revision": s.revision, "template": s.template_slug, "template_version": s.template_version,
-        "versions": s.versions, "saved": s.saved, "incomplete": s.incomplete, "missing": s.missing,
+        "versions": s.versions, "saved": s.saved, "template_name": s.template_name, "incomplete": s.incomplete, "missing": s.missing,
         "linked_proceeding": s.proceeding.map(|p| json!({"id": p.link.id, "revision": p.link.revision, "current": p.current})), "deleted_at": s.deleted_at, "title": s.caption.title, "court_file_number": s.caption.court_file_number,
     })
 }

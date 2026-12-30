@@ -188,6 +188,122 @@ impl Package {
     }
 }
 
+/// The text of one part of a template, for a person who reads it before publishing.
+#[derive(Clone, Debug)]
+pub struct Section {
+    /// `header`, `body`, `footer`, `footnotes` or `endnotes`.
+    pub part: &'static str,
+    pub paragraphs: Vec<Vec<Piece>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub text: String,
+    /// The key of the field that this text is in.
+    pub field: Option<String>,
+}
+
+impl Package {
+    /// All the text of the Word file, with each field marked. Numbering and pictures are not text,
+    /// so they are not in it.
+    pub fn outline(&self) -> Result<Vec<Section>, Refused> {
+        let parts = read_parts(&self.docx)?;
+        let stories = story_names(&parts)?;
+        let kind = |name: &str| match name {
+            "word/footnotes.xml" => Some("footnotes"),
+            "word/endnotes.xml" => Some("endnotes"),
+            name if !stories.contains(name) => None,
+            name if name.starts_with("word/header") => Some("header"),
+            name if name.starts_with("word/footer") => Some("footer"),
+            _ => Some("body"),
+        };
+        let mut out = Vec::new();
+        for (name, bytes) in &parts {
+            let Some(part) = kind(name) else { continue };
+            let xml = std::str::from_utf8(bytes).map_err(|_| refused("not_utf8", name))?;
+            let paragraphs = paragraphs(xml.strip_prefix(BOM).unwrap_or(xml), name)?;
+            if !paragraphs.is_empty() {
+                out.push(Section { part, paragraphs });
+            }
+        }
+        let order = ["header", "body", "footnotes", "endnotes", "footer"];
+        out.sort_by_key(|s| order.iter().position(|p| *p == s.part));
+        Ok(out)
+    }
+}
+
+/// The paragraphs with text, in the order that they end.
+fn paragraphs(xml: &str, part: &str) -> Result<Vec<Vec<Piece>>, Refused> {
+    let bad = || refused("bad_xml", part);
+    let mut reader = NsReader::from_str(xml);
+    reader.config_mut().expand_empty_elements = true;
+    let (mut out, mut open) = (Vec::new(), Vec::<Vec<Piece>>::new());
+    // The open elements: the local name in WordprocessingML, and the field that a control starts.
+    let mut elements: Vec<(String, Option<String>)> = Vec::new();
+    let mut fallback = 0;
+    loop {
+        let event = reader.read_event().map_err(|_| bad())?;
+        let mut text = None;
+        match event {
+            Event::Start(e) => {
+                let (ns, local) = reader.resolver().resolve_element(e.name());
+                let word = matches!(ns, ResolveResult::Bound(ns) if WML.contains(&ns.into_inner()));
+                // A text box has its text twice: the second copy is for old programs.
+                if local.into_inner() == "Fallback" {
+                    fallback += 1;
+                }
+                let name = if word { local.into_inner().to_owned() } else { String::new() };
+                match name.as_str() {
+                    "p" => open.push(Vec::new()),
+                    "tab" if elements.last().is_some_and(|(parent, _)| parent == "r") => text = Some("\t".to_owned()),
+                    "br" | "cr" => text = Some("\n".to_owned()),
+                    "tag" => {
+                        let field = attribute(&reader, &e, "val").and_then(|v| v.strip_prefix("field:").map(str::to_owned));
+                        // `w:sdt`, then `w:sdtPr`, then this.
+                        if let Some((_, marks)) = elements.iter_mut().rev().find(|(name, _)| name == "sdt") {
+                            *marks = field;
+                        }
+                    }
+                    _ => {}
+                }
+                elements.push((name, None));
+            }
+            Event::End(e) => {
+                if e.local_name().into_inner() == "Fallback" {
+                    fallback -= 1;
+                }
+                if elements.pop().ok_or_else(bad)?.0 == "p" {
+                    out.extend(open.pop().filter(|p| !p.is_empty()));
+                }
+            }
+            Event::Text(e) if elements.last().is_some_and(|(name, _)| name == "t") => text = Some(e.as_ref().to_owned()),
+            Event::GeneralRef(e) if elements.last().is_some_and(|(name, _)| name == "t") => {
+                text = Some(match e.as_ref() {
+                    "amp" => "&".to_owned(),
+                    "lt" => "<".to_owned(),
+                    "gt" => ">".to_owned(),
+                    "quot" => "\"".to_owned(),
+                    "apos" => "'".to_owned(),
+                    other => other
+                        .strip_prefix("#x")
+                        .map_or_else(|| other.strip_prefix('#').and_then(|n| n.parse().ok()), |n| u32::from_str_radix(n, 16).ok())
+                        .and_then(char::from_u32)
+                        .ok_or_else(bad)?
+                        .to_string(),
+                });
+            }
+            Event::Eof => return Ok(out),
+            _ => {}
+        }
+        let Some((text, paragraph)) = text.filter(|_| fallback == 0).zip(open.last_mut()) else { continue };
+        let field = elements.iter().rev().find_map(|(_, field)| field.clone());
+        match paragraph.last_mut() {
+            Some(last) if last.field == field => last.text += &text,
+            _ => paragraph.push(Piece { text, field }),
+        }
+    }
+}
+
 impl Story {
     fn fill(&self, text: &BTreeMap<String, &str>) -> String {
         let (bom, xml) = match self.xml.strip_prefix(BOM) {

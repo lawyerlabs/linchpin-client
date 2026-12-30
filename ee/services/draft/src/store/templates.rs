@@ -8,7 +8,7 @@
 use chrono::{DateTime, Utc};
 use linchpin_draft_contract::Values;
 use linchpin_draft_contract::firm::{MAX_DOCX_BYTES, MAX_MANIFEST_BYTES, TrustedKey};
-use linchpin_draft_document::firm::{FillError, FilledDocument, Package};
+use linchpin_draft_document::firm::{FillError, FilledDocument, Package, Section};
 use linchpin_sealed_store as sealed;
 use serde::{Deserialize, Serialize};
 
@@ -132,6 +132,16 @@ impl Store {
         })
     }
 
+    /// The text of a template that the person can read. Call [`Store::read_template`] first.
+    pub(crate) fn template_outline(&self, id: &Id) -> Result<Vec<Section>, Error> {
+        self.package(id, &self.read_record(id)?)?.outline().map_err(package_refused)
+    }
+
+    pub(super) fn template_name(&self, slug: &str) -> Option<String> {
+        let id = Id::parse(slug.strip_prefix(FIRM_PREFIX)?).ok()?;
+        self.read_record(&id).ok().map(|record| record.name)
+    }
+
     /// The checked package of a template slug of a document. Only a published one.
     pub(super) fn published_package(&self, id: &str) -> Result<Package, Error> {
         let id = Id::parse(id)?;
@@ -139,8 +149,12 @@ impl Store {
         if record.published_at.is_none() {
             return Err(Error::NotFound);
         }
-        let keys: Vec<TrustedKey> = record.keys.into_iter().map(|k| TrustedKey { id: k.id, key: k.key }).collect();
-        let files = self.read_package(&id)?;
+        self.package(&id, &record)
+    }
+
+    fn package(&self, id: &Id, record: &Record) -> Result<Package, Error> {
+        let keys: Vec<TrustedKey> = record.keys.iter().map(|k| TrustedKey { id: k.id.clone(), key: k.key }).collect();
+        let files = self.read_package(id)?;
         Package::open(&files.manifest, &files.signature, &files.docx, &keys).map_err(|_| Error::Damaged)
     }
 

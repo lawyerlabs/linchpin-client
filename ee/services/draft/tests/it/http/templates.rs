@@ -78,12 +78,14 @@ fn a_published_template_makes_a_document_that_apply_and_export_fill() {
     assert_eq!(site.templates()[0]["name"], "Retainer agreement (synthetic)");
     let read = site.good(PERSON, "templates/read", json!({"caller": PERSON, "id": template}));
     assert_eq!(read["groups"][1]["label"], "Fee");
+    assert!(read["sections"].to_string().contains(r#""field":"deposit""#));
     assert_eq!(read["groups"][1]["fields"][1]["options"][1]["label"], "Flat");
 
     let id = text(&site.good(PERSON, "documents/create", create_body(&template))["id"]);
     let document = site.good(PERSON, "documents/read", json!({"id": id}));
     assert!(text_of(&document["docx"]).contains("Rowan Ellery"));
     assert_eq!(document["document"]["template"], format!("firm-{template}"));
+    assert_eq!(document["document"]["template_name"], "Retainer agreement (synthetic)");
     assert!(document["document"]["missing"].as_u64().unwrap() > 0);
 
     let applied = json!({"id": id, "revision": 1, "proceeding": null, "linked_proceeding": null, "details": values("Imre Vantongeren"), "kept": []});
