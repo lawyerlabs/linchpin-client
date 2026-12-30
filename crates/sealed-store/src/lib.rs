@@ -342,7 +342,7 @@ fn read_key_sized<const N: usize>(path: &Path) -> Result<Zeroizing<[u8; N]>, Sto
         }
     }
     if post_meta.len() != N as u64 {
-        return Err(StoreError::BadKey("wrong length"));
+        return Err(StoreError::BadKey(if N == KEY_LEN { "must be 32 bytes" } else { "wrong length" }));
     }
     // Read from the opened handle (not the path again).
     let mut data = Zeroizing::new([0u8; N]);
