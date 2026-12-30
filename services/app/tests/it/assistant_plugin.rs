@@ -343,10 +343,10 @@ async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &s
     let ask_copy = submit(fresh, "agreement-v1-p2", "Private+copy", "send");
     let (status, answered) = ask(app, PANEL, &ask_copy, origin).await;
     assert_eq!(status, 200);
-    assert!(answered.contains("Save private copy") && answered.contains("View private copies"));
+    assert!(answered.contains("Save private copy") && answered.contains("Saved conversations"));
     let save = format!("command=save&source=agreement-v1-p2&thread={}&thread_revision={}", field(&answered, "thread"), field(&answered, "revision"));
     assert_eq!(ask(app, COPIES, &save, "https://different.invalid").await.0, 403);
-    assert!(ask(app, COPIES, "", origin).await.1.contains("No private copies"));
+    assert!(ask(app, COPIES, "", origin).await.1.contains("No saved conversations"));
     let (status, saved) = ask(app, COPIES, &save, origin).await;
     assert_eq!(status, 200);
     assert!(saved.contains("Saved a private copy."));
@@ -357,10 +357,19 @@ async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &s
     assert_eq!(status, 200);
     let id = field(&found, "id");
     let revision = field(&found, "revision");
-    let reference = format!("source=agreement-v1-p2&id={id}&revision={revision}");
+    let original = format!("source=agreement-v1-p2&id={id}&revision={revision}");
+    let (status, named) = ask(app, COPIES, &format!("command=rename&{original}&title=Synthetic+name"), origin).await;
+    assert_eq!(status, 200);
+    assert!(named.contains("Synthetic name"));
+    assert_eq!(ask(app, COPIES, &format!("command=rename&{original}&title=Stale"), origin).await.0, 409);
+    let named_ref = format!("source=agreement-v1-p2&id={id}&revision={}", field(&named, "revision"));
+    let (status, organized) = ask(app, COPIES, &format!("command=organize&{named_ref}&folder=Synthetic+folder"), origin).await;
+    assert_eq!(status, 200);
+    assert!(organized.contains("Synthetic folder"));
+    let reference = format!("source=agreement-v1-p2&id={id}&revision={}", field(&organized, "revision"));
     assert!(!found.contains(ANSWER), "list must not disclose transcript");
     *identity.0.lock().unwrap() = "22222222222222222222222222222222".into();
-    assert!(ask(app, COPIES, search, origin).await.1.contains("No matching private copies"));
+    assert!(ask(app, COPIES, search, origin).await.1.contains("No matching conversations"));
     assert_eq!(ask(app, COPIES, &format!("command=resume&{reference}"), origin).await.0, 409);
     *identity.0.lock().unwrap() = ADMIN_ID.into();
 
@@ -382,7 +391,7 @@ async fn exercise_copies(app: &Router, origin: &str, identity: &Actor, fresh: &s
     let remove = format!("command=delete&{reference}&confirmation={}", field(&confirmation, "confirmation"));
     let (status, removed) = ask(app, COPIES, &remove, origin).await;
     assert_eq!(status, 200);
-    assert!(removed.contains("Saved copy deleted.") && removed.contains("No private copies"));
+    assert!(removed.contains("Saved copy deleted.") && removed.contains("No saved conversations"));
     assert_eq!(ask(app, COPIES, &format!("command=resume&{reference}"), origin).await.0, 409);
     let clear = submit(&regen, "", "", "clear");
     ask(app, PANEL, &clear, origin).await.1

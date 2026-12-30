@@ -10,7 +10,7 @@ use axum::{
     response::Response,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) const PATH: &str = "/app/assistant/panel/copies";
 const SERVICE: &str = "/v1/copies";
@@ -35,11 +35,20 @@ struct Copy {
     revision: i64,
     saved: i64,
     expires: i64,
+    title: String,
+    folder: Option<String>,
+    source: String,
 }
 
 impl Copy {
     fn valid(&self) -> bool {
-        valid_id(&self.id) && self.revision > 0 && self.saved >= 0 && self.expires > self.saved
+        valid_id(&self.id)
+            && self.revision > 0
+            && self.saved >= 0
+            && self.expires > self.saved
+            && valid_label(&self.title)
+            && self.folder.as_deref().is_none_or(valid_label)
+            && sources().any(|(id, _)| id == self.source)
     }
 }
 
@@ -73,8 +82,9 @@ struct Request<'a> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Action<'a> {
-    List,
-    Search { query: &'a str },
+    Browse { query: &'a str },
+    Rename { id: &'a str, revision: i64, title: &'a str },
+    Organize { id: &'a str, revision: i64, folder: Option<&'a str> },
     Save { id: &'a str, expected: Option<i64>, revision: u64 },
     Delete { id: &'a str, revision: i64 },
     Restore { id: &'a str, revision: i64, mode: Mode },
@@ -93,6 +103,8 @@ enum Mode {
 enum Command {
     List,
     Search,
+    Rename,
+    Organize,
     Save,
     ConfirmDelete,
     Delete,
@@ -113,6 +125,8 @@ pub(super) struct Submission {
     thread: Option<String>,
     thread_revision: Option<u64>,
     confirmation: Option<String>,
+    title: Option<String>,
+    folder: Option<String>,
 }
 
 struct Access<'a> {
@@ -145,13 +159,17 @@ impl Access<'_> {
     }
 
     async fn list(&self, thread: &Thread, source: &str, query: &str) -> Result<Vec<Copy>, Code> {
-        let action = if query.is_empty() { Action::List } else { Action::Search { query } };
+        let action = Action::Browse { query };
         let copies: Vec<Copy> = self.call(&thread.id, source, action).await?;
         if copies.len() > 512 || copies.iter().any(|copy| !copy.valid()) {
             return Err(Code::BAD_GATEWAY);
         }
         Ok(copies)
     }
+}
+
+fn valid_label(value: &str) -> bool {
+    !value.trim().is_empty() && value.len() <= 120 && !value.chars().any(char::is_control)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -215,6 +233,26 @@ async fn apply(access: &Access<'_>, thread: &mut Thread, form: Submission) -> Re
                 return Err(Code::BAD_REQUEST);
             }
             Ok(collection(source, query, &access.list(thread, source, query).await?, ""))
+        }
+        Command::Rename | Command::Organize => {
+            let (id, revision) = copy_ref(&form)?;
+            let updated: Copy = if matches!(form.command, Command::Rename) {
+                let title = form.title.as_deref().map(str::trim).filter(|title| valid_label(title)).ok_or(Code::BAD_REQUEST)?;
+                access.call(&thread.id, source, Action::Rename { id, revision, title }).await?
+            } else {
+                let folder = form.folder.as_deref().unwrap_or("").trim();
+                if !folder.is_empty() && !valid_label(folder) {
+                    return Err(Code::BAD_REQUEST);
+                }
+                access.call(&thread.id, source, Action::Organize { id, revision, folder: (!folder.is_empty()).then_some(folder) }).await?
+            };
+            if !updated.valid() || updated.id != id || updated.source != *source || Some(updated.revision) != revision.checked_add(1) {
+                return Err(Code::BAD_GATEWAY);
+            }
+            if let Some(copy) = thread.copy.as_mut().filter(|copy| copy.id == id && copy.revision == revision) {
+                copy.revision = updated.revision;
+            }
+            Ok(collection(source, "", &access.list(thread, source, "").await?, "Conversation updated."))
         }
         Command::Save => save(access, thread, &form).await,
         Command::ConfirmDelete | Command::Delete => {
@@ -326,48 +364,67 @@ pub(super) fn controls(thread: &Thread) -> String {
         }
         _ => String::new(),
     };
-    format!("<section aria-label=\"Private copies\">{save}<p><a href=\"{PATH}\">View private copies</a></p></section>")
+    format!("<section aria-label=\"Private copies\">{save}<p><a href=\"{PATH}\">Saved conversations</a></p></section>")
 }
 
 fn collection(source: &str, query: &str, copies: &[Copy], notice: &str) -> Response {
-    let options: String = sources()
-        .map(|(id, label)| format!("<option value=\"{id}\"{}>{}</option>", if id == source { " selected" } else { "" }, html_escape(label)))
-        .collect();
-    let search = Button::main("Search private copies").sends("command", "search");
-    let list = Button::soft("Show copies for this sample").sends("command", "list");
+    let search = Button::main("Search conversations").sends("command", "search");
+    let list = Button::soft("Show all conversations").sends("command", "list");
     let fields = format!(
-        "<label>Sample source <select name=\"source\">{options}</select></label>\
-         <label>Search questions and answers <input type=\"search\" name=\"query\" value=\"{}\" maxlength=\"128\"></label>",
+        "{}<label>Search conversations <input type=\"search\" name=\"query\" value=\"{}\" maxlength=\"128\"></label>",
+        hidden("source", source),
         html_escape(query)
     );
     let contents = if copies.is_empty() {
-        if query.is_empty() { "<p>No private copies for this sample.</p>".to_owned() } else { "<p>No matching private copies.</p>".to_owned() }
+        if query.is_empty() { "<p>No saved conversations in this space.</p>".to_owned() } else { "<p>No matching conversations.</p>".to_owned() }
     } else {
-        let rows: String = copies.iter().map(|copy| copy_row(source, copy)).collect();
-        format!("<ol>{rows}</ol>")
+        let mut groups: BTreeMap<&str, Vec<&Copy>> = BTreeMap::new();
+        for copy in copies {
+            groups.entry(copy.folder.as_deref().unwrap_or("")).or_default().push(copy);
+        }
+        groups
+            .into_iter()
+            .map(|(folder, copies)| {
+                let name = if folder.is_empty() { "No folder" } else { folder };
+                let rows: String = copies.into_iter().map(copy_row).collect();
+                format!("<section><h2>{}</h2><ol>{rows}</ol></section>", html_escape(name))
+            })
+            .collect()
     };
     let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
     frame(
         Code::OK,
         &format!(
-            "<h1>Private copies</h1>{notice}{}{contents}<p><a href=\"{PANEL}\">Back to Assistant chat</a></p>",
+            "<h1>Saved conversations</h1>{notice}{}{contents}<p><a href=\"{PANEL}\">Back to Assistant chat</a></p>",
             form(&fields, &format!("{search}{list}"))
         ),
     )
 }
 
-fn copy_row(source: &str, copy: &Copy) -> String {
-    let fields = copy_fields(source, copy);
-    let resume = Button::main("Resume").sends("command", "resume");
+fn copy_row(copy: &Copy) -> String {
+    let fields = copy_fields(&copy.source, copy);
+    let resume = Button::main("Open").sends("command", "resume");
     let delete = Button::quiet("Delete…").sends("command", "confirm_delete");
     let number = format!("{fields}<label>Turn number <input type=\"number\" name=\"turn\" min=\"1\" max=\"{MAX_TURNS}\" required></label>");
     let branch = Button::soft("Branch after turn").sends("command", "branch");
     let regenerate = Button::quiet("Prepare regeneration").sends("command", "regenerate");
+    let name =
+        format!("{fields}<label>Conversation name <input name=\"title\" maxlength=\"120\" value=\"{}\" required></label>", html_escape(&copy.title));
+    let folder = format!(
+        "{fields}<label>Folder <input name=\"folder\" maxlength=\"120\" value=\"{}\"></label><p>Leave empty to remove from a folder.</p>",
+        html_escape(copy.folder.as_deref().unwrap_or(""))
+    );
+    let source_label = sources().find(|(id, _)| *id == copy.source).map_or("Sample", |(_, label)| label);
     format!(
-        "<li><p>Saved {} · Expires {}</p>{}<details><summary>Branch or regenerate</summary>{}</details></li>",
+        "<li><h3>{}</h3><p>{} · {} · Saved {} · Expires {}</p>{}<details><summary>Rename or organize</summary>{}{}</details><details><summary>Branch or regenerate</summary>{}</details></li>",
+        html_escape(&copy.title),
+        html_escape(copy.folder.as_deref().unwrap_or("No folder")),
+        html_escape(source_label),
         date(copy.saved),
         date(copy.expires),
         form(&fields, &format!("{resume}{delete}")),
+        form(&name, &Button::quiet("Rename").sends("command", "rename").to_string()),
+        form(&folder, &Button::quiet("Move to folder").sends("command", "organize").to_string()),
         form(&number, &format!("{branch}{regenerate}"))
     )
 }
