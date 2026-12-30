@@ -295,6 +295,7 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/plugins/packages/{package}/uninstall", post(uninstall_confirm).layer(small()))
         .route("/app/admin/plugins/packages/{package}/uninstall/confirm", post(uninstall).layer(small()))
         .route("/app/admin/plugins/packages/{package}/access", post(access).layer(small()))
+        .route("/app/admin/plugins/packages/{package}/publishers", post(publisher).layer(small()))
         .route("/app/admin/plugins/packages/{package}/keys/{secret}", post(key_save).layer(DefaultBodyLimit::max(KEY_LIMIT)))
         .route("/app/admin/plugins/packages/{package}/keys/{secret}/delete", post(key_delete_confirm).layer(small()))
         .route("/app/admin/plugins/packages/{package}/keys/{secret}/delete/confirm", post(key_delete).layer(small()))
@@ -494,9 +495,9 @@ impl Admin {
         if list.keys.iter().all(|key| valid_id(&key.id)) { Ok(list.keys) } else { Err(Op::Read.unexpected()) }
     }
 
-    async fn staff_with_access(&self, package: &str) -> Result<Vec<String>, Fail> {
+    async fn staff_with_access(&self, package: &str) -> Result<AccessList, Fail> {
         let list: AccessList = self.read(format!("{SERVICE}/{package}/access")).await?;
-        if list.staff.iter().all(|id| valid_staff(id)) { Ok(list.staff) } else { Err(Op::Read.unexpected()) }
+        if list.staff.iter().chain(list.publishers.iter().flatten()).all(|id| valid_staff(id)) { Ok(list) } else { Err(Op::Read.unexpected()) }
     }
 
     /// The signed catalogue; `None` when it is not configured. Only the Available and review pages read it.
@@ -912,6 +913,7 @@ enum KeyStatus {
 #[derive(Deserialize)]
 struct AccessList {
     staff: Vec<String>,
+    publishers: Option<Vec<String>>,
 }
 
 /// The contract crate's identifier rule, which is private there.
@@ -1554,7 +1556,7 @@ async fn install_form(admin: &Admin, package: &str, digest: &str, review: &Revie
     // Keys and access are kept in an update, so the form asks only for what is new.
     let (saved, access) = if review.installed.is_some() {
         let saved = if app_of(package).is_some() { Some(vec![]) } else { admin.keys(package).await.ok() };
-        (saved, admin.staff_with_access(package).await.ok())
+        (saved, admin.staff_with_access(package).await.ok().map(|access| access.staff))
     } else {
         (Some(vec![]), Some(vec![]))
     };
@@ -1918,7 +1920,7 @@ async fn package_view(admin: &Admin, package: &str, inventory: &Inventory, statu
         pending,
         active,
         keys: keys.as_deref(),
-        access: access.as_deref(),
+        access: access.as_ref(),
         members: members.as_deref(),
     });
     admin.respond(status, heading, &format!("{result}{body}"))
@@ -1935,7 +1937,7 @@ struct Package<'a> {
     /// New keys and new access are possible.
     active: bool,
     keys: Option<&'a [Key]>,
-    access: Option<&'a [String]>,
+    access: Option<&'a AccessList>,
     members: Option<&'a [Member]>,
 }
 
@@ -2084,10 +2086,10 @@ fn keys_section(package: &str, active: bool, detail: Option<&Detail>, keys: Opti
     format!("{}{forms}", table("h-keys", &columns, rows))
 }
 
-fn access_section(package: &str, active: bool, access: Option<&[String]>, members: Option<&[Member]>) -> String {
+fn access_section(package: &str, active: bool, access: Option<&AccessList>, members: Option<&[Member]>) -> String {
     let Some(access) = access else { return alert("The staff access list could not be read. Load the page again.") };
     // `name` and `detail` are plain text.
-    let row = |id: &str, name: &str, detail: &str, granted: bool| {
+    let row = |id: &str, name: &str, detail: &str, granted: bool, member_active: bool| {
         let (status, change, to) = if granted { ("Has access", "Remove access", "for") } else { ("No access", "Give access", "to") };
         let form = if granted || active {
             button_form(
@@ -2098,20 +2100,38 @@ fn access_section(package: &str, active: bool, access: Option<&[String]>, member
         } else {
             String::new()
         };
+        let publisher = if app_of(package) == Some(AppPlugin::Draft) && granted {
+            access.publishers.as_ref().map_or_else(String::new, |publishers| {
+                let publishes = publishers.iter().any(|staff| staff == id);
+                if !(publishes || active && member_active) {
+                    return String::new();
+                }
+                let checked = if publishes { " checked" } else { "" };
+                let accessible_name = html_escape(format!("Publishes templates: {name} {detail}").trim_end());
+                let save = Button::soft("Save publishing access").named(format!("Save publishing access for {name} {detail}").trim_end()).submit();
+                format!(
+                    "<form method=\"post\" action=\"{PACKAGES}/{package}/publishers\">\
+                     <input type=\"hidden\" name=\"staff\" value=\"{id}\">\
+                     <label><input type=\"checkbox\" name=\"allow\" value=\"true\" aria-label=\"{accessible_name}\"{checked}> Publishes templates</label> {save}</form>"
+                )
+            })
+        } else {
+            String::new()
+        };
         let below = if detail.is_empty() { String::new() } else { format!("<div>{}</div>", html_escape(detail)) };
-        vec![format!("{}{below}", html_escape(name)), state_label(status), form]
+        vec![format!("{}{below}", html_escape(name)), state_label(status), format!("{form}{publisher}")]
     };
     let mut rows = vec![];
     for member in members.unwrap_or_default().iter().filter(|member| valid_staff(&member.id)) {
-        let granted = access.contains(&member.id);
+        let granted = access.staff.contains(&member.id);
         // A disabled member cannot use a plugin. Show the member only to remove access.
         if granted || member.active {
-            rows.push(row(&member.id, &member.display_name, &member.email, granted));
+            rows.push(row(&member.id, &member.display_name, &member.email, granted, member.active));
         }
     }
     // A removed member can still have saved access.
-    for id in access.iter().filter(|id| !members.unwrap_or_default().iter().any(|member| member.id == **id)) {
-        rows.push(row(id, &format!("staff ID {id}"), "", true));
+    for id in access.staff.iter().filter(|id| !members.unwrap_or_default().iter().any(|member| member.id == **id)) {
+        rows.push(row(id, &format!("staff ID {id}"), "", true, false));
     }
     let note = if members.is_none() { alert("The member list could not be read. Only staff IDs that have access are shown.") } else { String::new() };
     let columns = [Column::Name("Person"), Column::State("Status"), Column::Actions("Actions")];
@@ -2153,7 +2173,7 @@ pub(super) fn example() -> String {
         pending: false,
         active: true,
         keys: Some(&keys),
-        access: Some(&["a".repeat(32)]),
+        access: Some(&AccessList { staff: vec!["a".repeat(32)], publishers: None }),
         members: Some(&members),
     });
     format!("{}{body}", page_head("Plugin", &label))
@@ -2268,6 +2288,26 @@ async fn access(State(s): State<AppState>, headers: HeaderMap, Path(package): Pa
     }
     admin.or_stop(set_access(&admin, &package, &staff, allow).await)?;
     Ok(done(&admin, &package, if allow { "Access given." } else { "Access removed." }).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublisherForm {
+    staff: String,
+    #[serde(default)]
+    allow: bool,
+}
+
+async fn publisher(State(s): State<AppState>, headers: HeaderMap, Path(package): Path<String>, form: Submitted<PublisherForm>) -> Page {
+    let admin = Admin::open(&s, headers, "Template publishing access", true).await?;
+    admin.require(app_of(&package) == Some(AppPlugin::Draft))?;
+    let PublisherForm { staff, allow } = admin.form(form)?;
+    if !valid_staff(&staff) {
+        return Err(admin.stop(StatusCode::NOT_FOUND, "That staff member was not found."));
+    }
+    let body = json!({"allow": allow}).to_string().into_bytes();
+    admin.or_stop(admin.send(Op::Access, Method::Put, format!("{SERVICE}/{package}/publishers/{staff}"), body).await)?;
+    Ok(done(&admin, &package, if allow { "Template publishing access given." } else { "Template publishing access removed." }).await)
 }
 
 async fn set_access(admin: &Admin, package: &str, staff: &str, allow: bool) -> Result<(), Fail> {
