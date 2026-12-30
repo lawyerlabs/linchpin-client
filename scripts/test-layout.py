@@ -20,6 +20,10 @@ layout = """(() => {
     client.dispatchEvent(new Event("input", {bubbles:true}));
   }
   function press(key) { client.dispatchEvent(new KeyboardEvent("keydown", {key})); }
+  client.click();
+  const list = document.getElementById(client.getAttribute("aria-controls"));
+  list.children[2].click();
+  const pointer = select.value === "harbor-pine-north" && list.hidden;
   type("harbor");
   const filtered = document.querySelectorAll("[role=option]").length === 2;
   press("ArrowDown"); press("ArrowDown"); press("Enter");
@@ -37,7 +41,7 @@ layout = """(() => {
   const roles = new FormData(details.closest("form")).getAll("role");
   return {
     retained: rows.length === 1 && roles.join() === "read,edit" && details.querySelector("[data-count]").textContent === "2",
-    filtered, chosen, cleared, closed: client.getAttribute("aria-expanded") === "false",
+    pointer, filtered, chosen, cleared, closed: client.getAttribute("aria-expanded") === "false",
     contained: boxes.every(b => b.left >= row.left - 1 && b.right <= row.right + 1),
     separate: boxes.every((a,i) => boxes.slice(i+1).every(b => a.right <= b.left || a.bottom <= b.top)),
     aligned: row.width < 800 || (boxes.every(b => Math.abs(b.top - boxes[0].top) < 2) && boxes[2].width < boxes[0].width),

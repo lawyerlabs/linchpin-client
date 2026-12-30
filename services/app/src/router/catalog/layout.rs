@@ -29,7 +29,7 @@ pub(super) fn example() -> String {
         <form method="post"><div class="field-row" data-mixed>{client}{reference}{date}</div></form>
         <h2>Settings</h2>
         <form method="post"><div class="property-row"><strong>Access</strong>
-        <details class="reveal" data-choices><summary>Permissions (<span data-count>1</span>)</summary>
+        <details class="reveal" data-choices><summary><span>Permissions (<span data-count>1</span>)</span></summary>
         <fieldset><legend>Permissions</legend>
         <p><label><input type="checkbox" name="role" value="read" checked> Read</label></p>
         <p><label><input type="checkbox" name="role" value="edit"> Edit</label></p>

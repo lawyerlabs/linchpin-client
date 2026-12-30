@@ -24,7 +24,7 @@ function enhanceChoices(root) {
     const labels = Array.from(select.labels);
     list.setAttribute('aria-label', select.getAttribute('aria-label') || labels[0]?.firstChild?.textContent.trim() || 'Choices');
     labels.forEach(label => { label.htmlFor = input.id; });
-    input.required = select.required;
+    input.required = select.required || !options.some(o => !o.value);
     select.required = false;
     select.hidden = true;
     select.before(input);
@@ -71,7 +71,10 @@ function enhanceChoices(root) {
       input.setCustomValidity(input.value ? 'Choose a result from the list.' : '');
       show();
     };
-    input.onclick = show;
+    input.onclick = () => {
+      if (select.value) input.select();
+      show();
+    };
     input.onblur = close;
     input.onkeydown = event => {
       if (event.isComposing) return;

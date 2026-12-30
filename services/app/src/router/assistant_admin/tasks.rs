@@ -186,7 +186,7 @@ impl Policy {
                 "No eligible model".into()
             } else {
                 format!(
-                    r#"<details class="reveal" data-choices{open}><summary aria-label="{label} alternatives">Alternatives (<span data-count>{}</span>)</summary><fieldset><legend>{label} alternatives</legend>{overrides}</fieldset></details>"#,
+                    r#"<details class="reveal"{open} data-choices><summary aria-label="{label} alternatives"><span>Alternatives (<span data-count>{}</span>)</span></summary><fieldset><legend>{label} alternatives</legend>{overrides}</fieldset></details>"#,
                     rule.alternatives.len()
                 )
             };
