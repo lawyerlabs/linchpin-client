@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct HttpTransport {
     next_id: AtomicU64,
     sessions: Mutex<HashMap<String, String>>,
+    direct_limit: Option<u64>,
 }
 
 impl Default for HttpTransport {
@@ -39,7 +40,12 @@ impl Default for HttpTransport {
 
 impl HttpTransport {
     pub fn new() -> Self {
-        Self { next_id: AtomicU64::new(1), sessions: Mutex::new(HashMap::new()) }
+        Self { next_id: AtomicU64::new(1), sessions: Mutex::new(HashMap::new()), direct_limit: None }
+    }
+
+    /// A bounded direct connection to a host-admitted endpoint. Ignore environment proxies.
+    pub fn direct(max_body_bytes: u64) -> Self {
+        Self { direct_limit: Some(max_body_bytes), ..Self::new() }
     }
 
     fn session_for(&self, server_id: &str) -> Option<String> {
@@ -53,7 +59,9 @@ impl HttpTransport {
         body: &str,
         session: Option<&str>,
     ) -> Result<(u16, Option<String>, String), ClientError> {
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(server.timeout)).max_redirects(0).build().into();
+        let config = ureq::Agent::config_builder().timeout_global(Some(server.timeout)).max_redirects(0);
+        let config = if self.direct_limit.is_some() { config.proxy(None) } else { config };
+        let agent: ureq::Agent = config.build().into();
         let mut req = agent.post(&server.endpoint).header("Accept", "application/json, text/event-stream").header("Content-Type", "application/json");
         if let Some(cred) = credential {
             match server.auth {
@@ -68,13 +76,26 @@ impl HttpTransport {
                 AuthKind::None => {}
             }
         }
+        if self.direct_limit.is_some() {
+            req = req.header("MCP-Protocol-Version", "2025-03-26");
+        }
         if let Some(sid) = session {
             req = req.header("Mcp-Session-Id", sid);
         }
         let resp = req.send(body.to_string()).map_err(|e| ClientError::Unavailable(format!("request failed: {e}")))?;
         let status = resp.status().as_u16();
         let session_id = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(str::to_string);
-        let text = resp.into_body().read_to_string().map_err(|e| ClientError::Unavailable(format!("read response: {e}")))?;
+        if self.direct_limit.is_some()
+            && session_id.as_ref().is_some_and(|sid| sid.is_empty() || sid.len() > 128 || !sid.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err(ClientError::Unavailable("invalid session id".into()));
+        }
+        let mut body = resp.into_body();
+        let text = match self.direct_limit {
+            Some(limit) => body.with_config().limit(limit).read_to_string(),
+            None => body.read_to_string(),
+        }
+        .map_err(|e| ClientError::Unavailable(format!("read response: {e}")))?;
         Ok((status, session_id, text))
     }
 }
@@ -93,10 +114,13 @@ impl Transport for HttpTransport {
             sessions.insert(server.id.clone(), sid.clone());
         }
         let parsed = parse_response_body(&text).ok_or_else(|| ClientError::Unavailable("no JSON-RPC payload in response".into()))?;
-        if method == "initialize"
-            && let Some(sid) = &session_id
+        if self.direct_limit.is_some()
+            && (parsed.get("jsonrpc").and_then(Value::as_str) != Some("2.0") || parsed.get("id").and_then(Value::as_u64) != Some(id))
         {
-            let (s, _, _) = self.post(server, credential, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, Some(sid))?;
+            return Err(ClientError::Unavailable("unexpected JSON-RPC response".into()));
+        }
+        if method == "initialize" && (session_id.is_some() || self.direct_limit.is_some()) {
+            let (s, _, _) = self.post(server, credential, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, session_id.as_deref())?;
             if !(200..300).contains(&s) {
                 return Err(ClientError::Unavailable(format!("notifications/initialized: HTTP {s}")));
             }

@@ -766,3 +766,127 @@ fn attributes(e: &BytesStart<'_>, reader: &NsReader<&[u8]>, budget: &mut Budget)
     }
     Ok(out)
 }
+
+/// Append reviewed text after the saved body and before its final section properties.
+/// Untouched package entries retain their original compressed bytes.
+pub(crate) fn append_proposal(docx: &[u8], text: &str) -> Result<Vec<u8>, Error> {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let bad = || refused("proposal_not_supported");
+    if text.trim().is_empty()
+        || text.len() > 8192
+        || text.chars().any(|c| (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || matches!(c, '\u{fffe}' | '\u{ffff}'))
+    {
+        return Err(refused("invalid_proposal"));
+    }
+    check_docx(docx)?;
+    let mut source = ZipArchive::new(Cursor::new(docx)).map_err(|_| bad())?;
+    let mut xml = Vec::new();
+    {
+        let file = source.by_name("word/document.xml").map_err(|_| bad())?;
+        file.take(MAX_XML_PART_BYTES as u64 + 1).read_to_end(&mut xml).map_err(|_| bad())?;
+    }
+    if xml.len() > MAX_XML_PART_BYTES || std::str::from_utf8(&xml).is_err() {
+        return Err(bad());
+    }
+    let mut reader = NsReader::from_reader(xml.as_slice());
+    let mut depth = 0usize;
+    let mut body = false;
+    let mut seen_body = false;
+    let mut section = false;
+    let mut insertion = None;
+    loop {
+        let at = usize::try_from(reader.buffer_position()).map_err(|_| bad())?;
+        let event = reader.read_event().map_err(|_| bad())?;
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                let (namespace, local) = reader.resolver().resolve_element(e.name());
+                let is_word = matches!(namespace, ResolveResult::Bound(ns) if ns.into_inner() == WML);
+                if depth == 1 && is_word && local.into_inner() == "body" {
+                    if seen_body || !matches!(event, Event::Start(_)) || e.name().as_ref() != "w:body" {
+                        return Err(bad());
+                    }
+                    seen_body = true;
+                    body = true;
+                } else if body && depth == 2 {
+                    if section {
+                        return Err(bad());
+                    }
+                    if is_word && local.into_inner() == "sectPr" {
+                        section = true;
+                        insertion = Some(at);
+                    }
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
+                }
+            }
+            Event::End(e) => {
+                if body && depth == 2 && e.name().as_ref() == "w:body" {
+                    if insertion.is_none() {
+                        insertion = Some(at);
+                    }
+                    body = false;
+                }
+                depth = depth.checked_sub(1).ok_or_else(bad)?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let insertion = insertion.filter(|_| seen_body && !body && depth == 0).ok_or_else(bad)?;
+    let text = text.replace("\r\n", "\n");
+    if text.contains('\r') {
+        return Err(refused("invalid_proposal"));
+    }
+    let mut updated = xml[..insertion].to_vec();
+    for line in text.split('\n') {
+        write!(updated, "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", quick_xml::escape::escape(line)).map_err(|_| bad())?;
+    }
+    updated.extend_from_slice(&xml[insertion..]);
+    if updated.len() > MAX_XML_PART_BYTES {
+        return Err(bad());
+    }
+    let mut output = ZipWriter::new(Cursor::new(Vec::new()));
+    output.set_raw_comment(source.comment().to_vec().into_boxed_slice()).map_err(|_| bad())?;
+    for index in 0..source.len() {
+        let mut file = source.by_index(index).map_err(|_| bad())?;
+        let name = file.name().map_err(|_| bad())?.into_owned();
+        if name.to_ascii_lowercase().starts_with("_xmlsignatures/") {
+            return Err(bad());
+        }
+        if name == "word/settings.xml" {
+            let mut settings = Vec::new();
+            file.by_ref().take(MAX_XML_PART_BYTES as u64 + 1).read_to_end(&mut settings).map_err(|_| bad())?;
+            let mut settings_reader = NsReader::from_reader(settings.as_slice());
+            loop {
+                match settings_reader.read_event().map_err(|_| bad())? {
+                    Event::Start(e) | Event::Empty(e) => {
+                        let (ns, local) = settings_reader.resolver().resolve_element(e.name());
+                        if matches!(ns, ResolveResult::Bound(ns) if ns.into_inner() == WML)
+                            && matches!(local.into_inner(), "documentProtection" | "writeProtection" | "trackRevisions")
+                        {
+                            return Err(bad());
+                        }
+                    }
+                    Event::Eof => break,
+                    _ => {}
+                }
+            }
+            drop(file);
+            file = source.by_index(index).map_err(|_| bad())?;
+        }
+        if name == "word/document.xml" {
+            let options =
+                SimpleFileOptions::default().compression_method(file.compression()).last_modified_time(file.last_modified().unwrap_or_default());
+            output.start_file(name, options).map_err(|_| bad())?;
+            output.write_all(&updated).map_err(|_| bad())?;
+        } else {
+            output.raw_copy_file(file).map_err(|_| bad())?;
+        }
+    }
+    let result = output.finish().map_err(|_| bad())?.into_inner();
+    check_docx(&result)?;
+    Ok(result)
+}

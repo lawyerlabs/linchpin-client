@@ -52,6 +52,8 @@ pub struct Config {
     pub draft: Option<AppConfig>,
     #[serde(default)]
     pub finance: Option<AppConfig>,
+    #[serde(default)]
+    pub assistant: Option<AssistantConfig>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +63,14 @@ pub struct AppConfig {
     pub manifest_file: PathBuf,
     pub signature_file: PathBuf,
     pub access_credential_file: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantConfig {
+    pub receipt_file: PathBuf,
+    pub manifest_file: PathBuf,
+    pub signature_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -353,13 +363,33 @@ fn same_file(a: &Path, b: &Path) -> bool {
     key(a) == key(b)
 }
 
+/// Assistant is called by the staff gateway, so it has no service access credential.
+fn load_assistant(config: &Config, receipt_keys: &BTreeMap<String, [u8; 32]>) -> Option<LoadedApp> {
+    let own = config.assistant.as_ref()?;
+    let available = [&config.receipt_file]
+        .into_iter()
+        .chain(config.draft.iter().chain(&config.finance).map(|app| &app.receipt_file))
+        .all(|other| !same_file(&own.receipt_file, other));
+    if !available {
+        eprintln!("assistant unavailable: receipt path is also used by another module");
+    }
+    Some(LoadedApp {
+        app: AppPlugin::Assistant,
+        receipt: ReceiptFile::with_module(own.receipt_file.clone(), config.deployment_id.clone(), receipt_keys.clone(), ModuleId::Chat),
+        manifest_file: own.manifest_file.clone(),
+        signature_file: own.signature_file.clone(),
+        credential: None,
+        available,
+    })
+}
+
 /// The faults of an app make it configured-but-unavailable; they never fail startup.
 /// Each fault logs one fixed phrase: no paths, contents or secrets.
 fn load_app(app: AppPlugin, config: &Config, receipt_keys: &BTreeMap<String, [u8; 32]>) -> Option<LoadedApp> {
     let (own, other) = match app {
         AppPlugin::Draft => (config.draft.as_ref()?, config.finance.as_ref()),
         AppPlugin::Finance => (config.finance.as_ref()?, config.draft.as_ref()),
-        AppPlugin::Assistant => return None,
+        AppPlugin::Assistant => return load_assistant(config, receipt_keys),
     };
     let module = crate::Service::app_module(app)?;
     let mut available = true;

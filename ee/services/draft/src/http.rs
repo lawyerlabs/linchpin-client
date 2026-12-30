@@ -26,7 +26,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::access::{Auth, Plugins};
 use crate::apply_child::{Applied, ApplyRunner};
 use crate::audit::{AuditAction, AuditKind};
-use crate::docx::MAX_DOCX_BYTES;
+use crate::docx::{MAX_DOCX_BYTES, append_proposal};
 use crate::error::Error;
 use crate::ids::Id;
 use crate::records::{
@@ -301,6 +301,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/staff/v1/documents/list", route(Size::Small, document_list))
         .route("/staff/v1/documents/read", route(Size::SmallWithLargeReply, document_read))
         .route("/staff/v1/documents/save", route(Size::Docx, document_save))
+        .route("/staff/v1/documents/append-proposal", route(Size::Values, document_append_proposal))
         .route("/staff/v1/documents/apply", route(Size::Values, document_apply))
         .route("/staff/v1/documents/keep-values", route(Size::Small, document_keep_values))
         .route("/staff/v1/documents/export", route(Size::SmallWithLargeReply, document_export))
@@ -452,6 +453,14 @@ struct CreateDocument {
     template: String,
     details: Values,
     kept: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppendProposal {
+    id: Id,
+    revision: u64,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -712,6 +721,25 @@ fn document_save(service: &Service, token: &Secret, body: SaveDocument) -> Outco
     })?;
     let (versions, saved) = kept.unzip();
     ok(json!({"id": body.id, "revision": revision, "versions": versions, "saved": saved, "sources": sources}))
+}
+
+/// Append explicitly reviewed text to the saved revision. Existing open editor changes are never read or replaced.
+fn document_append_proposal(service: &Service, token: &Secret, body: AppendProposal) -> Outcome<Reply> {
+    let op = Op::DocumentSave;
+    let (first, owner) = service.admit_record(token, AuditKind::Draft, op, &body.id)?;
+    let person = service.admit_plugin(&first, Licence::Needed)?;
+    let current = {
+        let store = service.store();
+        in_time(&first)?;
+        store.read_draft(&person, &body.id)?
+    };
+    if current.summary.revision != body.revision {
+        return Err(Error::Conflict.into());
+    }
+    let docx = append_proposal(&current.docx, &body.text)?;
+    let revision =
+        service.change(token, &first, op, &body.id, &owner, |store| store.save_draft(&person, &body.id, body.revision, SaveKind::Manual, docx))?;
+    ok(json!({"id": body.id, "revision": revision}))
 }
 
 fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Outcome<Reply> {

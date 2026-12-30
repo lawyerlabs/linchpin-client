@@ -188,6 +188,7 @@ impl Registry {
                     Operation::mutation_user_all("draft.proceeding.delete", &["draft_proceeding"]),
                 ],
             )
+            .with_audience(REGISTER_STAFF_AUDIENCE, vec![Operation::read("register.matter.read", &["register_matter"])])
             .with_audience(
                 FINANCE_STAFF_AUDIENCE,
                 vec![
@@ -244,6 +245,8 @@ pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
 pub const DRAFT_STAFF_AUDIENCE: &str = "linchpin:draft:staff";
 /// The audience of Finance staff operations.
 pub const FINANCE_STAFF_AUDIENCE: &str = "linchpin:finance:staff";
+/// The audience for a staff read of an authorized Register matter.
+pub const REGISTER_STAFF_AUDIENCE: &str = "linchpin:register:staff";
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 /// The administrator audience for plugin management.
@@ -380,6 +383,15 @@ pub fn is_installation_id(value: &str, prefix: &str) -> bool {
     value.strip_prefix(prefix).is_some_and(|rest| lower_hex(rest, 32))
 }
 
+fn register_target(value: &str) -> bool {
+    let Some((company, matter)) = value.split_once(':') else { return false };
+    let bytes = matter.as_bytes();
+    lower_hex(company, 32)
+        && bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { *b == b'-' } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
+        && bytes.iter().any(|b| matches!(b, b'1'..=b'9' | b'a'..=b'f'))
+}
+
 fn plain_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_ID && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
@@ -456,7 +468,12 @@ impl Store {
         if live >= DELEGATED_PER_SESSION_AUDIENCE {
             if !matches!(
                 audience,
-                LINCHPIN_APP_SESSION_AUDIENCE | SHARE_STAFF_AUDIENCE | SIGN_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE | FINANCE_STAFF_AUDIENCE
+                LINCHPIN_APP_SESSION_AUDIENCE
+                    | SHARE_STAFF_AUDIENCE
+                    | SIGN_STAFF_AUDIENCE
+                    | PLUGINS_STAFF_AUDIENCE
+                    | FINANCE_STAFF_AUDIENCE
+                    | REGISTER_STAFF_AUDIENCE
             ) {
                 return Err(AuthError::RateLimited);
             }
@@ -611,7 +628,8 @@ impl Store {
             let user_phase = operation.all_phases_user || matches!(request.phase, Phase::Effect | Phase::Disclosure);
             let shape_ok = operation.target_types.contains(&target.kind)
                 && plain_id(&target.id)
-                && (!matches!(target.kind.as_str(), "plan_installation" | "finance_installation") || target.id == bound_product);
+                && (!matches!(target.kind.as_str(), "plan_installation" | "finance_installation") || target.id == bound_product)
+                && (bound_audience != REGISTER_STAFF_AUDIENCE || register_target(&target.id));
             let user_ok = if operation.owner {
                 target.auth_user_id.as_deref() == Some(subject.user_id.as_str())
             } else {
@@ -674,7 +692,12 @@ impl Store {
         // An administrator operation of a staff audience also requires one.
         let staff_audience = matches!(
             bound_audience.as_str(),
-            SIGN_STAFF_AUDIENCE | DRAFT_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE | FINANCE_STAFF_AUDIENCE
+            SIGN_STAFF_AUDIENCE
+                | DRAFT_STAFF_AUDIENCE
+                | SHARE_STAFF_AUDIENCE
+                | PLUGINS_STAFF_AUDIENCE
+                | FINANCE_STAFF_AUDIENCE
+                | REGISTER_STAFF_AUDIENCE
         );
         if !subject.is_admin && (!staff_audience || operation.admin) {
             return deny(DenyReason::NotPermitted);

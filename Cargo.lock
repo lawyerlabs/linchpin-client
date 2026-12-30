@@ -4818,6 +4818,7 @@ dependencies = [
  "linchpin-llm",
  "linchpin-llm-openai",
  "linchpin-mcp-client",
+ "linchpin-mcp-http-transport",
  "linchpin-plugin-contract",
  "linchpin-plugins-service",
  "linchpin-sealed-store",

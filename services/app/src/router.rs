@@ -63,10 +63,14 @@ use std::sync::Arc;
 use ui::{Button, Message, field};
 
 mod ai;
+mod assistant_admin;
+mod assistant_plugin;
 mod capture;
 #[cfg(any(test, feature = "catalog"))]
 pub mod catalog;
 mod chat;
+pub use assistant_admin::AssistantAdminGateway;
+pub use assistant_plugin::AssistantGateway;
 mod confirm;
 mod convert;
 mod draft;
@@ -296,6 +300,20 @@ pub fn routes(state: AppState) -> Router {
 
 /// Enable only the synthetic Chat pilot. Requests still require a licensed loopback assistant.
 pub fn routes_with_chat_pilot(state: AppState, enabled: bool) -> Router {
+    routes_with_assistant_gateway(state, enabled, None)
+}
+
+pub fn routes_with_assistant_gateway(state: AppState, pilot: bool, assistant: Option<Arc<AssistantGateway>>) -> Router {
+    routes_with_assistant_admin(state, pilot, assistant, None)
+}
+
+pub fn routes_with_assistant_admin(
+    state: AppState,
+    pilot: bool,
+    assistant: Option<Arc<AssistantGateway>>,
+    assistant_admin: Option<Arc<AssistantAdminGateway>>,
+) -> Router {
+    let admin_integration = assistant.as_ref().map(|_| assistant_admin::Integration(assistant_admin));
     let app = Router::new()
         .route("/", get(root))
         .route("/health", get(health))
@@ -325,6 +343,7 @@ pub fn routes_with_chat_pilot(state: AppState, enabled: bool) -> Router {
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
         .route("/app/admin/ai", get(ai::settings))
+        .route("/app/admin/ai/configure", post(ai::configure).layer(DefaultBodyLimit::max(512)))
         .route("/app/admin/ai/test", post(ai::test).layer(DefaultBodyLimit::max(256)))
         .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.
@@ -365,18 +384,33 @@ pub fn routes_with_chat_pilot(state: AppState, enabled: bool) -> Router {
         .route("/app/share/api/shares/{id}", delete(share_delete))
         .route("/app/share/api/shares/{id}/objects/{o}/parts/{p}", put(share_part).layer(DefaultBodyLimit::max(8_325_104)))
         .route("/app/share/api/shares/{id}/commit", post(share_commit).layer(DefaultBodyLimit::max(4096)))
-        .route("/app/assistant/api/preflight", post(crate::assistant::preflight).layer(DefaultBodyLimit::max(65536)))
-        .route("/app/assistant/api/runs", post(crate::assistant::runs).layer(DefaultBodyLimit::max(65536)))
         .merge(people::routes())
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
         .merge(draft::routes())
         .merge(finance::routes());
-    let app = if enabled { app.merge(chat::routes(&state)).layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu)) } else { app };
-    app.merge(convert::routes())
+    let app = if assistant.is_none() {
+        app.route("/app/assistant/api/preflight", post(crate::assistant::preflight).layer(DefaultBodyLimit::max(65536)))
+            .route("/app/assistant/api/runs", post(crate::assistant::runs).layer(DefaultBodyLimit::max(65536)))
+    } else {
+        app
+    };
+    let app = match assistant {
+        Some(gateway) => app
+            .merge(assistant_plugin::routes(Arc::clone(&gateway)))
+            .layer(axum::middleware::from_fn_with_state((state.clone(), gateway), assistant_plugin::menu)),
+        None if pilot => app.merge(chat::routes(&state)).layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu)),
+        None => app,
+    };
+    let app = app
+        .merge(convert::routes())
         .route("/app/{*path}", get(not_found))
         .layer(axum::middleware::from_fn_with_state(state.clone(), menu::find))
-        .with_state(state)
+        .with_state(state);
+    match admin_integration {
+        Some(integration) => app.layer(axum::Extension(integration)),
+        None => app,
+    }
 }
 
 // ── host and origin guards ───────────────────────────────────────────────────
@@ -2294,8 +2328,9 @@ fn admin_nav(current: &str) -> String {
 /// that also opens the Settings sections. A page behind `admin_gate` passes its
 /// path; an access error passes `admin`, which shows no sections.
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
-    let pilot_shell = chat::placements(shell, current);
-    let shell = pilot_shell.as_ref().unwrap_or(shell);
+    let mut placed = chat::placements(shell, current).unwrap_or_else(|| shell.clone());
+    assistant_plugin::placement(&mut placed, current);
+    let shell = &placed;
     let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
     let in_settings = !sections.is_empty() || current == "admin";
     let in_sign = current == "sign" || current.starts_with("/app/sign/");

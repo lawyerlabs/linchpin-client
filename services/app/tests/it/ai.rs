@@ -75,6 +75,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Access(Option<Phase>);
 impl TestAccess for Access {
+    fn management_actor(&self, subject: &Secret, phase: Phase, _: linchpin_auth_client::admission::AiOperation) -> Option<String> {
+        self.actor(subject, phase)
+    }
     fn delegate(&self, _: Secret) -> Option<Secret> {
         Some(Secret::from_string("b".repeat(64)))
     }
@@ -288,4 +291,275 @@ async fn test_result_requires_current_admin_and_chat_grant() {
         assert!(!html.contains("The model answered.") && !html.contains("private-marker"));
         server.abort();
     }
+}
+
+use linchpin_app::{
+    plugins::{PluginForward, Upstream},
+    router::PluginState,
+    share::{ForwardError, Method, Reply},
+};
+use std::sync::atomic::AtomicBool;
+
+const PRIVATE_ASSISTANT_FIRM: &str = "lpa_12345678123412341234123456789abc";
+struct PrivateAssistantPackage(AtomicBool);
+impl PluginForward for PrivateAssistantPackage {
+    fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
+        assert_eq!(request.method, Method::Get);
+        assert_eq!(request.bearer, plugins::DELEGATED);
+        assert_eq!(request.path, "/staff/v1/apps/assistant");
+        Ok(Reply { status: if self.0.load(Ordering::SeqCst) { 204 } else { 403 }, body: Vec::new() })
+    }
+}
+
+fn private_admin_state(admin: bool, grant: bool, package: Arc<PrivateAssistantPackage>) -> AppState {
+    let plan = assistant::plan_stub_with_chat(grant);
+    let mut state = if admin { make_state_with_plan(true, plan) } else { make_staff_state_with_plan(plan) };
+    state.auth_installation_id = PRIVATE_ASSISTANT_FIRM.into();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(plugins::Exchange),
+        staff: Some(Arc::new(plugins::Exchange)),
+        forward: package,
+    }));
+    state
+}
+
+async fn private_admin_http(app: axum::Router, path: &str, method: &str, origin: &str, body: &'static str) -> (StatusCode, String) {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .method(method)
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    (response.status(), String::from_utf8(axum::body::to_bytes(response.into_body(), 65536).await.unwrap().to_vec()).unwrap())
+}
+
+#[tokio::test]
+async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_credentials() {
+    use axum::{Json, Router, http::HeaderMap, routing::post};
+    use linchpin_app::{
+        config::AssistantPluginConfig,
+        router::{AssistantAdminGateway, AssistantGateway, routes_with_assistant_admin},
+    };
+    use serde_json::{Value, json};
+    use std::io::Write as _;
+
+    let mut staff_file = tempfile::NamedTempFile::new().unwrap();
+    let mut admin_file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(&mut staff_file, "{}", "c".repeat(64)).unwrap();
+    writeln!(&mut admin_file, "{}", "d".repeat(64)).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let package = Arc::new(PrivateAssistantPackage(AtomicBool::new(true)));
+    let revoke = Arc::new(AtomicBool::new(false));
+    let captured = calls.clone();
+    let runtime_package = package.clone();
+    let runtime_revokes = revoke.clone();
+    let server = Router::new().route(
+        "/v1/admin",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let calls = captured.clone();
+            let package = runtime_package.clone();
+            let revoke = runtime_revokes.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {}", "d".repeat(64)));
+                assert!(!headers.contains_key(header::COOKIE));
+                let action = body["action"]["kind"].as_str().unwrap();
+                if action == "select_model" {
+                    assert_eq!(body["action"], json!({"kind":"select_model","current":"first","model":"second"}));
+                    return Json(json!({"updated":true}));
+                }
+                assert_eq!(body, json!({"firm":PRIVATE_ASSISTANT_FIRM,"staff":ADMIN_ID,"action":{"kind":action}}));
+                match action {
+                    "summary" => Json(json!({
+                        "local_configured":true,"local":{"models":["first","second"],"selected":"first"}, "cloud":{
+                            "connected":false,"control":"a".repeat(64),
+                            "model":"gpt-4o-mini-2024-07-18","policy_revision":"unrendered-policy",
+                            "price":{"revision":"unrendered-price","input_nusd":1,"output_nusd":2,"maximum_input_tokens":10,
+                                     "maximum_output_tokens":10,"firm_limit_nusd":300,"staff_limit_nusd":70},
+                            "maximum_per_test_nusd":30,"exposure":6,"held":2,"settled":4,"count":2
+                        }
+                    })),
+                    "local_test" => {
+                        if revoke.load(Ordering::SeqCst) {
+                            package.0.store(false, Ordering::SeqCst);
+                        }
+                        Json(json!({"answered":true}))
+                    }
+                    _ => panic!("Assistant admin sent an unsupported request"),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let runtime = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    let staff_gateway = AssistantGateway::configured(AssistantPluginConfig {
+        origin: origin.clone(),
+        credential_file: staff_file.path().into(),
+        saved_copies: false,
+        admin: None,
+    })
+    .unwrap();
+    assert!(AssistantAdminGateway::configured(&origin, staff_file.path().into(), staff_file.path().into(), Box::new(Access(None))).is_err());
+    let gateway =
+        |deny| AssistantAdminGateway::configured(&origin, staff_file.path().into(), admin_file.path().into(), Box::new(Access(deny))).unwrap();
+    let app = |state, access| routes_with_assistant_admin(state, true, Some(staff_gateway.clone()), access);
+    let browser = format!("https://{HOST}");
+    let valid = app(private_admin_state(true, false, package.clone()), Some(gateway(None)));
+    let (status, summary) = private_admin_http(valid.clone(), "/app/admin/ai", "GET", &browser, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(summary.contains("Local model configured") && summary.contains("Test local model"));
+    assert!(summary.contains("Cloud test budget") && summary.contains("USD 0.000000030"));
+    for private in [&origin, "unrendered-policy", "unrendered-price", SESSION, &"d".repeat(64)] {
+        assert!(!summary.contains(private));
+    }
+    assert!(!summary.contains("The local model answered."));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let test = "/app/admin/ai/test";
+    for denied in [
+        app(private_admin_state(false, true, package.clone()), Some(gateway(None))),
+        app(private_admin_state(true, true, package.clone()), Some(gateway(Some(Phase::Admission)))),
+        app(private_admin_state(true, true, package.clone()), Some(gateway(Some(Phase::Effect)))),
+        app(private_admin_state(true, true, package.clone()), None),
+    ] {
+        assert_eq!(private_admin_http(denied, test, "POST", &browser, "").await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(private_admin_http(valid.clone(), test, "POST", "https://other.invalid", "").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(private_admin_http(valid.clone(), test, "POST", &browser, "prompt=browser").await.0, StatusCode::BAD_REQUEST);
+    package.0.store(false, Ordering::SeqCst);
+    assert_eq!(private_admin_http(valid.clone(), test, "POST", &browser, "").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    package.0.store(true, Ordering::SeqCst);
+    let (status, result) = private_admin_http(valid.clone(), test, "POST", &browser, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(result.contains("The local model answered."));
+    assert!(summary.contains("Save model") && summary.contains("Connect provider"));
+    let path = "/app/admin/ai/configure";
+    let select = "kind=select_model&current=first&model=second";
+    for bad in [
+        "kind=select_model&current=first&model=invalid%2Falias",
+        "kind=select_model&current=first&model=second&model=first",
+        "kind=connect&key=never",
+    ] {
+        assert_eq!(private_admin_http(valid.clone(), path, "POST", &browser, bad).await.0, StatusCode::BAD_REQUEST);
+    }
+    let denied = app(private_admin_state(true, true, package.clone()), Some(gateway(Some(Phase::Effect))));
+    assert_eq!(private_admin_http(denied, path, "POST", &browser, select).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(private_admin_http(valid.clone(), path, "POST", &browser, select).await.0, StatusCode::OK);
+    revoke.store(true, Ordering::SeqCst);
+    let (status, result) = private_admin_http(valid, test, "POST", &browser, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(!result.contains("The local model answered."));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    runtime.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires the separately built private Assistant binary"]
+async fn private_assistant_admin_interoperates_with_the_service() {
+    use axum::{Json, Router, routing::post};
+    use linchpin_app::{
+        config::AssistantPluginConfig,
+        router::{AssistantAdminGateway, AssistantGateway, routes_with_assistant_admin},
+    };
+    use serde_json::{Value, json};
+    use std::{
+        io::Write as _,
+        process::{Child, Command, Stdio},
+        time::Duration,
+    };
+
+    struct ServiceProcess(Child);
+    impl Drop for ServiceProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let executable = std::env::var_os("LINCHPIN_TEST_ASSISTANT_EXECUTABLE").expect("private Assistant fixture binary");
+    let mut staff_file = tempfile::NamedTempFile::new().unwrap();
+    let mut admin_file = tempfile::NamedTempFile::new().unwrap();
+    writeln!(&mut staff_file, "{}", "c".repeat(64)).unwrap();
+    writeln!(&mut admin_file, "{}", "d".repeat(64)).unwrap();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let captured = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model_origin = format!("http://{}", listener.local_addr().unwrap());
+    let model = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let calls = captured.clone();
+            async move {
+                assert_eq!(body["messages"], json!([{"role":"user","content":"Reply with the word ready."}]));
+                calls.fetch_add(1, Ordering::SeqCst);
+                (
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    r#"data: {"choices":[{"delta":{"content":"synthetic-unrendered-model-output"},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+"#,
+                )
+            }
+        }),
+    );
+    let model_task = tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    drop(socket);
+    let config = tempfile::NamedTempFile::new().unwrap();
+    serde_json::to_writer(
+        config.as_file(),
+        &json!({
+            "listen":address,"firm":PRIVATE_ASSISTANT_FIRM,"credential_file":staff_file.path(),
+            "admin":{"credential_file":admin_file.path()},"model":"sample","model_origin":model_origin,
+        }),
+    )
+    .unwrap();
+    let _runtime = ServiceProcess(Command::new(executable).arg(config.path()).stdin(Stdio::null()).spawn().unwrap());
+    let mut ready = false;
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(address).await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(ready, "Assistant fixture did not start");
+    let origin = format!("http://{address}");
+    let staff = AssistantGateway::configured(AssistantPluginConfig {
+        origin: origin.clone(),
+        credential_file: staff_file.path().into(),
+        saved_copies: false,
+        admin: None,
+    })
+    .unwrap();
+    let admin = AssistantAdminGateway::configured(&origin, staff_file.path().into(), admin_file.path().into(), Box::new(Access(None))).unwrap();
+    let package = Arc::new(PrivateAssistantPackage(AtomicBool::new(true)));
+    let app = routes_with_assistant_admin(private_admin_state(true, true, package), false, Some(staff), Some(admin));
+    let browser = format!("https://{HOST}");
+    let (status, summary) = private_admin_http(app.clone(), "/app/admin/ai", "GET", &browser, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(summary.contains("Local model configured.") && !summary.contains("The local model answered."));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let (status, result) = private_admin_http(app, "/app/admin/ai/test", "POST", &browser, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(result.contains("The local model answered."));
+    for private in [&origin, &model_origin, "synthetic-unrendered-model-output", &"d".repeat(64), SESSION] {
+        assert!(!result.contains(private));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    model_task.abort();
 }

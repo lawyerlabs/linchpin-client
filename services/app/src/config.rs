@@ -64,6 +64,9 @@ pub struct Config {
     /// closed with `not_entitled` (ADR 0019).
     #[serde(default)]
     pub assistant: Option<AssistantConfig>,
+    /// Optional private runtime for the signed Assistant right panel.
+    #[serde(default)]
+    pub assistant_plugin: Option<AssistantPluginConfig>,
     /// External Plugins management. Without it, the pages say that it is not configured.
     #[serde(default)]
     pub plugins: Option<PluginsConfig>,
@@ -99,6 +102,26 @@ pub struct FinanceConfig {
     pub origin: String,
     /// Path to the service credential for `linchpin:finance:staff`.
     pub credential_file: PathBuf,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantPluginConfig {
+    pub origin: String,
+    pub credential_file: PathBuf,
+    /// Enable the saved copies controls when the private runtime has its archive configured.
+    #[serde(default)]
+    pub saved_copies: bool,
+    #[serde(default)]
+    pub admin: Option<AssistantPluginAdminConfig>,
+}
+
+/// Optional administrator access to the same private Assistant runtime.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantPluginAdminConfig {
+    pub credential_file: PathBuf,
+    pub management: AiManagement,
 }
 
 impl Config {

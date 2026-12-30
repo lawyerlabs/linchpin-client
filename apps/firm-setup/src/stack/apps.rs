@@ -1,4 +1,4 @@
-//! Apps that a firm downloads separately from the release: Finance and the Register. The contract is
+//! Apps that a firm downloads separately from the release. The contract is
 //! `linchpin/contracts/firm-apps/app-package-v1.md`.
 //!
 //! Each app is its own Compose project, which this module writes. Nothing in a package can select a
@@ -66,14 +66,17 @@ fn place(app: PackageId) -> u32 {
     match app {
         PackageId::Finance => 3,
         PackageId::Register => 4,
+        PackageId::Assistant => 5,
+        PackageId::Glimmer => 6,
     }
 }
 
-/// The apps that need another one. The Register asks each of them if a contact is in use.
+/// Apps that must stop and recover with a changed dependency.
 fn users(app: PackageId) -> &'static [PackageId] {
     match app {
         PackageId::Register => &[PackageId::Finance],
-        PackageId::Finance => &[],
+        PackageId::Glimmer => &[PackageId::Assistant],
+        PackageId::Finance | PackageId::Assistant => &[],
     }
 }
 
@@ -86,6 +89,7 @@ struct Host {
     first: Ipv4Addr,
     /// The pinned image of the network gates.
     gate: String,
+    assistant_relay: bool,
 }
 
 /// What a person approved.
@@ -164,6 +168,9 @@ impl Stack {
     pub fn install_app(&self, folder: &Path, app: PackageId, approved: Approved<'_>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let (release, host) = self.app_host()?;
+        if matches!(app, PackageId::Assistant | PackageId::Glimmer) && !host.assistant_relay {
+            return Err(Error::Package("the stack files have no Assistant relay. Run the guided setup with the new release first"));
+        }
         let (envelope, package) = self.accept(folder, app)?;
         if !match approved {
             Approved::Title(title) => package.title() == title,
@@ -293,11 +300,14 @@ impl Stack {
         let network = project.fixed.pointer(&format!("/networks/{NETWORK}")).ok_or(absent)?;
         let text = |path: &str| network.pointer(path).and_then(Value::as_str);
         let host = || {
-            let first = text("/ipam/config/0/subnet")?.strip_suffix("/29")?.parse().ok()?;
+            let first: Ipv4Addr = text("/ipam/config/0/subnet")?.strip_suffix("/29")?.parse().ok()?;
+            let address = Ipv4Addr::from(first.to_bits().checked_add(place(PackageId::Assistant))?).to_string();
+            let assistant_relay = text("/driver_opts/com.docker.network.bridge.gateway_mode_ipv4") == Some("isolated")
+                && project.fixed.pointer("/services/app-gate/environment/ASSISTANT_ADDRESS").and_then(Value::as_str) == Some(&address);
             let gate = project.services.get(MAIN_GATE)?.image.clone()?;
             // Without this, an app could reach the internet.
             let internal = network.get("internal")?.as_bool()?;
-            internal.then_some(Host { project: project.name.clone(), network: text("/name")?.to_owned(), first, gate })
+            internal.then_some(Host { project: project.name.clone(), network: text("/name")?.to_owned(), first, gate, assistant_relay })
         };
         host().ok_or(Error::Package("the network for apps in the stack files is not correct"))
     }
@@ -630,10 +640,15 @@ impl Host {
                 Connection::Auth => out(8443, self.address(LINCHPIN)),
                 Connection::Plugins => out(8784, self.address(LINCHPIN)),
                 Connection::Register => out(PackageId::Register.port(), self.address(place(PackageId::Register))),
+                Connection::Glimmer => out(PackageId::Glimmer.port(), self.address(place(PackageId::Glimmer))),
             }
         }
-        for user in users(app) {
-            out(user.port(), self.address(place(*user)));
+        // Only the Register calls its dependants back. Glimmer accepts inference
+        // traffic from Assistant and gets no relay to any application.
+        if app == PackageId::Register {
+            for user in users(app) {
+                out(user.port(), self.address(place(*user)));
+            }
         }
         // The staff app calls each app that it shows. The other callers are apps.
         let staff = package.app.is_some().then(|| self.address(LINCHPIN));

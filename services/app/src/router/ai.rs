@@ -2,34 +2,64 @@ use super::{AppState, HeaderMap, Response, Secret, Shell, State, StatusCode, adm
 use crate::assistant::{AssistantMode, chat_grant};
 
 use super::{
+    assistant_admin::{Action, Integration, change},
     exact_origin, single_header_is,
     ui::{Button, Message},
 };
 use crate::assistant::TestResult;
 use axum::{
+    Extension,
     body::Bytes,
     http::{Uri, header},
 };
 
-pub(super) async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    render(s, headers, false).await
+pub(super) async fn settings(State(s): State<AppState>, private: Option<Extension<Integration>>, headers: HeaderMap) -> Response {
+    render(s, headers, private, Action::Summary).await
 }
 
-pub(super) async fn test(State(s): State<AppState>, headers: HeaderMap, uri: Uri, body: Bytes) -> Response {
+pub(super) async fn test(State(s): State<AppState>, private: Option<Extension<Integration>>, headers: HeaderMap, uri: Uri, body: Bytes) -> Response {
     if !exact_origin(&headers, &s.expected_hostname) {
         return super::admin_only();
     }
     if !single_header_is(&headers, header::CONTENT_TYPE, "application/x-www-form-urlencoded") || !body.is_empty() || uri.query().is_some() {
         return super::bare(StatusCode::BAD_REQUEST, "AI", "<h1>Invalid model test request</h1>");
     }
-    render(s, headers, true).await
+    render(s, headers, private, Action::LocalTest).await
 }
 
-async fn render(s: AppState, headers: HeaderMap, run: bool) -> Response {
+pub(super) async fn configure(
+    State(s): State<AppState>,
+    private: Option<Extension<Integration>>,
+    headers: HeaderMap,
+    uri: Uri,
+    body: Bytes,
+) -> Response {
+    if private.is_none() || !exact_origin(&headers, &s.expected_hostname) {
+        return super::admin_only();
+    }
+    if single_header_is(&headers, header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        && uri.query().is_none()
+        && let Some(action) = change(&body)
+    {
+        return render(s, headers, private, action).await;
+    }
+    super::bare(StatusCode::BAD_REQUEST, "AI", "<h1>Invalid AI settings</h1>")
+}
+async fn render(s: AppState, headers: HeaderMap, private: Option<Extension<Integration>>, action: Action) -> Response {
     let (token, user) = match admin_gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(response) => return *response,
     };
+    if let Some(Extension(integration)) = private {
+        let (code, body) = integration.content(&s, &headers, &token, &user, action).await;
+        if code == StatusCode::FORBIDDEN {
+            return super::admin_only();
+        }
+        let shell = Shell::read(&s).await.signed_in(&token);
+        let main = format!("<h1>AI</h1>{body}");
+        return navigation(page(code, "AI", "/app/admin/ai", &shell, &main), &headers, &session_tag(&token));
+    }
+    let run = matches!(action, Action::LocalTest);
     let mut notice = String::new();
     let mut code = StatusCode::OK;
     let status = match s.assistant.as_ref().map(|a| &a.mode) {

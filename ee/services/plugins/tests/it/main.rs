@@ -1,3 +1,4 @@
+mod assistant;
 mod backend_tls;
 mod draft;
 mod receipt;
@@ -60,6 +61,9 @@ struct Flags {
     package_absent: AtomicBool,
     /// Shipped draft manifest (raw, signature) injected by tests.
     draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
+    assistant_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
+    assistant_configured: AtomicBool,
+    assistant_licensed: AtomicBool,
     draft_credential: Mutex<[u8; 32]>,
     draft_available: AtomicBool,
     /// A change that occurs at the last sign-in check, after the service read the data.
@@ -98,6 +102,9 @@ impl Boundary for Synthetic {
         if matches!(module, ModuleId::Draft | ModuleId::Finance) && self.0.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
+        if module == ModuleId::Chat {
+            return if self.0.assistant_licensed.load(SeqCst) { Ok(()) } else { Err(Failure::NotActivated) };
+        }
         if matches!(module, ModuleId::Draft | ModuleId::Finance) {
             return match self.0.draft_receipt_mode.load(SeqCst) {
                 1 => Ok(()),
@@ -130,6 +137,15 @@ impl Boundary for Synthetic {
 
     fn app(&self, app: AppPlugin) -> Option<AppState> {
         use linchpin_plugins_service::receipt::ReceiptState;
+        if app == AppPlugin::Assistant {
+            return self.0.assistant_configured.load(SeqCst).then(|| AppState {
+                shipped: self.0.assistant_shipped.lock().unwrap().clone(),
+                available: true,
+                receipt: if self.0.assistant_licensed.load(SeqCst) { ReceiptState::Current } else { ReceiptState::Missing },
+                expires_at: None,
+                credential: None,
+            });
+        }
         let under_test = if self.0.finance.load(SeqCst) { AppPlugin::Finance } else { AppPlugin::Draft };
         let shipped = self.0.draft_shipped.lock().unwrap().clone().filter(|_| app == under_test)?;
         let receipt = match self.0.draft_receipt_mode.load(SeqCst) {

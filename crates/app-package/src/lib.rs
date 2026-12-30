@@ -17,6 +17,7 @@ pub const MAX_ENVELOPE_BYTES: usize = 64 * 1024;
 const MAX_MANIFEST_BYTES: usize = 32 * 1024;
 /// The largest image archive.
 pub const MAX_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_GLIMMER_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 1;
 /// What this Linchpin release gives to an app. A change that an installed app cannot work with
 /// needs a new number. See the contract.
@@ -50,16 +51,20 @@ pub enum PackageId {
     /// The contacts and matters of every product. It is first, because an app needs it to start.
     Register,
     Finance,
+    Glimmer,
+    Assistant,
 }
 
 impl PackageId {
-    pub const ALL: [Self; 2] = [Self::Register, Self::Finance];
+    pub const ALL: [Self; 4] = [Self::Register, Self::Finance, Self::Glimmer, Self::Assistant];
 
     /// The ID in the signed file.
     pub fn id(self) -> &'static str {
         match self {
             Self::Register => "linchpin.register",
             Self::Finance => "linchpin.finance",
+            Self::Glimmer => "linchpin.glimmer",
+            Self::Assistant => "linchpin.assistant",
         }
     }
 
@@ -68,6 +73,8 @@ impl PackageId {
         match self {
             Self::Register => "register",
             Self::Finance => "finance",
+            Self::Glimmer => "glimmer",
+            Self::Assistant => "assistant",
         }
     }
 
@@ -78,7 +85,8 @@ impl PackageId {
     /// The module of the licence that the package needs. A package without one comes with an app that needs it.
     pub fn module(self) -> Option<&'static str> {
         match self {
-            Self::Register => None,
+            Self::Register | Self::Glimmer => None,
+            Self::Assistant => Some("chat"),
             Self::Finance => Some("finance"),
         }
     }
@@ -86,8 +94,17 @@ impl PackageId {
     /// The services that the package can call. The package names the ones that it uses.
     pub fn connections(self) -> &'static [Connection] {
         match self {
-            Self::Register => &[],
+            Self::Register | Self::Glimmer => &[],
+            Self::Assistant => &[Connection::Glimmer],
             Self::Finance => &[Connection::Auth, Connection::Plugins, Connection::Register],
+        }
+    }
+
+    fn dependencies(self) -> &'static [Self] {
+        match self {
+            Self::Register | Self::Glimmer => &[],
+            Self::Finance => &[Self::Register],
+            Self::Assistant => &[Self::Glimmer],
         }
     }
 
@@ -96,6 +113,8 @@ impl PackageId {
         match self {
             Self::Finance => 8786,
             Self::Register => 8787,
+            Self::Assistant => 8788,
+            Self::Glimmer => 8789,
         }
     }
 }
@@ -106,6 +125,7 @@ pub enum Connection {
     Auth,
     Plugins,
     Register,
+    Glimmer,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -274,10 +294,8 @@ impl Wire {
             && requires.iter().all(|(other, lowest)| *other != id && revision(*lowest))
             // The gates pass all connections of the ID, so the package must name all of them.
             && self.connections == id.connections()
-            // A package that calls the Register must also require it, and nothing else can be required.
-            && self.connections.contains(&Connection::Register) == requires.iter().any(|(other, _)| *other == PackageId::Register)
-            && requires.iter().all(|(other, _)| *other == PackageId::Register)
-            && self.service.valid();
+            && id.dependencies().iter().copied().eq(requires.iter().map(|(dependency, _)| *dependency))
+            && self.service.valid(id);
         good.then_some(Package {
             id,
             version: self.version,
@@ -300,18 +318,21 @@ impl App {
 }
 
 impl Service {
-    fn valid(&self) -> bool {
+    fn valid(&self, app: PackageId) -> bool {
+        let (archive_limit, memory_limit) = if app == PackageId::Glimmer { (MAX_GLIMMER_ARCHIVE_BYTES, 32768) } else { (MAX_ARCHIVE_BYTES, 4096) };
+        const ASSISTANT_COMMAND: [&str; 2] = ["/opt/linchpin/bin/linchpin-assistant-service", "/instance/config/assistant.json"];
         let folder = |name: &String| (1..=32).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'-');
         self.image.strip_prefix("sha256:").is_some_and(digest)
             && digest(&self.archive.sha256)
-            && (1..=MAX_ARCHIVE_BYTES).contains(&self.archive.bytes)
+            && (1..=archive_limit).contains(&self.archive.bytes)
             && (1..=16).contains(&self.command.len())
             && self.command[0].starts_with('/')
             && self.command.iter().all(|part| argument(part))
+            && (app != PackageId::Assistant || self.command == ASSISTANT_COMMAND)
             && self.folders.len() <= 8
             && self.folders.iter().all(folder)
             && self.folders.is_sorted_by(|one, next| one < next)
-            && (64..=4096).contains(&self.memory_mb)
+            && (64..=memory_limit).contains(&self.memory_mb)
     }
 }
 

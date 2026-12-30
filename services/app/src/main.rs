@@ -132,22 +132,36 @@ fn build_assistant(
     let Some(lb) = a.loopback.as_ref() else {
         return Ok(Some(linchpin_app::assistant::AssistantState::disabled()));
     };
-    use linchpin_app::assistant::{ModelAccess, TestAccess};
-    use linchpin_auth_client::admission::{AI_AUDIENCE, AiAdmission};
-    let access = if let Some(m) = &a.management {
-        let credential = read_cred(&m.credential_file).map_err(|_| "cannot read AI management credential")?;
-        let bridge =
-            SessionBridge::new(server.clone(), trust, Secret::from_string(credential.expose().to_owned()), AI_AUDIENCE, &config.auth_installation_id)
-                .map_err(|_| "cannot build AI session bridge")?;
-        let admission = AiAdmission::new(server.clone(), trust, credential, config.auth_installation_id.clone(), m.installation_id.clone())
-            .map_err(|_| "invalid AI management configuration")?;
-        Some(Box::new(ModelAccess { bridge, admission }) as Box<dyn TestAccess>)
-    } else {
-        None
-    };
+    let access = a.management.as_ref().map(|m| build_ai_access(m, config, server, trust)).transpose()?;
     linchpin_app::assistant::AssistantState::configured(&lb.base_url, &lb.model, access)
         .map(Some)
         .ok_or_else(|| "assistant loopback base_url must be a literal loopback address and model must be non-empty".to_owned())
+}
+
+fn build_ai_access(
+    settings: &linchpin_app::config::AiManagement,
+    config: &Config,
+    server: &Server,
+    trust: &Trust,
+) -> Result<Box<dyn linchpin_app::assistant::TestAccess>, String> {
+    use linchpin_app::assistant::ModelAccess;
+    use linchpin_auth_client::admission::{AI_AUDIENCE, AiAdmission};
+    let credential = read_cred(&settings.credential_file).map_err(|_| "cannot read AI management credential")?;
+    let bridge =
+        SessionBridge::new(server.clone(), trust, Secret::from_string(credential.expose().to_owned()), AI_AUDIENCE, &config.auth_installation_id)
+            .map_err(|_| "cannot build AI session bridge")?;
+    let admission = AiAdmission::new(server.clone(), trust, credential, config.auth_installation_id.clone(), settings.installation_id.clone())
+        .map_err(|_| "invalid AI management configuration")?;
+    Ok(Box::new(ModelAccess { bridge, admission }))
+}
+
+fn build_assistant_admin(config: &Config, server: &Server, trust: &Trust) -> Result<Option<Arc<router::AssistantAdminGateway>>, String> {
+    let Some(plugin) = &config.assistant_plugin else { return Ok(None) };
+    let Some(admin) = &plugin.admin else { return Ok(None) };
+    let permission = build_ai_access(&admin.management, config, server, trust)?;
+    router::AssistantAdminGateway::configured(&plugin.origin, plugin.credential_file.clone(), admin.credential_file.clone(), permission)
+        .map(Some)
+        .map_err(str::to_owned)
 }
 
 fn main() -> ExitCode {
@@ -326,6 +340,10 @@ fn serve() -> ExitCode {
         Ok(a) => a,
         Err(e) => return fail(&e),
     };
+    let assistant_admin = match build_assistant_admin(&config, &server, &auth_trust) {
+        Ok(admin) => admin,
+        Err(error) => return fail(&error),
+    };
     let deployment_id = config.licence.as_ref().map(|l| l.deployment_id.clone());
     let sign_installation_id = config.sign.as_ref().and_then(|sc| sc.installation_id.clone());
     let auth_installation_id = config.auth_installation_id.clone();
@@ -344,6 +362,14 @@ fn serve() -> ExitCode {
     let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
         Ok(plugins) => plugins,
         Err(e) => return fail(&e),
+    };
+    let assistant_gateway = match config
+        .assistant_plugin
+        .map(|settings| router::AssistantGateway::configured(settings)?.with_register(server.clone(), &auth_trust, &config.auth_installation_id))
+        .transpose()
+    {
+        Ok(gateway) => gateway,
+        Err(message) => return fail(message),
     };
     let state = router::AppState {
         capture,
@@ -404,7 +430,12 @@ fn serve() -> ExitCode {
                 }
             });
         }
-        let app = router::routes_with_chat_pilot(state, std::env::var("LINCHPIN_CHAT_PILOT").as_deref() == Ok("1"));
+        let app = router::routes_with_assistant_admin(
+            state,
+            std::env::var("LINCHPIN_CHAT_PILOT").as_deref() == Ok("1"),
+            assistant_gateway,
+            assistant_admin,
+        );
         let listener = match tokio::net::TcpListener::bind(config.listen).await {
             Ok(l) => l,
             Err(e) => {

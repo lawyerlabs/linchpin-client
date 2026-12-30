@@ -214,11 +214,12 @@ services:
     environment:
       LINCHPIN_ADDRESS: ${SHARE_NETWORK:-10.197.7}.42
       FINANCE_ADDRESS: ${SHARE_NETWORK:-10.197.7}.43
+      ASSISTANT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.45
     entrypoint:
       - /bin/sh
       - -c
       - |
-        sed -e "s/LINCHPIN_ADDRESS/$$LINCHPIN_ADDRESS/" -e "s/FINANCE_ADDRESS/$$FINANCE_ADDRESS/" /etc/app-gate.conf > /tmp/app-gate.conf
+        sed -e "s/LINCHPIN_ADDRESS/$$LINCHPIN_ADDRESS/" -e "s/FINANCE_ADDRESS/$$FINANCE_ADDRESS/" -e "s/ASSISTANT_ADDRESS/$$ASSISTANT_ADDRESS/" /etc/app-gate.conf > /tmp/app-gate.conf
         exec nginx -c /tmp/app-gate.conf -g "daemon off;"
     mem_limit: 128m
     pids_limit: 64
