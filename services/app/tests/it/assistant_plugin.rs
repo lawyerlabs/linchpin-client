@@ -266,6 +266,15 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     assert!(answered.contains("Review sample excerpts") && answered.contains("Clause 12 requires 30 days’ written notice."));
     assert!(!answered.contains(&addr.to_string()) && !answered.contains(SESSION) && !answered.contains(&"d".repeat(64)));
     assert_eq!(field(&answered, "revision"), "1");
+    let blank = submit(&answered, "agreement-v1-p2", "++++", "send");
+    let before = calls.lock().unwrap().len();
+    let (status, corrected) = ask(&app, PANEL, &blank, &origin).await;
+    assert_eq!(status, 200);
+    assert!(corrected.contains("Enter a question") && corrected.contains(ANSWER));
+    assert_eq!(field(&corrected, "thread"), field(&answered, "thread"));
+    assert_eq!(field(&corrected, "revision"), field(&answered, "revision"));
+    assert_eq!(calls.lock().unwrap().len(), before);
+    let answered = corrected;
     *identity.0.lock().unwrap() = "22222222222222222222222222222222".into();
     let (status, other_staff) = ask(&app, PANEL, "", &origin).await;
     assert_eq!(status, 200);
