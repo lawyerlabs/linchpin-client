@@ -188,6 +188,68 @@ func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
 	}
 }
 
+func TestAssistantStateSurvivesDesktopBackup(t *testing.T) {
+	source, out := newStack(t, t.TempDir())
+	useStack(t, source)
+	files := map[string]string{
+		"config/assistant.json":            "{}",
+		"config/personal.key":              "synthetic owner-only key",
+		"state/personal/records.sealed":    "synthetic encrypted credentials and usage",
+		"state/personal-checkpoint/latest": "synthetic checkpoint",
+		"state/copies/records.sealed":      "synthetic encrypted saved copy",
+		"state/copy-checkpoint/latest":     "synthetic check for copy rollback",
+	}
+	for name, body := range files {
+		put(t, source, assistantFolder+"/"+name, body, 0o600)
+	}
+	put(t, source, "apps/finance/state/records", "out of scope", 0o600)
+	if err := source.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	key := regexp.MustCompile(`AGE-SECRET-KEY-1[A-Z0-9]+`).FindString(out.String())
+	target := restoreTarget(t, source, key)
+	if err := target.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	before, after := tree(t, source.data), tree(t, target.data)
+	for name := range files {
+		path := assistantFolder + "/" + name
+		if after[path] == "" || after[path] != before[path] {
+			t.Errorf("Assistant file or permissions changed: %s", name)
+		}
+	}
+	if target.exists("apps/finance") {
+		t.Fatal("restored an app outside the backup scope")
+	}
+	fails(t, target.run([]string{"restore"}), "already has data")
+}
+
+func TestBackupRefusesRunningAssistantStore(t *testing.T) {
+	source, _ := newStack(t, t.TempDir())
+	useStack(t, source)
+	name := assistantFolder + "/state/personal/lock"
+	put(t, source, name, "", 0o600)
+	file, err := os.Open(filepath.Join(source.data, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, source.run([]string{"create"}), "Linchpin is running")
+}
+
+func TestRestoreRefusesExistingAssistantDataOnItsOwn(t *testing.T) {
+	source, key := backedUp(t)
+	target := restoreTarget(t, source, key)
+	put(t, target, assistantFolder+"/state/records.sealed", "keep this state", 0o600)
+	fails(t, target.run([]string{"restore"}), "already has data")
+	if !target.exists(assistantFolder + "/state/records.sealed") {
+		t.Fatal("restore removed existing Assistant state")
+	}
+}
+
 // An archive of version 1 has no folders of External Plugins and Draft. Version 2 must have them.
 func TestReadsTheEarlierVersion(t *testing.T) {
 	identity, err := age.GenerateX25519Identity()
@@ -199,7 +261,7 @@ func TestReadsTheEarlierVersion(t *testing.T) {
 		volumes []string
 		want    string
 	}{{1, firstVolumes, ""}, {2, secondVolumes, ""}, {2, firstVolumes, "plugins-state is missing"},
-		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, "another version"}} {
+		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, ""}, {6, volumes, "another version"}} {
 		sealed := &bytes.Buffer{}
 		encrypted, err := age.Encrypt(sealed, identity.Recipient())
 		if err != nil {

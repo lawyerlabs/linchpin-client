@@ -373,6 +373,7 @@ services:
       - ./data/draft-config:/data/draft-config:ro
       - ./data/draft-state:/data/draft-state:ro
       - ./data/draft-package:/data/draft-package:ro
+      - ./data/apps:/data/apps:ro
       - ./data/tailnet-state:/data/tailnet-state:ro
       - ./data/share-tailnet-state:/data/share-tailnet-state:ro
       - staff-socket:/run/linchpin-tailscale:ro
@@ -399,6 +400,7 @@ services:
       - ./data/draft-config:/data/draft-config
       - ./data/draft-state:/data/draft-state
       - ./data/draft-package:/data/draft-package
+      - ./data/apps:/data/apps
       - ./data/tailnet-state:/data/tailnet-state
       - ./data/share-tailnet-state:/data/share-tailnet-state
       - staff-socket:/run/linchpin-tailscale:ro

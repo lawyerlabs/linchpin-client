@@ -447,8 +447,12 @@ docker compose up -d
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
   an administrator saves each plugin key again.
-- **Warning:** The backup excludes `data/apps/`, including Finance books, Time entries,
-  Assistant data and Register records.
+- Assistant configuration and state in `data/apps/assistant/` are included in the encrypted backup
+  with their local keys and checkpoints. Stop Assistant as part of stopping the stack. After a
+  restore, reinstall the compatible signed Assistant package, configure the provider relay if
+  required, and verify staff access. A backup can restore a previously saved connection. Revoke
+  the key at the provider if it must stay disconnected after recovery.
+- **Warning:** Other apps in `data/apps/` are excluded, including Finance books, Time entries and Register records.
   Before moving servers, save and check each app's snapshots separately and keep them off the server.
   After a restore, run setup, install the release, and [reinstall the apps](RELEASE.md#apps).
   Reinstallation restores the programs only. Recover the app records and verify account access
