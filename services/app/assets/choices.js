@@ -1,10 +1,10 @@
-// Leave short lists native. Only the original select can submit an identifier.
+// Only the original select can submit an identifier.
 let choiceId = 0;
-function enhanceChoices(root) {
+function enhanceChoices(root, makeButton) {
   'use strict';
   root.querySelectorAll('select[data-combobox]').forEach(function (select) {
     const options = Array.from(select.options).filter(o => !o.matches(':disabled') && !o.hidden);
-    if (select.multiple || select.disabled || options.filter(o => o.value).length < 8) return;
+    if (select.multiple || select.disabled || !options.some(o => o.value)) return;
     const input = document.createElement('input');
     const list = document.createElement('div');
     const status = document.createElement('span');
@@ -44,6 +44,12 @@ function enhanceChoices(root) {
       close();
     }
     function change(option) {
+      if (!select.contains(option) || option.matches(':disabled') || option.hidden) {
+        select.value = '';
+        input.setCustomValidity('Choose an available result.');
+        close();
+        return;
+      }
       select.selectedIndex = option.index;
       select.dispatchEvent(new Event('change', { bubbles: true }));
     }
@@ -105,16 +111,45 @@ function enhanceChoices(root) {
   root.querySelectorAll('details[data-choices]').forEach(function (details) {
     const boxes = Array.from(details.querySelectorAll('input[type=checkbox]'));
     const count = details.querySelector('summary [data-count]');
-    count.setAttribute("aria-live", "polite");
+    count.setAttribute('aria-live', 'polite');
+    const chips = document.createElement('div');
+    chips.dataset.selections = '';
+    details.before(chips);
+    function renderChips() {
+      const selected = boxes.filter(box => box.checked);
+      count.textContent = selected.length;
+      chips.replaceChildren();
+      chips.hidden = !selected.length;
+      for (const box of selected.slice(0, details.open ? selected.length : 3)) {
+        const label = box.labels[0].textContent.trim();
+        const chip = makeButton('quiet-button', label + ' ×');
+        chip.setAttribute('aria-label', 'Remove ' + label);
+        chip.disabled = box.disabled;
+        chip.onclick = () => {
+          box.click();
+          (chips.querySelector('button:enabled') || details.querySelector('summary')).focus();
+        };
+        chips.append(chip);
+      }
+      if (!details.open && selected.length > 3) {
+        const more = makeButton('quiet-button', '+' + (selected.length - 3) + ' more');
+        more.onclick = () => {
+          details.open = true;
+          details.querySelector('summary').focus();
+        };
+        chips.append(more);
+      }
+    }
+    details.addEventListener('toggle', renderChips);
     const search = document.createElement('input');
     function update() {
-      count.textContent = boxes.filter(box => box.checked).length;
+      renderChips();
       const query = search.value.trim().toLowerCase();
       for (const box of boxes) {
         box.closest('p').hidden = !box.labels[0].textContent.toLowerCase().includes(query);
       }
     }
-    if (boxes.length >= 8) {
+    if (details.hasAttribute('data-entities') || boxes.length >= 8) {
       search.type = 'search';
       search.autocomplete = 'off';
       search.placeholder = 'Filter choices';
@@ -127,4 +162,3 @@ function enhanceChoices(root) {
     update();
   });
 }
-enhanceChoices(document);

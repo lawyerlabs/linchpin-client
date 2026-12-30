@@ -42,10 +42,22 @@ layout = """(() => {
   filter.dispatchEvent(new Event("input"));
   const rows = details.querySelectorAll("p:not([hidden])");
   rows[0].querySelector("input").click();
+  const one = document.querySelector('#matter');
+  const matter = one.previousElementSibling;
+  matter.value = 'lease';
+  matter.dispatchEvent(new Event('input'));
+  matter.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown'}));
+  matter.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter'}));
+  const single = one.value === 'm42';
+  matter.value = '';
+  matter.dispatchEvent(new Event('input'));
   const roles = new FormData(details.closest("form")).getAll("role");
+  document.querySelector('[data-selections] [aria-label="Remove Read"]').click();
+  const removed = !document.querySelector('[value=read]').checked;
   return {
+    single, removed, clearedOptional: !one.value && matter.checkValidity(),
     summaryFits: innerWidth < 900 || details.querySelector("summary span").offsetHeight < 32,
-    retained: rows.length === 1 && roles.join() === "read,edit" && details.querySelector("[data-count]").textContent === "2",
+    retained: rows.length === 1 && roles.join() === "read,edit" && details.querySelector("[data-count]").textContent === "1",
     pointer, filtered, chosen, cleared, closed: client.getAttribute("aria-expanded") === "false",
     contained: boxes.every(b => b.left >= row.left - 1 && b.right <= row.right + 1),
     separate: boxes.every((a,i) => boxes.slice(i+1).every(b => !overlap(a,b))),

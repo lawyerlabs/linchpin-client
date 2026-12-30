@@ -805,3 +805,5 @@ select[data-combobox][hidden] { display: none; }
 .list-filter [role=combobox] { width: 100%; }
 .list-table td:has([data-combobox]) { white-space: normal; overflow-wrap: anywhere; }
 [data-choices] > summary { display: flex; align-items: center; margin-inline-start: 0; }
+[data-selections]:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px; }
+[data-selections] .quiet-button { background: var(--soft); border-radius: 2rem; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }

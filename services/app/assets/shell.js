@@ -13,6 +13,8 @@
     if (words) { button.textContent = words; }
     return button;
   }
+  enhanceChoices(document, makeButton);
+  document.addEventListener('linchpin:row-added', event => enhanceChoices(event.target, makeButton));
   var dirty = new Set();
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };
@@ -280,7 +282,7 @@
       function show(next, status) {
         body.querySelectorAll('form').forEach(function (form) { dirty.delete(form); });
         body.replaceWith(next);
-        enhanceChoices(next);
+        enhanceChoices(next, makeButton);
         next.querySelectorAll('form[data-unsaved]').forEach(function (form) { dirty.add(form); });
         strip.querySelector('[aria-controls="' + panel.id + '"] [data-tool-status]').replaceChildren(...(status ? document.importNode(status, true).childNodes : []));
         startClocks();

@@ -603,7 +603,7 @@ fn filter(staff: &Staff, owner: &str, by: GroupBy) -> String {
         let options: String = std::iter::once(option(&staff.person, "Your documents", staff.person == owner))
             .chain(staff.owners.iter().map(|o| option(&o.user_id, &o.display_name, o.user_id == owner)))
             .collect();
-        format!("<p><label for=\"draft-owner\">Whose documents</label><select id=\"draft-owner\" name=\"owner\">{options}</select></p>")
+        format!("<p><label for=\"draft-owner\">Whose documents</label><select data-combobox id=\"draft-owner\" name=\"owner\">{options}</select></p>")
     };
     let groups = option("case", "Case", by == GroupBy::Case) + &option("nothing", "Nothing", by == GroupBy::Nothing);
     format!(
