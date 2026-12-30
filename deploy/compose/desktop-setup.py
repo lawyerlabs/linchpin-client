@@ -566,7 +566,7 @@ def identifiers():
     """This deployment's own identifiers. They never change after the first setup."""
     path = SETUP / "deployment.json"
     current = json.loads(path.read_text()) if path.is_file() else {}
-    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft", "finance", "ai")}
+    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft", "finance", "time", "ai")}
     # A stack from an earlier release does not have each product.
     wanted = {"deployment_id": str(uuid.uuid4()), **products, **current}
     if wanted != current:
@@ -718,64 +718,99 @@ def shared_credential(name, *folders):
     return f"/instance/config/{name}"
 
 
-def configure_apps(connection, plugins_origin):
-    """Prepare Finance and the Register, which a firm downloads separately. Return the entry of Finance in plugins.json.
+def register_credential(name, register, app, *copies):
+    # Both service folders are outside the stack backup. Keep a copy with setup.
+    saved = SETUP / name
+    previous = register / name
+    if not saved.exists() and previous.is_file() and not previous.is_symlink():
+        value = previous.read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{64}", value):
+            sys.exit(f"Invalid existing Register credential: {name}.")
+        write(saved, value)
+    if saved.is_symlink() or (saved.exists() and not re.fullmatch(rb"[0-9a-f]{64}", saved.read_bytes())):
+        sys.exit(f"Invalid Register credential in setup-data: {name}.")
+    return shared_credential(name, SETUP, register, app, *copies)
 
-    Each app has its own network. A gate brings each service that it calls to the address here, so the
-    settings are the same as for a program in the network of Linchpin."""
-    finance, register = (APPS / name / "config" for name in ("finance", "register"))
-    for name in ("finance", "register"):
-        for folder in ("config", "state"):
-            (APPS / name / folder).mkdir(parents=True, exist_ok=True)
-    installation, audience = identifiers()["finance_installation_id"], "linchpin:finance:staff"
-    finance_origin, register_origin = f"http://{LOOPBACK}:8786", f"http://{LOOPBACK}:8787"
-    write(finance / "ca.pem", (APP / "ca.pem").read_bytes())
-    access = shared_credential("finance-access.credential", PLUGINS, finance)
-    # Finance sends the first one to the Register. The Register sends the second one to Finance.
-    own, question = (shared_credential(name, register, finance) for name in ("finance-register.credential", "register-finance.credential"))
-    write_json(register / "register.json", {
-        "listen": register_origin.removeprefix("http://"),
-        "products": {"finance": {"credential_file": own, "origin": finance_origin, "question_credential_file": question}}})
+
+def app_credential(name, folder, audience, installation):
     # A stack backup keeps Auth and setup-data, but excludes downloaded apps.
     # Reuse the same binding after restore, leaving the second slot for rotation.
-    saved = SETUP / "finance-auth.credential"
-    installed = finance / "auth.credential"
+    saved = SETUP / f"{name}-auth.credential"
+    installed = folder / "auth.credential"
     if not saved.exists() and not saved.with_suffix(".pending").exists() and installed.is_file() and not installed.is_symlink():
         previous = installed.read_bytes()
         if not re.fullmatch(rb"[0-9a-f]{64}", previous):
-            sys.exit("Invalid existing Finance service credential.")
+            sys.exit(f"Invalid existing {name} service credential.")
         write(saved, previous)
     credential(saved, audience, installation)
     value = saved.read_bytes()
     if not re.fullmatch(rb"[0-9a-f]{64}", value):
-        sys.exit("Invalid Finance service credential in setup-data.")
+        sys.exit(f"Invalid {name} service credential in setup-data.")
     write(installed, value)
-    write_json(finance / "finance.json", {
-        **connection,
-        "listen": finance_origin.removeprefix("http://"),
-        "origin": f"https://{json.loads(app_settings().read_text())['expected_hostname']}",
-        "product_installation_id": installation,
-        "auth_credential_file": "/instance/config/auth.credential",
-        "plugins_origin": plugins_origin,
-        "plugins_credential_file": access,
-        "register_origin": register_origin,
-        "register_credential_file": own,
-        "register_question_credential_file": question,
-    })
-    update_app(finance={"origin": finance_origin,
-                        "credential_file": credential(APP / "finance-staff.credential", audience, connection["auth_installation_id"])})
-    update_app(installer={"downloads_dir": str(APP_DOWNLOADS), "status_dir": str(APP_STATUS)})
-    (PLUGINS_STATE / "finance-receipt").mkdir(exist_ok=True)
-    return {"receipt_file": "/instance/state/finance-receipt/module.lm1",
-            "manifest_file": f"{APP_PACKAGES}/finance/manifest.json",
-            "signature_file": f"{APP_PACKAGES}/finance/manifest.sig",
-            "access_credential_file": access}
+    return "/instance/config/auth.credential"
 
 
-def configure_assistant(auth):
+def package_files(name, module):
+    (PLUGINS_STATE / f"{module}-receipt").mkdir(exist_ok=True)
+    return {"receipt_file": f"/instance/state/{module}-receipt/module.lm1",
+            "manifest_file": f"{APP_PACKAGES}/{name}/manifest.json",
+            "signature_file": f"{APP_PACKAGES}/{name}/manifest.sig"}
+
+
+def configure_apps(connection, plugins_origin, ids):
+    """Provision distinct credentials and receipt paths before each signed app is installed."""
+    register = APPS / "register" / "config"
+    legacy = APPS / "register" / "config-v1"
+    legacy.mkdir(parents=True, exist_ok=True)
+    register_origin = f"http://{LOOPBACK}:8787"
+    products, plugins, staff = {}, {}, {}
+    settings = json.loads(app_settings().read_text())
+    hostname = settings["expected_hostname"]
+    for name in ("finance", "time", "register", "assistant"):
+        for folder in ("config", "state"):
+            (APPS / name / folder).mkdir(parents=True, exist_ok=True)
+    for name, port in (("finance", 8786), ("time", 8790)):
+        folder = APPS / name / "config"
+        installation, audience = ids[f"{name}_installation_id"], f"linchpin:{name}:staff"
+        origin = f"http://{LOOPBACK}:{port}"
+        write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
+        access = shared_credential(f"{name}-access.credential", PLUGINS, folder)
+        copies = (legacy,) if name == "finance" else ()
+        own = register_credential(f"{name}-register.credential", register, folder, *copies)
+        question = register_credential(f"register-{name}.credential", register, folder, *copies)
+        products[name] = {"credential_file": own, "origin": origin, "question_credential_file": question}
+        write_json(folder / f"{name}.json", {
+            **connection,
+            "listen": origin.removeprefix("http://"),
+            "origin": f"https://{hostname}",
+            "product_installation_id": installation,
+            "auth_credential_file": app_credential(name, folder, audience, installation),
+            "plugins_origin": plugins_origin,
+            "plugins_credential_file": access,
+            "register_origin": register_origin,
+            "register_credential_file": own,
+            "register_question_credential_file": question,
+        })
+        staff[name] = {"origin": origin,
+                       "credential_file": credential(APP / f"{name}-staff.credential", audience, connection["auth_installation_id"])}
+        plugins[name] = {**package_files(name, name), "access_credential_file": access}
+    # Register revision 1 asks every configured product, even when it is absent.
+    listen = register_origin.removeprefix("http://")
+    write_json(legacy / "register.json", {"listen": listen, "products": {"finance": products["finance"]}})
+    write_json(register / "register.json", {"listen": listen, "products": products})
+    write(register / "installed-dir", str(APP_PACKAGES).encode())
+    # The Assistant listener must never receive a Time credential.
+    earlier = settings.get("time")
+    if isinstance(earlier, dict) and earlier.get("origin") == f"http://{LOOPBACK}:8788":
+        earlier["origin"] = staff["time"]["origin"]
+        write_json(app_settings(), settings)
+    update_app(**staff, installer={"downloads_dir": str(APP_DOWNLOADS), "status_dir": str(APP_STATUS)})
+    plugins["assistant"] = configure_assistant(connection["auth_installation_id"], ids["ai_installation_id"])
+    return plugins
+
+
+def configure_assistant(auth, ai_installation):
     """Prepare the optional Assistant package without starting it or choosing a model."""
-    for folder in ("config", "state"):
-        (APPS / "assistant" / folder).mkdir(parents=True, exist_ok=True)
     assistant = APPS / "assistant" / "config"
     origin = f"http://{LOOPBACK}:8788"
     runtime_path = assistant / "assistant.json"
@@ -785,7 +820,6 @@ def configure_assistant(auth):
     runtime.pop("model", None)
     credential_file = shared_credential("assistant.credential", APP, assistant)
     admin_file = shared_credential("assistant-admin.credential", APP, assistant)
-    ai_installation = identifiers()["ai_installation_id"]
     ai_credential = credential(APP / "ai-management.credential", "linchpin:ai:management", ai_installation)
     write_json(runtime_path, {
         **runtime,
@@ -802,12 +836,7 @@ def configure_assistant(auth):
             "management": {"credential_file": ai_credential, "installation_id": ai_installation},
         },
     })
-    (PLUGINS_STATE / "chat-receipt").mkdir(exist_ok=True)
-    return {
-        "receipt_file": "/instance/state/chat-receipt/module.lm1",
-        "manifest_file": f"{APP_PACKAGES}/assistant/manifest.json",
-        "signature_file": f"{APP_PACKAGES}/assistant/manifest.sig",
-    }
+    return package_files("assistant", "chat")
 
 
 def configure_plugins():
@@ -848,8 +877,7 @@ def configure_plugins():
                   "manifest_file": "/instance/draft-package/manifest.json",
                   "signature_file": "/instance/draft-package/manifest.sig",
                   "access_credential_file": access},
-        "finance": configure_apps(connection, plugins_origin),
-        "assistant": configure_assistant(auth),
+        **configure_apps(connection, plugins_origin, ids),
         **current,
     }
     if keys:

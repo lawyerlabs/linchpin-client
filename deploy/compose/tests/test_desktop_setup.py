@@ -31,6 +31,23 @@ class DesktopNetworkTests(unittest.TestCase):
                     self.assertFalse(pool.overlaps(other), f"{pool} overlaps {other}")
                 pools.append(pool)
 
+    def test_app_gate_keeps_assistant_apart_from_the_register_clients(self):
+        root = Path(__file__).resolve().parent.parent
+        compose = (root / "compose.desktop.yaml").read_text()
+        gate = (root / "app-gate.conf").read_text()
+        app_gate = compose.split("\n  app-gate:", 1)[1].split("    entrypoint:", 1)[0]
+        addresses = dict(re.findall(r"([A-Z]+_ADDRESS): \$\{SHARE_NETWORK:[^}]+\}\.([0-9]+)", app_gate))
+        self.assertEqual(addresses, {"LINCHPIN_ADDRESS": "50", "FINANCE_ADDRESS": "51",
+                                     "ASSISTANT_ADDRESS": "53", "TIME_ADDRESS": "55"})
+        self.assertIn("subnet: ${SHARE_NETWORK:-10.197.7}.48/28", compose)
+        self.assertIn("com.docker.network.bridge.gateway_mode_ipv4: isolated", compose)
+        for name in addresses:
+            self.assertIn(f"s/{name}/$${name}/", compose)
+        for name, port in (("FINANCE", 8786), ("ASSISTANT", 8788), ("TIME", 8790)):
+            self.assertIn(f"listen 127.0.0.2:{port}; proxy_pass {name}_ADDRESS:{port};", gate)
+        for port in (8443, 8784):
+            self.assertIn(f"listen LINCHPIN_ADDRESS:{port}; allow FINANCE_ADDRESS; allow TIME_ADDRESS; deny all;", gate)
+
 
 class PrepareTlsGuardTests(unittest.TestCase):
     def setUp(self):
@@ -411,7 +428,8 @@ class ShareAndSignTests(unittest.TestCase):
             [(f"linchpin:plugins:{role}", owner) for role in ("management", "staff")
              for owner in ("lpa_test", plugins["product_installation_id"])]
             + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]
-            + [("linchpin:finance:staff", owner) for owner in ("lpa_test", desktop_setup.identifiers()["finance_installation_id"])]
+            + [(f"linchpin:{name}:staff", owner) for name in ("finance", "time")
+               for owner in ("lpa_test", desktop_setup.identifiers()[f"{name}_installation_id"])]
             + [("linchpin:ai:management", desktop_setup.identifiers()["ai_installation_id"])]))
         files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
         self.plugins()
@@ -450,20 +468,37 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual((config / "assistant-admin.credential").read_bytes(), admin)
         self.assertTrue(all(path.read_bytes() == credential for path in files))
 
-    def test_restoring_without_the_downloaded_apps_reuses_the_finance_credential(self):
+    def test_restoring_without_the_downloaded_apps_reuses_each_service_credential(self):
         self.plugins()
-        credential = desktop_setup.APPS / "finance" / "config" / "auth.credential"
-        expected = credential.read_bytes()
+        apps = desktop_setup.APPS
+        expected = {path: path.read_bytes() for path in apps.rglob("*.credential")}
+        self.assertNotEqual(expected[apps / "finance/config/auth.credential"], expected[apps / "time/config/auth.credential"])
+        settings = self.app()
         minted = len(self.minted)
-        # A pre-fix installation has its only copy inside Finance.
-        (desktop_setup.SETUP / "finance-auth.credential").unlink()
+        # A pre-migration stack keeps the credentials only in downloaded app folders.
+        for path in desktop_setup.SETUP.glob("*.credential"):
+            path.unlink()
         self.plugins()
         self.assertEqual(len(self.minted), minted)
         for _ in range(2):
-            credential.unlink()
+            # Stack backups omit all downloaded app configuration.
+            for path in apps.glob("*/config*/*"):
+                path.unlink()
             self.plugins()
             self.assertEqual(len(self.minted), minted)
-            self.assertEqual(credential.read_bytes(), expected)
+            self.assertEqual(self.app(), settings)
+            for path, value in expected.items():
+                self.assertTrue(path.read_bytes() == value, path.name)
+
+    def test_invalid_saved_register_credential_is_not_copied_to_the_apps(self):
+        self.plugins()
+        name = "time-register.credential"
+        previous = (desktop_setup.APPS / "time/config" / name).read_bytes()
+        (desktop_setup.SETUP / name).write_bytes(b"bad")
+        with self.assertRaisesRegex(SystemExit, "Invalid Register credential"):
+            self.plugins()
+        for app in ("time", "register"):
+            self.assertEqual((desktop_setup.APPS / app / "config" / name).read_bytes(), previous)
 
     def test_the_separate_apps_are_ready_before_their_download(self):
         plugins = self.plugins()
@@ -474,6 +509,23 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual(finance["plugins_origin"], f"http://{plugins['listen']}")
         self.assertEqual(finance["register_origin"], f"http://{register['listen']}")
         self.assertEqual(register["products"]["finance"]["origin"], app["origin"])
+        time_folder = desktop_setup.APPS / "time" / "config"
+        time = json.loads((time_folder / "time.json").read_text())
+        self.assertEqual(time["listen"], "127.0.0.2:8790")
+        self.assertEqual(set(register["products"]), {"finance", "time"})
+        legacy_folder = desktop_setup.APPS / "register" / "config-v1"
+        self.assertEqual({file.name for file in legacy_folder.iterdir()},
+                         {"register.json", "finance-register.credential", "register-finance.credential"})
+        for key in legacy_folder.glob("*.credential"):
+            self.assertEqual(key.read_bytes(), (folders["register"] / key.name).read_bytes())
+        legacy = json.loads((legacy_folder / "register.json").read_text())
+        self.assertEqual(legacy, {"listen": register["listen"], "products": {"finance": register["products"]["finance"]}})
+        self.assertEqual(self.app()["time"]["origin"], f"http://{time['listen']}")
+        self.assertEqual(register["products"]["time"]["origin"], self.app()["time"]["origin"])
+        self.assertEqual((folders["register"] / "installed-dir").read_text(), "/instance/app-packages")
+        self.assertNotEqual(time["product_installation_id"], finance["product_installation_id"])
+        self.assertNotEqual(plugins["time"]["receipt_file"], plugins["finance"]["receipt_file"])
+        folders["time"] = time_folder
         # The staff app downloads to one folder, and the installer on the computer answers in the other one.
         folders_of_installer = {"downloads_dir": "/instance/app-downloads", "status_dir": "/instance/app-status"}
         self.assertEqual(self.app()["installer"], folders_of_installer)
@@ -481,16 +533,28 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual(plugins["finance"]["manifest_file"], "/instance/app-packages/finance/manifest.json")
         secrets = {}
         for folder in (desktop_setup.PLUGINS, *folders.values()):
-            for path in folder.glob("*finance*.credential"):
+            for path in folder.glob("*-*.credential"):
+                if "finance" not in path.name and "time" not in path.name:
+                    continue
                 secrets.setdefault(path.name, []).append(path.read_text())
         # Each one is for two services, and no two are equal.
-        self.assertEqual(sorted(secrets), ["finance-access.credential", "finance-register.credential", "register-finance.credential"])
+        self.assertEqual(sorted(secrets), ["finance-access.credential", "finance-register.credential", "register-finance.credential",
+                                            "register-time.credential", "time-access.credential", "time-register.credential"])
         self.assertTrue(all(len(copies) == 2 and len(set(copies)) == 1 for copies in secrets.values()))
-        self.assertEqual(len({copies[0] for copies in secrets.values()}), 3)
+        self.assertEqual(len({copies[0] for copies in secrets.values()}), 6)
         for folder in folders.values():
             settings = json.dumps(json.loads(next(folder.glob("*.json")).read_text()))
             for name in desktop_setup.re.findall("/instance/config/([a-z.-]+)", settings):
                 self.assertTrue((folder / name).is_file(), name)
+
+    def test_time_does_not_use_the_assistant_listener_after_setup(self):
+        self.plugins()
+        expected = self.app()
+        earlier = self.app()
+        earlier["time"]["origin"] = earlier["assistant_plugin"]["origin"]
+        self.app_config.write_text(json.dumps(earlier))
+        self.plugins()
+        self.assertEqual(self.app(), expected)
 
     def test_an_earlier_stack_gets_the_settings_of_the_separate_apps(self):
         path = desktop_setup.PLUGINS / "plugins.json"

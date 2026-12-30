@@ -179,9 +179,9 @@ administrator activates them.
 
 Setup puts the signed Draft package from the image in `data/draft-package/`.
 
-### Add Finance
+### Add Finance, Time or Assistant
 
-Finance and the Register are separate signed downloads. They are not in the release or in this setup.
+Finance, Time, Assistant and the Register are separate signed downloads. They are not in the release or in this setup.
 [Apps](RELEASE.md#apps) shows how to install them with a button in the staff app, or with commands. Setup makes their network, settings and folders,
 also if the firm never installs them. The service `app-gate` is the only way between Linchpin and an app.
 
@@ -447,7 +447,8 @@ docker compose up -d
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
   an administrator saves each plugin key again.
-- **Warning:** The backup excludes `data/apps/`, including Finance books and Register records.
+- **Warning:** The backup excludes `data/apps/`, including Finance books, Time entries,
+  Assistant data and Register records.
   Before moving servers, save and check each app's snapshots separately and keep them off the server.
   After a restore, run setup, install the release, and [reinstall the apps](RELEASE.md#apps).
   Reinstallation restores the programs only. Recover the app records and verify account access
