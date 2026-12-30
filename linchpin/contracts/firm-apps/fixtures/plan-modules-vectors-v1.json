@@ -25,7 +25,8 @@
         "chat": false,
         "extraction": false,
         "external_plugins": false,
-        "draft": false
+        "draft": false,
+        "finance": false
       },
       "note": "Legacy fallback: Active means LP2 covers sign and share only."
     },
@@ -87,7 +88,8 @@
         "chat": false,
         "extraction": false,
         "external_plugins": false,
-        "draft": false
+        "draft": false,
+        "finance": false
       },
       "note": "allowance_used means enabled but quota exhausted: has_module is true."
     },
@@ -316,7 +318,8 @@
         "chat": false,
         "extraction": true,
         "external_plugins": false,
-        "draft": false
+        "draft": false,
+        "finance": false
       },
       "note": "Extraction included row enables has_module(Extraction)."
     },
@@ -378,7 +381,8 @@
         "chat": false,
         "extraction": false,
         "external_plugins": false,
-        "draft": false
+        "draft": false,
+        "finance": false
       },
       "note": "Expired extraction row is fail-closed: has_module(Extraction) is false."
     },
@@ -411,7 +415,8 @@
         "chat": false,
         "extraction": false,
         "external_plugins": true,
-        "draft": false
+        "draft": false,
+        "finance": false
       },
       "note": "Included external_plugins row enables has_module(ExternalPlugins) without a usage count."
     },
@@ -444,7 +449,8 @@
         "chat": false,
         "extraction": false,
         "external_plugins": false,
-        "draft": false
+        "draft": false,
+        "finance": false
       },
       "note": "Expired external_plugins row is fail-closed: has_module(ExternalPlugins) is false."
     },
@@ -503,7 +509,8 @@
         "chat": false,
         "extraction": false,
         "external_plugins": false,
-        "draft": true
+        "draft": true,
+        "finance": false
       },
       "note": "Included draft row enables has_module(Draft) without a usage count, and does not enable external_plugins."
     },
@@ -532,6 +539,66 @@
       "expected": "invalid",
       "has_module": null,
       "note": "draft is unmetered and never reports a usage count."
+    },
+    {
+      "name": "finance_included",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "finance",
+            "state": "included",
+            "expires_at": 1831622400
+          }
+        ]
+      },
+      "expected": "valid",
+      "has_module": {
+        "sign": false,
+        "share": false,
+        "redaction": false,
+        "batch_conversion": false,
+        "mcp_gateway": false,
+        "chat": false,
+        "extraction": false,
+        "external_plugins": false,
+        "draft": false,
+        "finance": true
+      },
+      "note": "Included finance row enables has_module(Draft) without a usage count, and does not enable external_plugins."
+    },
+    {
+      "name": "finance_metered_invalid",
+      "capabilities": "modules.v1",
+      "response": {
+        "plan": "active",
+        "used": 0,
+        "limit": null,
+        "remaining": null,
+        "resets_at": 1831622400,
+        "observed_at": 1800000001,
+        "entitlement_expires_at": 1831622400,
+        "modules": [
+          {
+            "module": "finance",
+            "state": "free",
+            "used": 0,
+            "limit": 5,
+            "remaining": 5,
+            "resets_at": 1802592000
+          }
+        ]
+      },
+      "expected": "invalid",
+      "has_module": null,
+      "note": "finance is unmetered and never reports a usage count."
     }
   ]
 }

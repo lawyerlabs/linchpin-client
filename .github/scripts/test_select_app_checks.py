@@ -40,12 +40,12 @@ class SelectionTests(unittest.TestCase):
         graph["linchpin-assistant"] = ["linchpin-graph"]
         graph["linchpin-share-cli"] = ["linchpin-share-client"]
         graph["linchpin-share-client"] = ["linchpin-share-workflow"]
-        graph["linchpin-web"] = ["linchpin-auth-client", "linchpin-assistant", "linchpin-auth-server"]
+        graph["linchpin-web"] = ["linchpin-app-package", "linchpin-auth-client", "linchpin-assistant", "linchpin-auth-server"]
         graph["linchpin-web-share-module"] = ["linchpin-share-workflow"]
         graph["linchpin-plugins-service"] = ["linchpin-auth-client"]
         graph["linchpin-draft-service"] = ["linchpin-auth-client", "linchpin-sealed-store"]
         graph["linchpin-canlii-plugin"] = []
-        graph["linchpin-firm-setup"] = ["linchpin-sendmail"]
+        graph["linchpin-firm-setup"] = ["linchpin-app-package", "linchpin-sendmail"]
         graph["linchpin-mcp-admission"] = ["linchpin-mcp-http-transport"]
         self.metadata = {"packages": [
             {"name": name, "manifest_path": str(self.root / locations[name] / "Cargo.toml"),
@@ -113,6 +113,9 @@ class SelectionTests(unittest.TestCase):
         for path in ["apps/firm-setup/src/stack.rs", "crates/sendmail/src/lib.rs", "deploy/firm/backup/rehearsal/retained.go"]:
             with self.subTest(path=path):
                 self.assertEqual(self.selected([path]), ["firm-setup"])
+
+    def test_app_package_edit_selects_the_staff_app_and_firm_setup(self):
+        self.assertEqual(self.selected(["crates/app-package/src/lib.rs"]), ["linchpin-web", "firm-setup"])
 
     def test_convert_cli_edit_selects_convert_cli(self):
         self.assertEqual(self.selected(["apps/convert-cli/src/main.rs"]), ["convert-cli"])

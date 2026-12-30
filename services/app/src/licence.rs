@@ -88,6 +88,7 @@ pub(crate) fn is_lp2(receipt: &str) -> bool {
 pub enum Module {
     ExternalPlugins,
     Draft,
+    Finance,
 }
 
 impl Module {
@@ -96,6 +97,7 @@ impl Module {
         match self {
             Self::ExternalPlugins => "external_plugins",
             Self::Draft => "draft",
+            Self::Finance => "finance",
         }
     }
 }

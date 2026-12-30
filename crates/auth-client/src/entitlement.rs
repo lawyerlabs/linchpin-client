@@ -23,12 +23,13 @@ pub enum ModuleId {
     Extraction,
     ExternalPlugins,
     Draft,
+    Finance,
 }
 
 impl ModuleId {
     /// Unmetered modules never carry a monthly limit or a usage row.
     pub fn is_unmetered(self) -> bool {
-        matches!(self, Self::ExternalPlugins | Self::Draft)
+        matches!(self, Self::ExternalPlugins | Self::Draft | Self::Finance)
     }
 }
 
@@ -126,7 +127,7 @@ impl ModuleRow {
 /// Validate a module row list against `observed_at`: no duplicates, every row
 /// internally consistent.
 pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
-    let mut seen = [false; 9];
+    let mut seen = [false; 10];
     for row in rows {
         let index = match row.module {
             ModuleId::Sign => 0,
@@ -138,6 +139,7 @@ pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
             ModuleId::Extraction => 6,
             ModuleId::ExternalPlugins => 7,
             ModuleId::Draft => 8,
+            ModuleId::Finance => 9,
         };
         if seen[index] || !row.validate(observed_at) {
             return false;
@@ -456,6 +458,11 @@ mod tests {
             ModuleId::ExternalPlugins,
             "external_plugins",
         );
+    }
+
+    #[test]
+    fn finance_lm1_vectors() {
+        lm1_unmetered_vectors(include_str!("../../../linchpin/contracts/firm-apps/fixtures/lm1-finance-vectors.json"), ModuleId::Finance, "finance");
     }
 
     #[test]
