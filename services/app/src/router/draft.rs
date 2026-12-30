@@ -61,6 +61,12 @@ pub fn routes() -> Router<AppState> {
         .route("/app/draft/list.js", get(editor::list_script))
         .route("/app/draft/editor/{*path}", get(editor::file))
         .route("/app/draft/templates", get(templates::list))
+        .route("/app/draft/templates/new", get(templates::conversion::new))
+        .route("/app/draft/templates/conversion/upload", post(templates::conversion::upload).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))
+        .route("/app/draft/templates/conversion/read", post(templates::conversion::read).layer(small()))
+        .route("/app/draft/templates/conversion/message", post(templates::conversion::message).layer(small()))
+        .route("/app/draft/templates/conversion/accept", post(templates::conversion::accept).layer(small()))
+        .route("/app/draft/templates/conversion/cancel", post(templates::conversion::cancel).layer(small()))
         .route("/app/draft/templates/import", post(templates::import).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))
         .route("/app/draft/templates/review", post(templates::review).layer(small()))
         .route("/app/draft/templates/publish", post(templates::publish).layer(small()))
@@ -105,6 +111,8 @@ enum Fail {
         code: String,
         reason: String,
         at: String,
+        message: String,
+        hits: Vec<serde_json::Value>,
     },
 }
 
@@ -144,9 +152,20 @@ async fn call_raw(draft: &Arc<DraftState>, token: &str, path: &str, body: Bytes)
         reason: String,
         #[serde(default)]
         at: String,
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        hits: Vec<serde_json::Value>,
     }
     let wire: Wire = serde_json::from_slice(&reply.body).map_err(|_| Fail::Unexpected)?;
-    Err(Fail::Refused { status: reply.status, code: wire.error.code, reason: wire.error.reason, at: wire.error.at })
+    Err(Fail::Refused {
+        status: reply.status,
+        code: wire.error.code,
+        reason: wire.error.reason,
+        at: wire.error.at,
+        message: wire.error.message,
+        hits: wire.error.hits,
+    })
 }
 
 async fn call<T: DeserializeOwned>(draft: &Arc<DraftState>, token: &str, path: &str, body: &Value) -> Result<T, Fail> {
@@ -183,7 +202,7 @@ impl Fail {
         let (status, code, reason, at) = match self {
             Self::NotSent => return (StatusCode::SERVICE_UNAVAILABLE, DOWN.to_owned()),
             Self::Unsure | Self::Unexpected => return (StatusCode::BAD_GATEWAY, UNSURE.to_owned()),
-            Self::Refused { status, code, reason, at } => (*status, code.as_str(), reason.as_str(), at.as_str()),
+            Self::Refused { status, code, reason, at, .. } => (*status, code.as_str(), reason.as_str(), at.as_str()),
         };
         let words = match code {
             "not_authorized" => NO_ACCESS.to_owned(),

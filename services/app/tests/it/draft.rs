@@ -41,6 +41,7 @@ struct World {
     /// What Apply reports, if the test has no Apply program.
     disconnected: Value,
     firm_edited: bool,
+    firm_conversion: bool,
 }
 
 #[derive(Clone)]
@@ -103,6 +104,28 @@ impl ShareForward for Wire {
             world.calls.push((request.path.clone(), body.clone()));
             world.lost.filter(|(end, _)| request.path.ends_with(end)).map(|(_, error)| error())
         };
+        let conversion = self.world.lock().unwrap().firm_conversion;
+        if conversion {
+            let (status, reply) = if request.path.ends_with("/templates/list") {
+                let publisher = self.world.lock().unwrap().plugin.is_some_and(|p| p.templates);
+                (200, json!({"publisher": publisher, "templates": [], "damaged": 0, "unavailable": 0}))
+            } else if request.path.ends_with("/templates/conversions/upload") && body["name"] == "Synthetic" {
+                (422, json!({"error": {"code": "upload_screening", "hits": [{"kind": "email", "sentence": "<synthetic>"}]}}))
+            } else if request.path.ends_with("/templates/conversions/upload") {
+                (200, json!({"id": body["id"], "state": "preparing"}))
+            } else if request.path.ends_with("/templates/conversions/accept") {
+                (200, json!({"id": "11111111111111111111111111111111", "cleanup_pending": true}))
+            } else if request.path.ends_with("/templates/read") {
+                let manifest: Value =
+                    serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
+                (200, json!({"name": "Synthetic", "published_at": null, "groups": manifest["groups"], "sections": [], "docx": ""}))
+            } else {
+                (0, Value::Null)
+            };
+            if status != 0 {
+                return lost.map_or(Ok(Reply { status, body: reply.to_string().into_bytes() }), Err);
+            }
+        }
         if self.world.lock().unwrap().firm_edited {
             let (status, reply) = if request.path.ends_with("/templates/read") {
                 let manifest: Value =
@@ -194,6 +217,44 @@ async fn firm_apply_requires_explicit_confirmation_to_replace_edited_fields() {
     assert_eq!(desk.api("apply", person, FORM, format!("{body}&replace_edited=no")).await.status, StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn conversion_screening_is_text_and_cleanup_retry_keeps_the_choice() {
+    let desk = Desk::new(true);
+    desk.world().firm_conversion = true;
+    desk.get("/app/draft/templates/new").await.says(403, "Only a person who publishes");
+    assert!(desk.calls("conversions/upload").is_empty());
+    desk.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+    let page = desk.get("/app/draft/templates/new").await;
+    let id = hidden(page.text(), "id");
+    let upload = format!(
+        "--test\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n{id}\r\n--test\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nSynthetic\r\n--test\r\nContent-Disposition: form-data; name=\"confirmed\"\r\n\r\nyes\r\n--test\r\nContent-Disposition: form-data; name=\"docx\"; filename=\"sample.docx\"\r\n\r\nsynthetic\r\n--test--\r\n"
+    );
+    let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", "multipart/form-data; boundary=test")];
+    let stopped = desk.ask("POST", "/app/draft/templates/conversion/upload", upload, &headers).await;
+    stopped.says(422, "&lt;synthetic&gt;");
+    assert!(!stopped.text().contains("<synthetic>"));
+    assert_eq!(hidden(stopped.text(), "id"), id);
+    desk.world().lost = Some(("conversions/upload", || ForwardError::Unknown));
+    let upload = format!(
+        "--test\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n{id}\r\n--test\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nRetry\r\n--test\r\nContent-Disposition: form-data; name=\"confirmed\"\r\n\r\nyes\r\n--test\r\nContent-Disposition: form-data; name=\"docx\"; filename=\"sample.docx\"\r\n\r\nsynthetic\r\n--test--\r\n"
+    );
+    let unknown = desk.ask("POST", "/app/draft/templates/conversion/upload", upload, &headers).await;
+    unknown.says(502, "The result is not known");
+    assert_eq!(hidden(unknown.text(), "id"), id);
+    desk.world().lost = Some(("conversions/accept", || ForwardError::Unknown));
+    let unknown = desk.post("/app/draft/templates/conversion/accept", &[("id", &id), ("revision", "2"), ("keep_blanks_as_text", "yes")]).await;
+    unknown.says(502, "retry this same acceptance");
+    assert_eq!(hidden(unknown.text(), "id"), id);
+    assert_eq!(hidden(unknown.text(), "revision"), "2");
+    assert_eq!(hidden(unknown.text(), "keep_blanks_as_text"), "yes");
+    desk.world().lost = None;
+    let accepted = desk.post("/app/draft/templates/conversion/accept", &[("id", &id), ("revision", "2"), ("keep_blanks_as_text", "yes")]).await;
+    accepted.says(200, "removal from the preparation service is not confirmed");
+    assert_eq!(hidden(accepted.text(), "id"), id);
+    assert_eq!(hidden(accepted.text(), "revision"), "2");
+    assert_eq!(hidden(accepted.text(), "keep_blanks_as_text"), "yes");
+}
+
 /// A small editor bundle.
 fn bundle(dir: &std::path::Path) -> EditorFiles {
     std::fs::create_dir_all(dir).unwrap();
@@ -218,10 +279,16 @@ impl Desk {
     pub(super) fn new(editor: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let editor = editor.then(|| bundle(&dir.path().join("editor")));
-        Self::start(dir, editor, None)
+        Self::start(dir, editor, None, vec![], None)
     }
     /// `program` is the Draft service program that does Apply. Without it, an export gives the saved file.
-    fn start(dir: tempfile::TempDir, editor: Option<EditorFiles>, program: Option<std::path::PathBuf>) -> Self {
+    fn start(
+        dir: tempfile::TempDir,
+        editor: Option<EditorFiles>,
+        program: Option<std::path::PathBuf>,
+        keys: Vec<linchpin_draft_contract::firm::TrustedKey>,
+        hosted: Option<linchpin_draft_service::assistant::Client>,
+    ) -> Self {
         logs();
         let world = Arc::new(Mutex::new(World {
             person: Ok(ADA),
@@ -231,13 +298,18 @@ impl Desk {
             calls: vec![],
             disconnected: json!([]),
             firm_edited: false,
+            firm_conversion: false,
         }));
         let fake = Fake(world.clone());
         let store = Store::open(&dir.path().join("state")).unwrap();
         let real_apply = program.is_some();
         let program = program.unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/draft-child.sh").into());
         let apply = ApplyRunner::new(program, Duration::from_secs(60), Duration::from_secs(1));
-        let service = Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply);
+        let mut service =
+            Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply).with_template_keys(keys);
+        if let Some(hosted) = hosted {
+            service = service.with_template_assistant(hosted);
+        }
         let wire = Wire { world: world.clone(), real_apply, service: linchpin_draft_service::http::routes(Arc::new(service)) };
         let draft = Arc::new(DraftState::new(Arc::new(fake), Arc::new(wire), editor).unwrap());
         Self { world, draft, plugins: None, _dir: dir }
@@ -1051,7 +1123,25 @@ async fn editor_files_are_checked_code_and_the_word_file_does_not_need_them() {
 async fn serve_the_browser_test() {
     let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let editor = EditorFiles::load(std::path::Path::new(&set("DRAFT_BROWSER_EDITOR"))).unwrap();
-    let desk = Desk::start(tempfile::tempdir().unwrap(), Some(editor), Some(set("DRAFT_BROWSER_PROGRAM").into()));
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    // Synthetic key used only by this local browser harness.
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let mut keys =
+        vec![linchpin_draft_contract::firm::TrustedKey { id: "browser-test".into(), key: signer.public_key().as_ref().try_into().unwrap() }];
+    let hosted = std::env::var_os("DRAFT_BROWSER_ASSISTANT_CONFIG").map(|path| {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let cfg: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let string = |name: &str| cfg[name].as_str().unwrap();
+        let key: [u8; 32] = URL_SAFE_NO_PAD.decode(string("public_key")).unwrap().try_into().unwrap();
+        keys.push(linchpin_draft_contract::firm::TrustedKey { id: string("key_id").to_owned(), key });
+        let credential = std::fs::read_to_string(string("credential_file")).unwrap();
+        linchpin_draft_service::assistant::Client::new(
+            linchpin_auth_client::Server::parse(string("origin")).unwrap(),
+            string("deployment").to_owned(),
+            Secret::from_string(credential.trim().to_owned()),
+        )
+    });
+    let desk = Desk::start(tempfile::tempdir().unwrap(), Some(editor), Some(set("DRAFT_BROWSER_PROGRAM").into()), keys, hosted);
     let show = "export default () => { document.getElementById('share-compose').hidden = false; };";
     let share = ShareState {
         exchange: Arc::new(ShareAuth(Mutex::new(None))),
@@ -1062,7 +1152,10 @@ async fn serve_the_browser_test() {
     let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
     plugin.backend.answer(200, &research_card());
     let bridge = Arc::new(Fake(desk.world.clone()));
-    let state = AppState { bridge, draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..plugin.state(make_staff_state()) };
+    let mut state = AppState { bridge, draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..plugin.state(make_staff_state()) };
+    if let Ok(host) = std::env::var("DRAFT_BROWSER_HOST") {
+        state.expected_hostname = host.into();
+    }
     // The script changes the world with these addresses. The app does not have them.
     let world = desk.world.clone();
     let change = move |axum::extract::Path(change): axum::extract::Path<String>| async move {
@@ -1074,6 +1167,7 @@ async fn serve_the_browser_test() {
             "not-linked" => world.linked = false,
             "licence-expired" => world.plugin = EXPIRED,
             "licence-active" => world.plugin = ACTIVE,
+            "template-publisher" => world.plugin = Some(PluginAccess { access: true, licence_active: true, templates: true }),
             "no-access" => world.plugin = NO_ACCESS,
             _ => return StatusCode::NOT_FOUND,
         }

@@ -1,6 +1,8 @@
 //! Firm templates: the list, the import, the review before publishing, and the fields of a document
 //! that staff made from one. A firm template has its own fields only, and no case.
 
+pub(super) mod conversion;
+
 use super::super::ui::{Button, Column, Message, empty, table};
 use super::super::{AppState, api_error, html_escape};
 use super::editor::{self, OpenDocument};
@@ -131,19 +133,7 @@ async fn list_page(staff: &Staff, status: StatusCode, said: &str) -> Page {
         table("list-h", &[Column::Name("Template"), Column::Detail("Imported"), Column::State("State"), Column::Actions("Actions")], rows)
     };
     if publisher && staff.active {
-        let files: String = FILES
-            .iter()
-            .map(|(name, label, accept)| {
-                format!(
-                    "<p><label for=\"t-{name}\">{label}</label><input type=\"file\" id=\"t-{name}\" name=\"{name}\" accept=\"{accept}\" required></p>"
-                )
-            })
-            .collect();
-        main += &format!(
-            "<h2>Import a template</h2><p>Choose the three files of the package. Then read the template and publish it.</p>\
-             <form method=\"post\" action=\"{LIST}/import\" enctype=\"multipart/form-data\">{files}<p>{}</p></form>",
-            Button::main("Import").submit()
-        );
+        main += "<p><a href=\"/app/draft/templates/new\">New template</a></p>";
     }
     main += &format!("<p><a href=\"{HOME}\">Back to Documents</a></p>");
     Ok(staff.respond(status, &main))
