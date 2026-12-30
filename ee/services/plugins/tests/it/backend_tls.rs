@@ -83,3 +83,26 @@ fn a_ca_file_without_certificates_stops_the_start() {
     }
     assert!(runtime(folder.path(), 1, Some("absent.pem")).is_err());
 }
+
+#[test]
+fn hosted_legalx_has_one_destination_and_no_mount_or_backend_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = runtime(dir.path(), 1, None).unwrap();
+    assert_eq!(legacy.destination("firm.legalx"), None);
+    let path = dir.path().join("config");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    config["hosted_legalx"] = json!(true);
+    let load = |value| Runtime::new(serde_json::from_value(value).unwrap());
+    let hosted = load(config.clone()).unwrap();
+    let url = "https://plugins.linchpinpractice.com/legalx/v2/action";
+    assert_eq!(hosted.destination("firm.legalx"), Some(url));
+    assert_eq!(hosted.post("firm.legalx", b""), Err(Failure::NotReady));
+    config["key_mounts"] = json!({"firm.legalx":"/tmp/key"});
+    assert!(matches!(load(config.clone()), Err(Failure::Invalid)));
+    config["key_mounts"] = json!({});
+    config["backends"]["firm.legalx"] = config["backends"][PACKAGE].clone();
+    assert!(matches!(load(config.clone()), Err(Failure::Invalid)));
+    config["hosted_legalx"] = json!(false);
+    config["backends"]["firm.legalx"]["destination"] = json!(url);
+    assert!(matches!(load(config), Err(Failure::Invalid)));
+}
