@@ -110,12 +110,15 @@ for scheme in ("light", "dark"):
             raise SystemExit(f"actions {scheme} {width}px: {checks}")
         print(f"actions {scheme} {width}px passed")
 
-panels = """(() => {
+panels = """(async () => {
   const panel = document.querySelector('#tool-record');
   const button = document.querySelector('.tool-strip [aria-controls=tool-record]');
   const handle = panel.querySelector('[data-panel-resize]');
   const expand = panel.querySelector('[data-panel-expand]');
   const main = document.querySelector('main');
+  const message = document.querySelector('#sign-pkg-message');
+  message.value = 'Unsent signing instructions';
+  message.dispatchEvent(new Event('input', {bubbles:true}));
   const original = main.offsetWidth;
   button.click();
   const before = panel.offsetWidth;
@@ -128,9 +131,30 @@ panels = """(() => {
   const restored = panel.offsetWidth;
   button.click();
   const closed = panel.hidden && main.offsetWidth === original;
+  const research = document.querySelector('#tool-research');
+  const search = document.querySelector('.tool-strip [aria-controls=tool-research]');
   button.click();
+  for (let i = 0; i < 3; i++) {
+    search.click();
+    if (!panel.hidden || research.hidden) return {exclusive:false};
+    button.click();
+    if (panel.hidden || !research.hidden) return {exclusive:false};
+  }
+  const frame = document.createElement('iframe');
+  frame.width = '1440';
+  frame.src = location.href;
+  await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
+  const doc = frame.contentDocument;
+  const reopen = id => {
+    doc.querySelector('.tool-strip [aria-controls=' + id + ']').click();
+    return doc.getElementById(id).offsetWidth;
+  };
+  const remembered = reopen('tool-record') === resized && reopen('tool-research') === 480;
+  frame.remove();
   return {
     closed,
+    remembered: innerWidth <= 700 || remembered,
+    draft: document.querySelector('#sign-pkg-message').value === 'Unsent signing instructions',
     resized: innerWidth <= 700 ? !handle.offsetWidth : resized === before - 24 && expanded > resized,
     restored: restored === resized && panel.offsetWidth === resized,
     rail: innerWidth <= 700 || panel.getBoundingClientRect().right <= button.closest('.tool-strip').getBoundingClientRect().left + 1,
