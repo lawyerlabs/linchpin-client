@@ -140,16 +140,15 @@ fn pages(shell: &Shell, is_admin: bool, q: &str) -> Group {
     }
     if shell.capture {
         places.push(("Recordings", "/app/capture", "Recordings"));
-        places.push(("Settings", "/app/settings#recordings", "My recordings"));
+        places.push(("Settings", super::capture::RETENTION_PAGE, "My recordings"));
     }
     if shell.plugins {
         places.push(("Plugins", "/app/plugins", "Plugins"));
     }
     if is_admin {
         places.extend(ADMIN_PLACES.iter().flat_map(|(_, places)| places.iter()).map(|(href, label)| ("Settings", *href, *label)));
-    } else {
-        places.push(("Settings", "/app/settings", "Settings"));
     }
+    places.push(("Settings", "/app/settings", "Settings"));
     places.push(("Profile", "/app/profile", "Profile"));
 
     let wanted = q.to_lowercase();

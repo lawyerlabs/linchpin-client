@@ -679,26 +679,35 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, user_id, is_admin) = match identity(&s, &headers).await {
+    let (token, is_admin) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    render_settings(&s, &headers, token, user_id, is_admin).await
+    render_settings(&s, &headers, token, is_admin).await
 }
 
 // Shell navigation rejects redirects. Keep the old address behind its admin gate.
 async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, user_id) = match admin_gate(&s, &headers).await {
+    let (token, _) = match admin_gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    render_settings(&s, &headers, token, user_id, true).await
+    render_settings(&s, &headers, token, true).await
 }
 
-async fn render_settings(s: &AppState, headers: &HeaderMap, token: String, user_id: String, is_admin: bool) -> Response {
+async fn render_settings(s: &AppState, headers: &HeaderMap, token: String, is_admin: bool) -> Response {
     let firm = read_firm_name(s).await;
-    let mut body = assistant_plugin::personal_settings_link(&token);
-    body += &capture::settings_section(s, user_id).await;
+    let mut personal = Vec::new();
+    if assistant_plugin::personal_settings_available(&token) {
+        personal.push(("/app/settings/ai", "My AI connections", "Models and spending"));
+    }
+    if s.capture.is_some() {
+        personal.push((capture::RETENTION_PAGE, "My recordings", "Audio retention"));
+    }
+    let mut body = String::new();
+    if !personal.is_empty() {
+        body = format!(r#"<section class="card"><h2>My settings</h2>{}</section>"#, settings_list(&personal));
+    }
     if is_admin {
         body += &settings_directory(s, &firm);
     } else if body.is_empty() {
@@ -2155,7 +2164,9 @@ fn settings_list(items: &[SettingsItem]) -> String {
     let rows: String = items
         .iter()
         .map(|(href, label, status)| {
-            format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
+            // Keep old bookmarks to the inline recording preference useful.
+            let anchor = if *href == capture::RETENTION_PAGE { r#" id="recordings""# } else { "" };
+            format!("<li><a href=\"{href}\"{anchor} data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
         })
         .collect();
     format!("<ul class=\"settings-list\">{rows}</ul>")

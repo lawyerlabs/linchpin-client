@@ -257,13 +257,8 @@ pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
     app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
 }
 
-pub(super) fn personal_settings_link(token: &str) -> String {
-    if PERSONAL_AVAILABLE.try_with(|value| *value).unwrap_or(false) && AVAILABLE.try_with(|tag| *tag == session_tag(token)).unwrap_or(false) {
-        let list = super::settings_list(&[("/app/settings/ai", "My AI connections", "Models and spending")]);
-        format!(r#"<section class="card"><h2>My settings</h2>{list}</section>"#)
-    } else {
-        String::new()
-    }
+pub(super) fn personal_settings_available(token: &str) -> bool {
+    PERSONAL_AVAILABLE.try_with(|value| *value).unwrap_or(false) && AVAILABLE.try_with(|tag| *tag == session_tag(token)).unwrap_or(false)
 }
 
 pub(super) fn placement(shell: &mut Shell, current: &str) {

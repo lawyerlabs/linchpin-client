@@ -12,7 +12,7 @@ pub(super) fn routes(state: AppState) -> Router<AppState> {
     let api = crate::capture::api().route_layer(axum::middleware::from_fn_with_state(state, authorize));
     Router::new()
         .route("/app/capture", get(frame))
-        .route("/app/settings/recordings", axum::routing::post(save_retention).layer(axum::extract::DefaultBodyLimit::max(1024)))
+        .route(RETENTION_PAGE, get(retention).post(save_retention).layer(axum::extract::DefaultBodyLimit::max(1024)))
         .route("/app/capture/recorder.js", get(recorder_script))
         .route("/app/capture/tool.js", get(tool_script))
         .route("/app/capture/notice", get(notice))
@@ -120,13 +120,25 @@ async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
 
 const RETENTION: [(i64, &str); 4] = [(0, "Forever"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
 
-/// The person's own recording setting, for `/app/settings`. Empty when Capture is not set up.
-pub(super) async fn settings_section(s: &AppState, user_id: String) -> String {
-    let Some(capture) = s.capture.clone() else { return String::new() };
-    let days = tokio::task::spawn_blocking(move || capture.session(&user_id)?.retention_days()).await;
-    let Ok(Ok(days)) = days else {
-        return format!("<h2>My recordings</h2>{message}", message = Message::warn("Your recording setting is unavailable. Try again later."));
+pub(super) const RETENTION_PAGE: &str = "/app/settings/recordings";
+
+async fn retention(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let (token, user_id, _) = match identity(&s, &headers).await {
+        Ok(identity) => identity,
+        Err(r) => return *r,
     };
+    let Some(capture) = s.capture.clone() else { return StatusCode::NOT_FOUND.into_response() };
+    let days = tokio::task::spawn_blocking(move || capture.session(&user_id)?.retention_days()).await;
+    let (status, content) = match days {
+        Ok(Ok(days)) => (StatusCode::OK, retention_form(days)),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, Message::warn("Your recording setting is unavailable. Try again later.").focused().to_string()),
+    };
+    let shell = Shell::read(&s).await.signed_in(&token);
+    let main = format!(r#"<h1>My recordings</h1>{content}<p><a href="/app/settings#recordings">Back to Settings</a></p>"#);
+    navigation(page(status, "My recordings", "settings", &shell, &main), &headers, &session_tag(&token))
+}
+
+fn retention_form(days: i64) -> String {
     // A value set through the API may not be one of the choices; keep it visible.
     let other = if RETENTION.iter().any(|(choice, _)| *choice == days) {
         String::new()
@@ -138,7 +150,7 @@ pub(super) async fn settings_section(s: &AppState, user_id: String) -> String {
         .map(|(choice, label)| format!("<option value=\"{choice}\"{}>{label}</option>", if *choice == days { " selected" } else { "" }))
         .collect();
     format!(
-        "<h2 id=\"recordings\">My recordings</h2><form method=\"post\" action=\"/app/settings/recordings\" data-guard>\
+        "<form method=\"post\" action=\"{RETENTION_PAGE}\" data-guard>\
          {field}\
          <p>{save}</p></form>",
         field = field(
@@ -157,7 +169,7 @@ struct RetentionForm {
 }
 
 async fn save_retention(State(s): State<AppState>, headers: HeaderMap, Form(form): Form<RetentionForm>) -> Response {
-    let (_, user_id, _) = match identity(&s, &headers).await {
+    let (token, user_id, _) = match identity(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
@@ -169,17 +181,19 @@ async fn save_retention(State(s): State<AppState>, headers: HeaderMap, Form(form
         return StatusCode::BAD_REQUEST.into_response();
     }
     match tokio::task::spawn_blocking(move || capture.session(&user_id)?.set_retention_days(form.days)).await {
-        Ok(Ok(())) => Redirect::to("/app/settings#recordings").into_response(),
-        _ => page(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Settings",
-            "settings",
-            &Shell::read(&s).await,
-            &format!(
-                "<h1>Settings</h1>{message}",
-                message = Message::warn("The change was not confirmed. <a href=\"/app/settings\">Check the setting</a> before you try again.")
-            ),
-        ),
+        Ok(Ok(())) => Redirect::to(RETENTION_PAGE).into_response(),
+        _ => {
+            let message =
+                Message::warn(r#"The change was not confirmed. <a href="/app/settings/recordings">Check the setting</a> before you try again."#)
+                    .focused();
+            page(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "My recordings",
+                "settings",
+                &Shell::read(&s).await.signed_in(&token),
+                &format!("<h1>My recordings</h1>{message}"),
+            )
+        }
     }
 }
 

@@ -552,6 +552,8 @@ async fn personal_ai_connections() {
         staff: Some(Arc::new(AnySession)),
         forward: admission.clone(),
     }));
+    let recordings = tempfile::tempdir().unwrap();
+    app_state.capture = super::capture::capture_state(recordings.path()).capture;
     let app = routes_with_assistant_gateway(app_state, false, Some(gateway));
     if let Ok(port) = std::env::var("ASSISTANT_PERSONAL_BROWSER_PORT") {
         let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await.unwrap();
@@ -563,6 +565,9 @@ async fn personal_ai_connections() {
     let (status, settings) = ask(&app, "/app/settings", "", &origin).await;
     assert_eq!(status, 200);
     assert!(settings.contains("AI connections"));
+    let mine = settings.split_once("<h2>My settings</h2>").unwrap().1.split_once("</section>").unwrap().0;
+    assert_eq!(mine.matches("data-settings-destination").count(), 2);
+    assert!(mine.contains("My AI connections") && mine.contains("My recordings") && !mine.contains("<form"));
     let (status, page) = ask(&app, "/app/settings/ai", "", &origin).await;
     assert_eq!(status, 200);
     assert!(page.contains("<h1>My AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
