@@ -11,7 +11,9 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 doc-convert = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "2859f686b3189149449e31b42c69f40fb2695a4f", version = "=0.1.0" }
+linchpin-chat = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "2859f686b3189149449e31b42c69f40fb2695a4f", version = "=0.1.0" }
 linchpin-guard = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "2859f686b3189149449e31b42c69f40fb2695a4f", version = "=0.1.0" }
+linchpin-html = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "2859f686b3189149449e31b42c69f40fb2695a4f", version = "=0.1.0" }
 linchpin-llm = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "2859f686b3189149449e31b42c69f40fb2695a4f", version = "=0.1.0" }
 linchpin-llm-openai = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "2859f686b3189149449e31b42c69f40fb2695a4f", version = "=0.1.0" }
 linchpin-mcp-access = { git = "https://github.com/lawyerlabs/linchpin-libs", rev = "2859f686b3189149449e31b42c69f40fb2695a4f", version = "=0.1.0" }

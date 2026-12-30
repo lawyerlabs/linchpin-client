@@ -124,9 +124,9 @@ impl ShareForward for Wire {
     }
 }
 
-struct Desk {
+pub(super) struct Desk {
     world: Arc<Mutex<World>>,
-    draft: Arc<DraftState>,
+    pub(super) draft: Arc<DraftState>,
     plugins: Option<Arc<PluginState>>,
     _dir: tempfile::TempDir,
 }
@@ -175,7 +175,11 @@ fn bundle(dir: &std::path::Path) -> EditorFiles {
 }
 
 impl Desk {
-    fn new(editor: bool) -> Self {
+    pub(super) async fn sample(&self) -> String {
+        data(&self.blank(ADA, KIND).await, "id").to_owned()
+    }
+
+    pub(super) fn new(editor: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let editor = editor.then(|| bundle(&dir.path().join("editor")));
         Self::start(dir, editor, None)

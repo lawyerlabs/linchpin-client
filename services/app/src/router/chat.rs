@@ -1,4 +1,4 @@
-//! Temporary chat over an immutable set of synthetic passages. Only the isolated pilot build registers this module.
+//! Temporary chat over an immutable set of synthetic passages.
 use super::{
     AppDestination, AppState, AppTool, Button, Message, Shell, exact_origin, host_ok, html, html_escape, identity, navigation, page, session_cookie,
     session_tag,
