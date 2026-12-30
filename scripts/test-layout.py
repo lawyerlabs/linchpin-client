@@ -84,7 +84,16 @@ actions = """(() => {
   const open = overflow.open;
   overflow.querySelector('a').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
   const centred = el => getComputedStyle(el).textAlign === 'center';
+  const scroll = document.querySelector('.data-scroll');
+  const heading = scroll.querySelector('thead th');
+  const identifier = scroll.querySelector('tbody th');
+  const before = heading.getBoundingClientRect();
+  const left = identifier.getBoundingClientRect().left;
+  scroll.scrollTo(scroll.scrollWidth, scroll.scrollHeight);
+  const after = heading.getBoundingClientRect();
   return {
+    pinned: Math.abs(after.top - before.top) < 1 && Math.abs(identifier.getBoundingClientRect().left - left) < 1,
+    scrolled: innerWidth > 390 || (scroll.scrollLeft > 0 && scroll.scrollTop > 0),
     menu: open && !overflow.open && document.activeElement === summary,
     limit: overflow.parentNode.querySelectorAll(':scope > .row-action').length === 3,
     headers: [...document.querySelectorAll('.data-table thead th,.list-table thead th')].every(centred),
@@ -173,7 +182,7 @@ for width in (390, 1440):
         raise SystemExit(f"record controls {width}px: {checks}")
     print(f"record controls {width}px passed")
 
-# A plugin cannot opt its actions into a background POST by copying a marker.
+# Exercise native forms before and after enhancement, including disallowed background POST routes.
 requests = r"""(async () => {
   const frame = document.createElement('iframe');
   frame.src = '/app/shell.css';
@@ -197,12 +206,46 @@ requests = r"""(async () => {
     form.elements.test.value = String(index);
     doc.body.append(form);
   }
+  const sizes = [1, 7, 8, 100];
+  for (const size of sizes) {
+    const select = doc.createElement('select');
+    select.dataset.combobox = '';
+    select.name = 'entity' + size;
+    select.add(new frame.contentWindow.Option('Choose', '', true, true));
+    for (let i = 0; i < size; i++) select.add(new frame.contentWindow.Option('Same name · office ' + i, 'id-' + i));
+    doc.forms[1].append(select);
+  }
   const script = doc.createElement('script');
   script.src = location.origin + '/app/shell.js';
   await new Promise((resolve, reject) => {
     script.onload = resolve;
     script.onerror = reject;
     doc.body.append(script);
+  });
+  const choices = doc.forms[1];
+  for (const size of sizes) {
+    const select = choices.elements['entity' + size];
+    const input = select.previousElementSibling;
+    const list = doc.getElementById(input.getAttribute('aria-controls'));
+    const press = key => input.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown', {key}));
+    const type = value => { input.value = value; input.dispatchEvent(new frame.contentWindow.Event('input')); };
+    type('missing');
+    if (!list.hidden || input.checkValidity()) return {noMatches:false};
+    type('office ' + (size - 1));
+    press('ArrowDown');
+    press('Enter');
+    if (new frame.contentWindow.FormData(choices).get(select.name) !== 'id-' + (size - 1)) return {id:false};
+    type('office 0');
+    press('ArrowDown');
+    select.options[1].disabled = true;
+    press('Enter');
+    if (select.value || input.checkValidity()) return {revocation:false};
+  }
+  choices.reset();
+  await new Promise(resolve => setTimeout(resolve, 30));
+  const reset = sizes.every(size => {
+    const input = choices.elements['entity' + size].previousElementSibling;
+    return !input.value && input.checkValidity();
   });
   for (const form of doc.forms) form.elements.test.dispatchEvent(new Event('input', {bubbles:true}));
   await new Promise(resolve => setTimeout(resolve, 1500));
@@ -226,9 +269,9 @@ requests = r"""(async () => {
   await wait();
   const conflict = guarded() && status.textContent.includes('Draft changed elsewhere.') &&
     form.elements.test.value === '0' && !form.elements.revision.value && !retry.hidden;
-  return {onlyDraft, offline, denied, conflict};
+  return {reset, onlyDraft, offline, denied, conflict};
 })()"""
 checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", requests]))
 if not checks or not all(checks.values()):
-    raise SystemExit(f"background requests: {checks}")
-print("background requests passed")
+    raise SystemExit(f"entity choices and background requests: {checks}")
+print("entity choices and background requests passed")
