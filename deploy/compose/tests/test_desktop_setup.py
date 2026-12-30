@@ -416,6 +416,21 @@ class ShareAndSignTests(unittest.TestCase):
         self.plugins()
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
 
+    def test_restoring_without_the_downloaded_apps_reuses_the_finance_credential(self):
+        self.plugins()
+        credential = desktop_setup.APPS / "finance" / "config" / "auth.credential"
+        expected = credential.read_bytes()
+        minted = len(self.minted)
+        # A pre-fix installation has its only copy inside Finance.
+        (desktop_setup.SETUP / "finance-auth.credential").unlink()
+        self.plugins()
+        self.assertEqual(len(self.minted), minted)
+        for _ in range(2):
+            credential.unlink()
+            self.plugins()
+            self.assertEqual(len(self.minted), minted)
+            self.assertEqual(credential.read_bytes(), expected)
+
     def test_the_separate_apps_are_ready_before_their_download(self):
         plugins = self.plugins()
         folders = {name: desktop_setup.APPS / name / "config" for name in ("finance", "register")}

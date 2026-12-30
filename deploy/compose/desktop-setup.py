@@ -736,12 +736,26 @@ def configure_apps(connection, plugins_origin):
     write_json(register / "register.json", {
         "listen": register_origin.removeprefix("http://"),
         "products": {"finance": {"credential_file": own, "origin": finance_origin, "question_credential_file": question}}})
+    # A stack backup keeps Auth and setup-data, but excludes downloaded apps.
+    # Reuse the same binding after restore, leaving the second slot for rotation.
+    saved = SETUP / "finance-auth.credential"
+    installed = finance / "auth.credential"
+    if not saved.exists() and not saved.with_suffix(".pending").exists() and installed.is_file() and not installed.is_symlink():
+        previous = installed.read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{64}", previous):
+            sys.exit("Invalid existing Finance service credential.")
+        write(saved, previous)
+    credential(saved, audience, installation)
+    value = saved.read_bytes()
+    if not re.fullmatch(rb"[0-9a-f]{64}", value):
+        sys.exit("Invalid Finance service credential in setup-data.")
+    write(installed, value)
     write_json(finance / "finance.json", {
         **connection,
         "listen": finance_origin.removeprefix("http://"),
         "origin": f"https://{json.loads(app_settings().read_text())['expected_hostname']}",
         "product_installation_id": installation,
-        "auth_credential_file": credential(finance / "auth.credential", audience, installation),
+        "auth_credential_file": "/instance/config/auth.credential",
         "plugins_origin": plugins_origin,
         "plugins_credential_file": access,
         "register_origin": register_origin,
