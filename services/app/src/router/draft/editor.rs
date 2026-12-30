@@ -5,6 +5,7 @@
 //! in to the same browser gets nothing from an open tab.
 
 use super::super::plugin_pages::Client;
+use super::super::research::{self as shared, Scope};
 use super::super::ui::{Button, ENTER};
 use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_escape, media_type_is, misdirected, page, session_cookie};
 use super::case::{self, CaseForm, CaseTab, Reach};
@@ -213,7 +214,7 @@ fn versions(versions: &[u64], saved: &[Option<String>], read_only: bool) -> Stri
     format!("<p>Linchpin keeps the last 20 versions. Automatic saves do not count.</p><ul class=\"draft-versions\">{rows}</ul>")
 }
 
-fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Option<u64>, research: bool) -> Response {
+fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Option<u64>, research: research::Placement) -> Response {
     let draft = &staff.draft;
     let document = &open.document;
     let read_only = !staff.active || version.is_some();
@@ -330,7 +331,7 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
         changed = panels.case.changed,
         details = panels.details,
         sources = sources(&open.sources),
-        research = if research && staff.active { research::TAB } else { "" },
+        research = if research == research::Placement::Legacy && staff.active { research::TAB } else { "" },
         versions = versions(&document.versions, &document.saved, read_only),
         case_name = html_escape(case_name(document)),
         kind = html_escape(&kind),
@@ -340,7 +341,11 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
         save_my_text_as_a_new_docume = Button::soft("Save my text as a new document").id("draft-copy"),
         open_the_newer_version_and_l = Button::danger("Open the newer version and lose my changes").id("draft-newer")
     );
-    page(StatusCode::OK, "Draft", "draft-item", &staff.shell, &main)
+    let mut shell = staff.shell.clone();
+    if research == research::Placement::Shared {
+        shell.app_tools.push(super::super::RESEARCH_TOOL);
+    }
+    page(StatusCode::OK, "Draft", "draft-item", &shell, &main)
 }
 
 // ── files ────────────────────────────────────────────────────────────────────
@@ -519,7 +524,7 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
     };
     // These calls need no change here. The service checks each field.
     let path = match name.as_str() {
-        "person" => return answer(StatusCode::OK, &json!({})),
+        "person" => return answer(StatusCode::OK, &json!({"tag": session_cookie(&headers).map(|session| super::super::session_tag(&session))})),
         "open" => return open_document(&caller, &body).await,
         "panels" => return update_panels(&caller, &body).await,
         "case" => return show_case(&caller, &body).await,
@@ -528,6 +533,7 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
         "save_case" => return save_case(&caller, &body).await,
         "keep" => "documents/keep-values",
         "save" => return save(&caller, body).await,
+        "citation" => return citation_access(&caller, &body).await,
         "research" | "research_run" => return research_call(&caller, name == "research_run", &body).await,
         "copy" => "documents/copy",
         "export" => "documents/export",
@@ -543,21 +549,60 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
     }
 }
 
+async fn citation_access(caller: &Call, body: &Bytes) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Check {
+        id: String,
+        package: String,
+        revision: String,
+    }
+    let Ok(check) = serde_json::from_slice::<Check>(body) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let Some(plugins) = &caller.plugins else {
+        return api_error(StatusCode::FORBIDDEN, "not_authorized");
+    };
+    if !matches!(plugins.view(&check.package).await, Ok(view) if !view.setup_required && view.revision == check.revision && Scope::Draft.allows(&view))
+    {
+        return api_error(StatusCode::FORBIDDEN, "not_authorized");
+    }
+    if let Some(response) = research_refusal(caller).await {
+        return response;
+    }
+    match with_version(&caller.draft, &caller.token, &check.id, None).await {
+        Ok(open) if open.document.deleted_at.is_none() => answer(StatusCode::OK, &json!({"revision":open.document.revision})),
+        Ok(_) => api_error(StatusCode::FORBIDDEN, "not_authorized"),
+        Err(fail) => failed(&caller.draft, None, &fail),
+    }
+}
+
 /// Reads the research plugins, or sends the typed words to one of them.
 async fn research_call(caller: &Call, run: bool, body: &Bytes) -> Response {
     let Some(plugins) = &caller.plugins else { return api_error(StatusCode::NOT_FOUND, "not_found") };
-    // Only the Draft service knows who has access and if the licence is active.
-    match access(&caller.draft, &caller.token, &caller.person).await {
-        Ok(access) if access.licence_active => {}
-        Ok(_) => return answer(StatusCode::FORBIDDEN, &json!({"error": "licence_inactive", "message": EXPIRED})),
-        Err(fail) => return failed(&caller.draft, None, &fail),
+    if let Some(response) = research_refusal(caller).await {
+        return response;
     }
     if !run {
-        return answer(StatusCode::OK, &json!({"html": research::pane(plugins).await}));
+        return answer(StatusCode::OK, &json!({"html": shared::pane(plugins, Scope::Draft).await}));
     }
-    match serde_json::from_slice(body) {
-        Ok(search) => answer(StatusCode::OK, &research::search(plugins, &search).await),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_input"),
+    let Ok(search) = serde_json::from_slice(body) else { return api_error(StatusCode::BAD_REQUEST, "invalid_input") };
+    let result = shared::lookup(plugins, Scope::Draft, &search).await;
+    if result.is_ok()
+        && let Some(response) = research_refusal(caller).await
+    {
+        return response;
+    }
+    let reply = shared::response(result, research::insert);
+    answer(StatusCode::OK, &reply)
+}
+
+async fn research_refusal(caller: &Call) -> Option<Response> {
+    // Only the Draft service knows who has access and if the licence is active.
+    match access(&caller.draft, &caller.token, &caller.person).await {
+        Ok(access) if access.licence_active => None,
+        Ok(_) => Some(answer(StatusCode::FORBIDDEN, &json!({"error": "licence_inactive", "message": EXPIRED}))),
+        Err(fail) => Some(failed(&caller.draft, None, &fail)),
     }
 }
 

@@ -70,7 +70,7 @@ pub(super) struct Backend {
     /// Auth accepts the administrator for changes, not only for reads.
     manage: AtomicBool,
     active: AtomicBool,
-    destination: AtomicBool,
+    pub(super) destination: Mutex<Option<&'static str>>,
     /// `None` is a lost answer.
     reply: Mutex<Option<(u16, String)>>,
     requests: Mutex<Vec<String>>,
@@ -105,13 +105,25 @@ impl Boundary for Firm {
         if self.0.active.load(SeqCst) { Ok(()) } else { Err(Failure::Inactive) }
     }
     fn destination(&self, package: &str) -> Option<&str> {
-        (package == PACKAGE && self.0.destination.load(SeqCst)).then_some(DESTINATION)
+        match package {
+            PACKAGE | "firm.canlii" | "firm.legalx" => *self.0.destination.lock().unwrap(),
+            _ => None,
+        }
     }
     fn healthy(&self, _: &str) -> Outcome<()> {
         Ok(())
     }
-    fn post(&self, _: &str, body: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+    fn post(&self, package: &str, body: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         self.0.requests.lock().unwrap().push(String::from_utf8(body.to_vec()).unwrap());
+        if matches!(package, "firm.canlii" | "firm.legalx") {
+            let request: Value = serde_json::from_slice(body).unwrap();
+            let mut answer = super::draft::research_card();
+            let card = &mut answer["result"];
+            card["source"]["operation"] = request["operation"].clone();
+            card["sections"][0]["items"][0]["url"] = json!("https://www.canlii.org/en/synthetic");
+            card["sections"][1]["truncated"] = json!(true);
+            return Ok((200, answer.to_string().into_bytes()));
+        }
         self.0.reply.lock().unwrap().clone().map(|(status, body)| (status, body.into_bytes())).ok_or(Failure::Unavailable)
     }
 }
@@ -126,12 +138,13 @@ impl PluginExchange for StaffExchange {
 
 /// What happens to an action's reply between the service and the app.
 type Tamper = fn(Reply) -> Result<Reply, ForwardError>;
+type ReplyHook = Box<dyn Fn(Reply) -> Result<Reply, ForwardError> + Send>;
 
 /// Records the app's requests to the service, and can change a reply to a POST below `/actions/`.
 pub(super) struct Wire {
     service: InProcess,
     calls: Mutex<Vec<(Method, String)>>,
-    tamper: Mutex<Option<Tamper>>,
+    tamper: Mutex<Option<ReplyHook>>,
     /// The page's manifest request gets this old answer.
     old_view: Mutex<Option<Vec<u8>>>,
 }
@@ -143,7 +156,7 @@ impl PluginForward for Wire {
             return Ok(Reply { status: 200, body });
         }
         let reply = self.service.forward(request)?;
-        match *self.tamper.lock().unwrap() {
+        match self.tamper.lock().unwrap().as_ref() {
             Some(tamper) if action => tamper(reply),
             _ => Ok(reply),
         }
@@ -164,18 +177,23 @@ impl Desk {
 
     pub(super) async fn ready_with(manifest: &Value) -> Self {
         let desk = Self::empty();
-        desk.install(manifest).await;
-        assert_eq!(desk.admin(&format!("{ADMIN}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
-        assert_eq!(desk.admin(&format!("{ADMIN}/access"), &format!("staff={ADA}&allow=true")).await.status, StatusCode::OK);
+        desk.enable(PACKAGE, &manifest.to_string()).await;
         desk
     }
 
-    fn empty() -> Self {
+    pub(super) async fn enable(&self, package: &str, raw: &str) {
+        let admin = format!("/app/admin/plugins/packages/{package}");
+        self.install_raw(&admin, raw).await;
+        assert_eq!(self.admin(&format!("{admin}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
+        assert_eq!(self.admin(&format!("{admin}/access"), &format!("staff={ADA}&allow=true")).await.status, StatusCode::OK);
+    }
+
+    pub(super) fn empty() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
             manage: AtomicBool::new(true),
-            destination: AtomicBool::new(true),
+            destination: Mutex::new(Some(DESTINATION)),
             reply: Mutex::new(Some((200, card().to_string()))),
             requests: Mutex::default(),
         });
@@ -197,9 +215,12 @@ impl Desk {
     }
 
     async fn install(&self, manifest: &Value) {
-        let raw = manifest.to_string();
-        let version = format!("{ADMIN}/versions/{}", sha256_hex(raw.as_bytes()));
-        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(&raw))).await.status, StatusCode::SEE_OTHER);
+        self.install_raw(ADMIN, &manifest.to_string()).await;
+    }
+
+    async fn install_raw(&self, admin: &str, raw: &str) {
+        let version = format!("{admin}/versions/{}", sha256_hex(raw.as_bytes()));
+        assert_eq!(self.admin("/app/admin/plugins/upload", &format!("manifest={}", encode(raw))).await.status, StatusCode::SEE_OTHER);
         let review = send(self.state(make_state(true)), "GET", &version, "", None).await.body;
         let form = format!("confirm={}&destination={}", encode(&hidden(&review, "confirm")), encode(DESTINATION));
         assert_eq!(self.admin(&format!("{version}/install"), &form).await.status, StatusCode::OK);
@@ -223,8 +244,12 @@ impl Desk {
         self.post(&form(&[&[("revision", revision.as_str())], fields].concat())).await
     }
 
-    fn tamper(&self, tamper: Tamper) {
-        *self.wire.tamper.lock().unwrap() = Some(tamper);
+    pub(super) fn action_count(&self) -> usize {
+        self.wire.calls.lock().unwrap().iter().filter(|(_, path)| path.contains("/actions/")).count()
+    }
+
+    pub(super) fn tamper(&self, tamper: impl Fn(Reply) -> Result<Reply, ForwardError> + Send + 'static) {
+        *self.wire.tamper.lock().unwrap() = Some(Box::new(tamper));
     }
 }
 
@@ -310,8 +335,10 @@ fn the_shell_script_never_submits_a_form() {
     for absent in [".submit(", "requestSubmit", "sendBeacon", "XMLHttpRequest"] {
         assert!(!script.contains(absent), "{absent}");
     }
-    // Its one fetch is for the Share and Sign workspaces.
-    assert_eq!(script.matches("fetch(").count(), 1);
+    // Only workspace navigation and the host's Research routes may use fetch.
+    let targets: Vec<_> = script.split("fetch(").skip(1).map(|call| call.split_once(',').unwrap().0).collect();
+    assert_eq!(targets, ["'/app/research/synthesis'", "back.hidden ? '/app/research' : assisted", "assisted", "path"]);
+    assert!(script.contains("var assisted = '/app/research/assisted';"));
     assert!(!script.contains("/app/plugins"));
 }
 
@@ -653,7 +680,7 @@ async fn staff_see_the_specific_state() {
         assert!(seen.body.contains("Plugins are paused. Contact your administrator."), "{}", seen.body);
     }
     desk.backend.active.store(true, SeqCst);
-    desk.backend.destination.store(false, SeqCst);
+    *desk.backend.destination.lock().unwrap() = None;
     assert!(desk.get("/app/plugins").await.body.contains("You cannot use any plugins yet."));
     assert_eq!(desk.get(PAGE).await.status, StatusCode::FORBIDDEN);
     assert!(desk.backend.requests().is_empty());
@@ -910,3 +937,79 @@ mod draft;
 
 #[path = "plugin_full_run.rs"]
 mod full_run;
+
+async fn shared_research(desk: &Desk, search: Option<&Value>) -> (StatusCode, String) {
+    let req = Request::builder()
+        .method(if search.is_none() { "GET" } else { "POST" })
+        .uri("/app/research")
+        .header(header::HOST, HOST)
+        .header(header::ORIGIN, format!("https://{HOST}"))
+        .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+        .header("x-linchpin-session-tag", sha256_hex(SESSION.as_bytes()))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(search.map(Value::to_string).unwrap_or_default()))
+        .unwrap();
+    super::send(desk.state(make_staff_state()), req).await
+}
+
+#[tokio::test]
+async fn shared_research_requires_the_approved_bytes_and_only_visible_fields() {
+    let desk = Desk::empty();
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::NO_CONTENT);
+    let raw = linchpin_canlii_plugin::MANIFEST;
+    desk.enable("firm.canlii", &raw.replace("0.4.1", "0.4.0")).await;
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::NO_CONTENT);
+    desk.enable("firm.canlii", raw).await;
+    let (code, html) = shared_research(&desk, None).await;
+    assert_eq!(code, StatusCode::OK, "{html}");
+    assert!(html.contains("f:database_id,f:case_id") && html.contains(DESTINATION));
+    let revision = html.split_once("data-revision=\"").unwrap().1.split('"').next().unwrap();
+    let mut search = json!({"package":"firm.canlii","action":"research_case","revision":revision,
+    "values":{"f:database_id":"onsc","f:case_id":"example","f:statute_id":"hidden"}});
+    assert!(shared_research(&desk, Some(&search)).await.1.contains("Nothing was sent"));
+    assert!(desk.backend.requests().is_empty());
+    search["values"].as_object_mut().unwrap().remove("f:statute_id");
+    let (_, reply) = shared_research(&desk, Some(&search)).await;
+    assert!(reply.contains("Retrieved, not verified") && !reply.contains("Insert citation"), "{reply}");
+    assert_eq!(desk.backend.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn shared_research_rechecks_access_and_distinguishes_no_match_from_unavailable() {
+    let desk = Desk::empty();
+    let admin = "/app/admin/plugins/packages/firm.canlii";
+    desk.install_raw(admin, linchpin_canlii_plugin::MANIFEST).await;
+    let grant = async |allow| desk.admin(&format!("{admin}/access"), &format!("staff={ADA}&allow={allow}")).await.status;
+    assert_eq!(grant(true).await, StatusCode::OK);
+    let (_, html) = shared_research(&desk, None).await;
+    assert!(html.contains("Key missing.") && html.contains(" disabled>"), "{html}");
+    let revision = html.split_once("data-revision=\"").unwrap().1.split('"').next().unwrap();
+    let mut search = json!({"package":"firm.canlii","action":"research_case","revision":revision,
+        "values":{"f:database_id":"onsc","f:case_id":"example"}});
+    let refused = async |body: &Value| {
+        let (status, reply) = shared_research(&desk, Some(body)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(reply.contains("Nothing was sent"), "{reply}");
+        assert_eq!(desk.action_count(), 0);
+        assert!(desk.backend.requests().is_empty());
+    };
+    refused(&search).await;
+    assert_eq!(desk.admin(&format!("{admin}/keys/api_key"), &format!("value={KEY}")).await.status, StatusCode::OK);
+    search["action"] = json!("unknown");
+    refused(&search).await;
+    search["action"] = json!("research_case");
+    desk.backend.active.store(false, SeqCst);
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    refused(&search).await;
+    desk.backend.active.store(true, SeqCst);
+    assert_eq!(grant(false).await, StatusCode::OK);
+    assert_eq!(shared_research(&desk, None).await.0, StatusCode::NO_CONTENT);
+    refused(&search).await;
+    assert_eq!(grant(true).await, StatusCode::OK);
+    for (status, code, message) in [(404, "not_found", "Nothing was found for these values."), (503, "unavailable", "No result.")] {
+        desk.tamper(move |_| Ok(Reply { status, body: json!({"version":2,"error":{"code":code}}).to_string().into_bytes() }));
+        let (_, reply) = shared_research(&desk, Some(&search)).await;
+        assert!(reply.contains(message) && !reply.contains("Demo source"), "{reply}");
+    }
+    assert_eq!(desk.backend.requests().len(), 2);
+}

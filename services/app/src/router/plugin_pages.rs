@@ -125,7 +125,7 @@ pub(super) struct Entry {
     pub label: String,
     /// An older service does not send this. Then the plugin is in no app.
     #[serde(default)]
-    apps: Vec<String>,
+    pub apps: Vec<String>,
 }
 
 impl Client {
@@ -177,6 +177,8 @@ impl Client {
     pub(super) async fn view(&self, package: &str) -> Result<View, Unread> {
         #[derive(Deserialize)]
         struct Wire {
+            #[serde(default)]
+            digest: String,
             manifest: Value,
             destination: String,
             setup_required: bool,
@@ -191,11 +193,12 @@ impl Client {
             .ok()
             .filter(|manifest| manifest.id() == package && valid_digest(&wire.revision))
             .ok_or(UNEXPECTED)?;
-        Ok(View { manifest, destination: wire.destination, setup_required: wire.setup_required, revision: wire.revision })
+        Ok(View { digest: wire.digest, manifest, destination: wire.destination, setup_required: wire.setup_required, revision: wire.revision })
     }
 }
 
 pub(super) struct View {
+    pub digest: String,
     pub manifest: Manifest,
     pub destination: String,
     pub setup_required: bool,

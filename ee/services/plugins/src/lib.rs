@@ -708,7 +708,9 @@ impl Service {
         let revision = self.revision(package, &install);
         self.recheck_staff(bearer, PluginOperation::List, &actor)?;
         self.recheck_access(package, &actor, install.epoch)?;
-        Ok(json!({"manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required, "revision": revision}))
+        Ok(
+            json!({"digest":install.digest, "manifest": raw, "destination": self.boundary.destination(package), "setup_required": setup_required, "revision": revision}),
+        )
     }
 
     /// The same person must still be signed in immediately before the service discloses data.

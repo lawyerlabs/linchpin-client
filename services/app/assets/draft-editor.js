@@ -106,6 +106,7 @@ async function call(name, body) {
 function lock() {
   if (locked) { return; }
   locked = true;
+  root.dispatchEvent(new Event("draft-lock"));
   fields.hidden = true;
   byId('draft-locked').hidden = false;
   byId('draft-unlock').focus();
@@ -117,6 +118,7 @@ function leave() {
   pending = null;
   dirty = unapplied = caseEdited = conflict = false;
   delete document.body.dataset.busy;
+  root.dispatchEvent(new Event("draft-lock"));
   root.remove();
   location.replace('/app/');
 }
@@ -125,7 +127,8 @@ async function unlock() {
   const state = byId('draft-locked-state');
   state.textContent = 'Checking…';
   try {
-    await call('person', {});
+    const person = await call('person', {});
+    root.dispatchEvent(new CustomEvent('draft-unlock', {detail: person.tag}));
   } catch (fault) {
     state.textContent = fault.code === 'signed_out' ? 'You are not signed in yet.' : fault.message;
     return;
@@ -307,7 +310,7 @@ const sources = [];
 const MAX_SOURCES = 100;
 let plugins = '';        // '', 'reading' or 'shown'
 
-function researchState(words) { setText(byId('draft-research-state'), words); }
+function researchState(words) { setText(byId('draft-research-state') || document.querySelector('[data-research-state]'), words); }
 
 // Reads which plugins there are. This sends nothing to a plugin.
 async function readPlugins() {
@@ -346,6 +349,7 @@ async function research(button) {
     let place = shown && shown.querySelector('[data-research-result]');
     if (!place) { place = document.createElement('div'); place.tabIndex = -1; byId('draft-research').prepend(place); }
     place.innerHTML = reply.html;
+    if (readOnly) { place.querySelectorAll("[data-research-insert]").forEach((button) => button.remove()); }
     researchState('');
     place.focus();
   } catch (fault) {
@@ -359,9 +363,17 @@ async function research(button) {
 async function insertCitation(button) {
   const {researchInsert: text, url, name, fetched} = button.dataset;
   const say = (words) => { researchState(words); };
-  if (working || conflict || !opened || !ready) { say('The document cannot change now. Try again.'); return; }
+  const panel = button.closest('#tool-research');
+  const allowed = () => root.isConnected && button.isConnected && !button.closest('[hidden]') && !readOnly && !locked && !working && !conflict && !pending && !unsure && opened && ready;
+  if (!allowed()) { say('The document cannot change now. Try again.'); return; }
   if (sources.length >= MAX_SOURCES && !sources.some((source) => source.url === url)) { say('You inserted 100 citations. Save the document and open it again. Then insert more.'); return; }
+  const section = button.closest('[data-research-plugin]');
+  const before = await window.wordcraft.docInspect();
+  const check = await call('citation', {id, package: section.dataset.researchPlugin, revision: section.dataset.revision});
   const {selection} = await window.wordcraft.docInspect();
+  if (!allowed() || check.revision !== revision || JSON.stringify(before.selection) !== JSON.stringify(selection)) {
+    say('The document or cursor changed. Check the document before inserting.'); return;
+  }
   const {anchor, focus} = selection;
   if (JSON.stringify(anchor) !== JSON.stringify(focus)) { say('Text is selected. Put the cursor where the citation goes. Then try again.'); return; }
   try {
@@ -374,6 +386,11 @@ async function insertCitation(button) {
   if (old >= 0) { sources.splice(old, 1); }
   sources.push({name, url, fetched_at: fetched});
   say('The citation is in the document.');
+  if (panel) {
+    panel.dispatchEvent(new Event('citation-inserted'));
+    canvas.focus();
+    return;
+  }
   showText('.product-tools');
 }
 
@@ -746,13 +763,25 @@ byId('draft-headings').addEventListener('click', (event) => {
   if (number >= 0) { goTo(number).catch(() => message('The editor could not go to that heading.')); }
 });
 
+let inserting = false;
+async function insertOnce(button) {
+  if (inserting) { return; }
+  inserting = true;
+  try { await insertCitation(button); }
+  catch (_) { researchState('The editor could not insert the citation. Check access and try again.'); }
+  finally { inserting = false; }
+}
+byId('tool-research')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-research-insert]');
+  if (button) { insertOnce(button); }
+});
 if (byId('draft-research')) {
   // The plugins are read when the view opens for the first time.
   new IntersectionObserver((seen) => { if (seen.some((view) => view.isIntersecting)) { readPlugins(); } }).observe(byId('draft-research-state').parentElement);
   byId('draft-research').addEventListener('click', (event) => {
     const button = event.target.closest('[data-research-run], [data-research-insert]');
     if (!button) { return; }
-    if (button.dataset.researchRun) { research(button); } else { insertCitation(button).catch(() => researchState('The editor could not insert the citation.')); }
+    if (button.dataset.researchRun) { research(button); } else { insertOnce(button); }
   });
 }
 

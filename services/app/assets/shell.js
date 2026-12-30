@@ -235,6 +235,7 @@
         });
       }
       panel.hidden = !open;
+      if (!open) { panel.dispatchEvent(new Event('toolclosed')); }
       button.setAttribute('aria-expanded', String(open));
       var launch = document.querySelector('.rail-tools [aria-controls="' + panel.id + '"]');
       if (launch) { launch.setAttribute('aria-expanded', String(open)); }
@@ -246,11 +247,14 @@
       displaced = [];
       panels.forEach(function (panel) { if (!panel.hidden) { setTool(panel, false, false); } });
     }
-    function dismiss(panel) {
+    function dismiss(panel, returnToEditor) {
       var back = displaced;
       displaced = [];
       setTool(panel, false, false);
-      back.forEach(function (other) { panelSetters.get(other)(true, false); });
+      if (!returnToEditor || !compact.matches) {
+        back.forEach(function (other) { panelSetters.get(other)(true, false); });
+      }
+      if (returnToEditor) { opener = null; return; }
       var launch = document.querySelector('.rail-tools [aria-controls="' + panel.id + '"]');
       if (launch && narrow.matches && railState) {
         railState.open();
@@ -263,6 +267,7 @@
     }
     function mountPanel(panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
+      panel.addEventListener('citation-inserted', function () { dismiss(panel, true); });
       var close = makeButton('close-button');
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
@@ -359,6 +364,349 @@
     };
   }
   var toolStrip = setupStrip();
+  // Selections outlive individual searches in this workspace only. Only opaque source
+  // handles travel to the host. The server resolves them and rechecks the model destination.
+  function researchSources(panel, session, signal, reset, discover) {
+    var box = panel.querySelector('[data-research-sources]');
+    var list = box.querySelector('[data-research-list]');
+    var progress = box.querySelector('[data-research-progress]');
+    var preview = box.querySelector('[data-research-preview]');
+    var confirm = box.querySelector('[data-research-confirm]');
+    var answer = box.querySelector('[data-research-answer]');
+    var sources = new Map();
+    var deployment, pending;
+    function invalidate() {
+      if (pending) { pending.abort(); pending = null; }
+      deployment = null;
+      progress.textContent = '';
+      preview.hidden = confirm.hidden = answer.hidden = true;
+      box.querySelector('[data-research-model]').textContent = '';
+      answer.querySelector('[data-research-text]').textContent = '';
+    }
+    function update() {
+      invalidate();
+      list.replaceChildren();
+      box.hidden = !sources.size;
+      preview.hidden = false;
+      sources.forEach(function (source, id) {
+        var item = document.createElement('li');
+        var name = '[' + (list.childElementCount + 1) + '] ' + source.name;
+        var link = document.createElement('a');
+        link.textContent = source.url;
+        link.href = source.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        var excerpt = document.createElement('p');
+        excerpt.textContent = source.excerpt;
+        var remove = makeButton('quiet-button', 'Remove');
+        remove.setAttribute('aria-label', 'Remove ' + name);
+        remove.addEventListener('click', function () { sources.delete(id); update(); });
+        item.append(name, excerpt, link, ' ', remove);
+        list.append(item);
+      });
+      (box.hidden ? panel.querySelector('h2') : box.querySelector('h3')).focus();
+    }
+    function discard() {
+      sources.clear();
+      invalidate();
+      box.hidden = true;
+      list.replaceChildren();
+    }
+    async function submit(mode) {
+      if (pending || !sources.size || (mode === 'compare' && sources.size !== 2) || (mode !== 'preview' && !deployment)) { return; }
+      var payload = {mode: mode, sources: Array.from(sources.keys())};
+      if (mode !== 'preview') { payload.deployment = deployment; }
+      invalidate();
+      progress.textContent = mode === 'preview' ? 'Checking the model destination…' : 'Waiting for the model…';
+      pending = new AbortController();
+      var request = pending.signal;
+      try {
+        var response = await fetch('/app/research/synthesis', {
+          method: 'POST', cache: 'no-store', redirect: 'error', signal: request,
+          headers: {'Content-Type': 'application/json', 'X-Linchpin-Session-Tag': session},
+          body: JSON.stringify(payload)
+        });
+        if (request.aborted) { return; }
+        if (response.status === 403 || response.status === 410) {
+          discard();
+          discover();
+          return;
+        }
+        if (response.status === 401 || (response.ok && response.headers.get('X-Linchpin-Session-Tag') !== session)) {
+          discard();
+          reset();
+          return;
+        }
+        if (!response.ok) { throw new Error(); }
+        var reply = await response.json();
+        if (request.aborted) { return; }
+        if (mode === 'preview') {
+          if (!reply.model || !reply.deployment) { throw new Error(); }
+          deployment = reply.deployment;
+          box.querySelector('[data-research-model]').textContent = reply.model;
+          confirm.hidden = false;
+          var compare = confirm.querySelector('[data-research-mode="compare"]');
+          compare.disabled = sources.size !== 2;
+          progress.textContent = 'Check the sources and destination before sending.';
+          if (!panel.hidden) { confirm.querySelector('button:enabled').focus(); }
+        } else {
+          if (typeof reply.answer !== 'string') { throw new Error(); }
+          answer.querySelector('[data-research-text]').textContent = reply.answer === 'INSUFFICIENT_EVIDENCE'
+            ? 'The selected sources do not provide enough evidence.' : reply.answer;
+          answer.hidden = preview.hidden = false;
+          progress.textContent = 'Response received. Check the evidence.';
+          if (!panel.hidden) { answer.querySelector('h4').focus(); }
+        }
+      } catch (_) {
+        if (request.aborted) { return; }
+        preview.hidden = false;
+        progress.textContent = 'Could not complete the request. Check access, sources and model destination before trying again.';
+      } finally {
+        if (!request.aborted) { pending = null; }
+      }
+    }
+    signal.addEventListener('abort', discard);
+    panel.addEventListener('click', function (event) {
+      var pick = event.target.closest('[data-research-select]');
+      var mode = event.target.closest('[data-research-mode]');
+      if (pick) {
+        var id = pick.dataset.researchSelect;
+        var source = pick.dataset;
+        if (!id || !source.excerpt || !/^https:\/\//.test(source.url)) { return; }
+        if (sources.size >= 4) { progress.textContent = 'Remove a source before adding another. The limit is four.'; return; }
+        sources.set(id, {name: source.name, excerpt: source.excerpt, url: source.url});
+        update();
+      } else if (event.target.closest('[data-research-cancel]')) {
+        discard();
+        panel.querySelector('h2').focus();
+      } else if (event.target === preview) { submit('preview'); }
+      else if (mode) { submit(mode.dataset.researchMode); }
+    }, {signal: signal});
+    return discard;
+  }
+
+  // Discovery only consults the firm. The chosen provider receives values only on a run click.
+  var researchView;
+  function setupResearch(session) {
+    var panel = document.getElementById('tool-research');
+    if (!panel || !toolStrip) { return; }
+    researchView = new AbortController();
+    var signal = researchView.signal;
+    var provider = panel.querySelector('#research-provider');
+    var action = panel.querySelector('#research-action');
+    var content = panel.querySelector('[data-research-content]');
+    var state = panel.querySelector('[data-research-state]');
+    var retry = panel.querySelector('[data-research-refresh]');
+    var providers = [];
+    var selected, buttons, pending;
+    var tag = 'X-Linchpin-Session-Tag';
+    var discardSources = researchSources(panel, session, signal, reset, discover);
+    function show(available) {
+      if (!available && !panel.hidden) { toolStrip.closeTools(); }
+      document.querySelectorAll('[aria-controls="tool-research"]').forEach(function (button) {
+        button.hidden = !available;
+        var row = button.closest('li');
+        if (row) { row.hidden = !available; }
+      });
+      toolStrip.sync();
+    }
+    function clear() {
+      if (pending) { pending.abort(); pending = null; }
+      if (selected) { selected.querySelector('[data-research-result]').replaceChildren(); }
+      state.textContent = '';
+    }
+    function reset(keepOpen) {
+      clear();
+      selected = null;
+      providers = [];
+      content.replaceChildren();
+      [provider, action].forEach(function (menu) { menu.replaceChildren(); menu.parentNode.hidden = true; });
+      retry.hidden = true;
+      back.hidden = true;
+      if (!keepOpen) { show(false); }
+    }
+    function fields() { return Array.from(selected.querySelectorAll('[data-research-field]')); }
+    function chooseAction() {
+      clear();
+      var active = buttons[action.selectedIndex];
+      var inputs = active ? active.dataset.inputs.split(',') : [];
+      buttons.forEach(function (button) { button.closest('p').hidden = button !== active; });
+      fields().forEach(function (field) { field.closest('.field').hidden = !inputs.includes(field.dataset.researchField); });
+    }
+    function chooseProvider() {
+      clear();
+      selected = providers[provider.selectedIndex];
+      providers.forEach(function (section) { section.hidden = section !== selected; });
+      buttons = Array.from(selected.querySelectorAll('[data-research-run]'));
+      action.replaceChildren(...buttons.map(function (button) { return new Option(button.textContent, button.dataset.researchRun); }));
+      action.parentNode.hidden = buttons.length < 2;
+      chooseAction();
+    }
+    async function request(search) {
+      var headers = {[tag]: session};
+      if (document.querySelector('#draft-editor[data-read-only="false"]')) { headers['X-Linchpin-Research-Draft'] = '1'; }
+      var options = {cache: 'no-store', redirect: 'error', headers: headers, signal: pending.signal};
+      if (search) {
+        if (assistant) { headers['X-Linchpin-Research-Sources'] = '1'; }
+        headers['Content-Type'] = 'application/json';
+        options.method = 'POST';
+        options.body = JSON.stringify(search);
+      }
+      var response = await fetch(back.hidden ? '/app/research' : assisted, options);
+      if (options.signal.aborted) { return null; }
+      if ([204, 401, 403].includes(response.status)) { discardSources(); reset(); return null; }
+      if (!response.ok) { throw new Error(); }
+      if (response.headers.get(tag) !== session) { discardSources(); reset(); return null; }
+      return search ? response.json() : response.text();
+    }
+    function populate() {
+      providers = Array.from(content.querySelectorAll('[data-research-plugin]'));
+      provider.replaceChildren(...providers.map(function (section) {
+        return new Option(section.querySelector('h3').textContent, section.dataset.researchPlugin);
+      }));
+      provider.parentNode.hidden = providers.length < 2;
+      if (providers.length) { chooseProvider(); }
+      else { state.textContent = 'No research providers could be loaded.'; retry.hidden = false; }
+    }
+    async function discover(event) {
+      reset(!!event);
+      if (event) { state.textContent = 'Loading providers…'; panel.querySelector('h2').focus(); }
+      pending = new AbortController();
+      var loading = pending.signal;
+      try {
+        var html = await request();
+        if (loading.aborted) { return; }
+        // Host-rendered controls, never HTML from a provider.
+        content.innerHTML = html;
+        populate();
+      } catch (_) {
+        if (loading.aborted) { return; }
+        state.textContent = 'Could not load research providers.';
+        retry.hidden = false;
+      }
+      show(true);
+    }
+    async function run(event) {
+      var button = event.target.closest('[data-research-run]');
+      if (!button || button !== buttons[action.selectedIndex] || button.disabled || pending) { return; }
+      var inputs = fields().filter(function (field) { return !field.closest('.field').hidden; });
+      var values = Object.fromEntries(inputs.map(function (field) { return [field.dataset.researchField, field.value]; }));
+      clear();
+      if (!back.hidden) { back.textContent = 'Return to Assistant'; }
+      state.textContent = 'Searching…';
+      pending = new AbortController();
+      var searching = pending.signal;
+      try {
+        var reply = await request({package: provider.value, revision: selected.dataset.revision, action: action.value, values: values});
+        if (searching.aborted) { return; }
+        var result = selected.querySelector('[data-research-result]');
+        result.innerHTML = reply.html;
+        if (!assistant) { result.querySelectorAll('[data-research-select]').forEach(function (pick) { pick.remove(); }); }
+        state.textContent = reply.changed ? 'Reload providers before searching again.' : 'Search complete. Review the response.';
+        if (reply.changed) { retry.hidden = false; buttons.forEach(function (item) { item.disabled = true; }); }
+        if (document.activeElement === button) { result.focus(); }
+      } catch (_) {
+        if (!searching.aborted) { state.textContent = 'Could not complete the search. Try again.'; }
+      } finally {
+        if (!searching.aborted) { pending = null; }
+      }
+    }
+    // The Assistant frame has no scripts. Build proposals from host-approved actions only.
+    // Nothing reads the conversation, and only the Research panel can dispatch a lookup.
+    var assistant = document.querySelector('#tool-assistant iframe[name="assistant-panel"]');
+    var back = panel.querySelector('[data-research-back]');
+    var assisted = '/app/research/assisted';
+    var attached;
+    async function connectAssistant() {
+      var doc = assistant.contentDocument;
+      var proposal = doc && doc.querySelector('[data-research-proposal]');
+      if (!proposal || attached === doc) { return; }
+      attached = doc;
+      var fallback = doc.querySelector('[data-research-legacy]');
+      var choices = proposal.querySelector('select');
+      var inputs = proposal.querySelector('[data-research-inputs]');
+      var review = proposal.querySelector('button');
+      proposal.hidden = true;
+      fallback.hidden = true;
+      inputs.replaceChildren();
+      choices.replaceChildren();
+      var source = document.createElement('div');
+      try {
+        var response = await fetch(assisted, {cache: 'no-store', redirect: 'error', headers: {[tag]: session}, signal: signal});
+        if (response.status === 204) { fallback.hidden = false; return; }
+        if (!response.ok || response.headers.get(tag) !== session) { return; }
+        source.innerHTML = await response.text();
+      } catch (_) { return; }
+      if (signal.aborted || doc !== assistant.contentDocument) { return; }
+      var actions = Array.from(source.querySelectorAll('[data-research-run]:not(:disabled)'));
+      if (!actions.length) { return; }
+      actions.forEach(function (button) {
+        var name = button.closest('[data-research-plugin]').querySelector('h3').textContent;
+        choices.add(new Option(name + ' — ' + button.textContent));
+      });
+      function pick() {
+        var button = actions[choices.selectedIndex];
+        var names = button.dataset.inputs.split(',');
+        var section = button.closest('[data-research-plugin]');
+        inputs.replaceChildren();
+        section.querySelectorAll('[data-research-field]').forEach(function (field) {
+          if (names.includes(field.dataset.researchField)) { inputs.append(field.closest('.field').cloneNode(true)); }
+        });
+      }
+      pick();
+      choices.addEventListener('change', pick, {signal: signal});
+      review.addEventListener('click', function () {
+        var button = actions[choices.selectedIndex];
+        var section = button.closest('[data-research-plugin]').cloneNode(true);
+        section.querySelectorAll('[data-research-run]').forEach(function (other) {
+          if (other.dataset.researchRun !== button.dataset.researchRun) { other.closest('p').remove(); }
+        });
+        reset(true);
+        back.textContent = 'Cancel and return to Assistant';
+        back.hidden = false;
+        content.append(section);
+        populate();
+        var values = Array.from(inputs.querySelectorAll('[data-research-field]'));
+        fields().forEach(function (field) {
+          var match = values.find(function (value) { return value.dataset.researchField === field.dataset.researchField; });
+          if (match) { field.value = match.value; }
+        });
+        pick();
+        show(true);
+        toolStrip.open(panel);
+        panel.querySelector('h2').focus();
+        state.textContent = 'Review the fields and destination. Nothing has been sent.';
+      }, {signal: signal});
+      proposal.hidden = false;
+    }
+    if (assistant) {
+      // A later direct search must never inherit an assisted dispatch.
+      panel.addEventListener('toolclosed', function () { if (!back.hidden) { discover(); } }, {signal: signal});
+      assistant.addEventListener('load', connectAssistant, {signal: signal});
+      connectAssistant();
+      back.addEventListener('click', function () {
+        discover();
+        toolStrip.open(assistant.closest('.tool-panel'));
+        var review = assistant.contentDocument.querySelector('[data-research-proposal] button');
+        (review || assistant).focus();
+      }, {signal: signal});
+    }
+    signal.addEventListener('abort', function () {
+      reset();
+      if (attached) {
+        var form = attached.querySelector('[data-research-proposal]');
+        form.hidden = true;
+        form.querySelector('[data-research-inputs]').replaceChildren();
+      }
+    });
+    provider.addEventListener('change', chooseProvider, {signal: signal});
+    action.addEventListener('change', chooseAction, {signal: signal});
+    content.addEventListener('input', clear, {signal: signal});
+    content.addEventListener('click', run, {signal: signal});
+    retry.addEventListener('click', discover, {signal: signal});
+    discover();
+  }
+
   function productPanels(root) {
     var compact = matchMedia(COMPACT_QUERY);
     var narrow = matchMedia(NARROW_QUERY);
@@ -865,6 +1213,16 @@
   if (frame) {
     var session = frame.dataset.sessionTag;
     delete frame.dataset.sessionTag;
+    setupResearch(session);
+    var editor = document.getElementById('draft-editor');
+    if (editor) {
+      editor.addEventListener('draft-lock', function () { if (researchView) { researchView.abort(); } });
+      editor.addEventListener('draft-unlock', function (event) { if (event.detail) { setupResearch(event.detail); } });
+    }
+    window.addEventListener('pagehide', function () { if (researchView) { researchView.abort(); } });
+  }
+  // Draft owns the editor lifetime and its unsaved-work prompt.
+  if (frame && !document.getElementById("draft-editor")) {
     var paths = new Set(['/app/', '/app/search', '/app/share', '/app/share/sent', '/app/sign', '/app/sign/drafts', '/app/sign/records', '/app/convert', '/app/capture', '/app/admin', '/app/settings', '/app/profile']);
     var retained = new Map();
     var current = location.pathname;
@@ -969,6 +1327,7 @@
       dialog.showModal();
     }
     function leave(path) {
+      if (researchView) { researchView.abort(); }
       requested = null;
       releasePreview();
       retained.clear();
@@ -1042,7 +1401,9 @@
         rail.replaceChildren(...Array.from(nextRail.children).map(function (child) { return document.importNode(child, true); }));
         railState = setupRail();
         if (toolStrip) {
+          if (researchView) { researchView.abort(); }
           toolStrip.refreshAppTools(view);
+          setupResearch(session);
           toolStrip.showItemTools(main);
         }
         if (push && path !== location.pathname) { history.pushState(null, '', path); }

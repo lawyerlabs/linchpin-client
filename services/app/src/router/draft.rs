@@ -9,7 +9,7 @@
 mod case;
 mod editor;
 mod form;
-mod research;
+pub(super) mod research;
 mod templates;
 
 use super::icons::counted_heading;
@@ -336,6 +336,7 @@ impl Staff {
         };
         draft.menu.set(&tag, Some(true));
         shell.draft = true;
+        shell.tag = Some(tag);
         let plugins = Client::new(s, session.clone());
         Ok(Self {
             draft,

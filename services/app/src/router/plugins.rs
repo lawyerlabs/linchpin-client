@@ -1707,7 +1707,14 @@ async fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review
         InstallState::Unknown => "Unknown state.",
     };
     let about = match &detail.manifest {
-        Shown::Plugin(manifest) => plugin_about(detail, manifest),
+        Shown::Plugin(manifest) => {
+            let placement = if super::research::approved(package, digest) {
+                "<dt>Placement</dt><dd>Research throughout the staff app, including citation insertion in Draft, and the Plugins page.</dd>"
+            } else {
+                ""
+            };
+            format!("{placement}{}", plugin_about(detail, manifest))
+        }
         Shown::App(_) => review.app.map_or(String::new(), app_about),
     };
     let next = if detail.uninstall_pending {

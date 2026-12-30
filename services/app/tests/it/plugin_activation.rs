@@ -67,7 +67,7 @@ impl Activation {
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
             manage: AtomicBool::new(true),
-            destination: AtomicBool::new(true),
+            destination: Mutex::new(Some(DESTINATION)),
             reply: Mutex::new(Some((200, card().to_string()))),
             requests: Mutex::default(),
         });
