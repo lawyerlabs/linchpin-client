@@ -688,25 +688,32 @@ def prepare_backend(name):
     if not token.is_file():
         write(token, os.urandom(32).hex().encode())
     renew_certificate(PLUGINS / f"{name}-tls", name, f"{name}-proxy")
+    return backend_settings(name)
+
+
+def backend_settings(name):
     return {"destination": f"https://{name}-proxy:8443/v2/action",
-            "credential_file": f"/instance/config/{name}/{token.name}",
+            "credential_file": f"/instance/config/{name}/token",
             "ca_file": "/instance/config/ca.pem"}
 
 
 def configure_legalx(wanted):
-    """Add the LegalX backend, or remove it after compose.legalx.yaml is gone. Keep the entry of an operator."""
+    """Use hosted LegalX unless a local overlay or operator settings take precedence."""
     package, mount = "firm.legalx", "/instance/legalx-key"
     backends, mounts = dict(wanted["backends"]), dict(wanted.get("key_mounts", {}))
+    generated = backends.get(package) == backend_settings(LEGALX) and mounts.get(package) == mount
+    wanted.pop("hosted_legalx", None)
+    if not generated and (package in backends or package in mounts):
+        return
     if has_legalx():
-        entry = prepare_backend(LEGALX)
-        if package not in backends:
-            backends[package], mounts[package] = entry, mount
-    elif mounts.get(package) == mount:
-        # The plugin service does not start if this folder is not in the stack.
-        del mounts[package]
-        backends.pop(package, None)
-    if (backends, mounts) != (wanted["backends"], wanted.get("key_mounts", {})):
-        wanted["backends"], wanted["key_mounts"] = backends, mounts
+        backends[package], mounts[package] = prepare_backend(LEGALX), mount
+    else:
+        wanted["hosted_legalx"] = True
+        if not generated:
+            return
+        # The overlay is gone. Drop only the pair that setup wrote, leaving the vault alone.
+        del backends[package], mounts[package]
+    wanted["backends"], wanted["key_mounts"] = backends, mounts
 
 
 def shared_credential(name, *folders):

@@ -1,5 +1,5 @@
-# Adds the backend of the LegalX plugin to the guided stack. It is optional, because its image is private.
-# To add it, see "Use the LegalX plugin" in DESKTOP.md. Apply after compose.desktop.yaml.
+# Legacy local LegalX backend. Apply after compose.desktop.yaml only for existing local installations.
+# See "Move from the local LegalX backend" in DESKTOP.md for the hosted alternative.
 x-legalx: &legalx
   user: "${RUN_UID:?set RUN_UID}:${RUN_GID:?set RUN_GID}"
   read_only: true
