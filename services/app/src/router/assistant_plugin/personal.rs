@@ -366,6 +366,17 @@ fn connection_controls(models: &[String], endpoint: &str, provider: &str, key: &
     )
 }
 
+fn limit_form(value: &str) -> String {
+    form(
+        &format!(
+            r#"<label>Personal spending limit (USD) <input name="limit" inputmode="decimal" maxlength="30" aria-describedby="limit-help" value="{}"></label>"#,
+            html_escape(value)
+        ),
+        "set_limit",
+        Button::soft("Save limit"),
+    )
+}
+
 fn spending(u: &Usage) -> String {
     let rows = [
         ("Settled", dollars(u.settled_nusd)),
@@ -376,11 +387,7 @@ fn spending(u: &Usage) -> String {
         ("Firm limit", u.firm_limit_nusd.map_or_else(|| "Not configured".into(), dollars)),
     ];
     let amounts = table("usage", &[Column::Name("Measure"), Column::Fact("Value")], rows.map(|(label, value)| vec![label.into(), value]));
-    let save = form(
-        r#"<label>Personal spending limit (USD) <input name="limit" inputmode="decimal" maxlength="30" aria-describedby="limit-help"></label>"#,
-        "set_limit",
-        Button::soft("Save limit"),
-    );
+    let save = limit_form("");
     format!(
         r#"{amounts}<p id="limit-help">Enter zero to pause spending. Leave the limit blank to use the firm limit.</p>{save}
         <details class="reveal"><summary>How spending is calculated</summary>
@@ -420,7 +427,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
     });
     let usage = usage.map_or_else(|| "<p>Usage is unavailable.</p>".to_owned(), spending);
     format!(
-        r#"<h1>My AI connections</h1><p>Choose a connection for Assistant. Adding one selects it and starts a new chat. Your provider may charge you for use. Saving a connection does not test it.</p>
+        r#"<h1>My AI connections</h1><p>Choose a connection for Assistant. Adding or switching connections or models ends your temporary chats. Saved conversations stay with their original model. Your provider may charge you for use. Saving a connection does not test it.</p>
         <h2 id="saved-connections">Saved connections</h2>{profiles}
         {discovered}{choices}<h2 id="usage">Usage and spending</h2>{usage}"#
     )
@@ -569,7 +576,12 @@ async fn change(
             }
             "set_limit" if input.endpoint_id.is_none() && input.model.is_none() && input.profile_id.is_none() && secret.is_empty() => {
                 let raw = input.limit.as_deref().ok_or(Code::BAD_REQUEST)?.trim();
-                let limit_nusd = if raw.is_empty() { None } else { Some(parse_dollars(raw).ok_or(Code::BAD_REQUEST)?) };
+                let limit_nusd = if raw.is_empty() { None } else if let Some(limit) = parse_dollars(raw) { Some(limit) } else {
+                    let correction = format!(r#"<h1>Personal spending limit</h1><p id="limit-help" role="alert">Enter a non-negative USD amount with up to nine decimal places, or leave blank for the firm limit.</p>{}<a href="{PAGE}">Cancel</a>"#, limit_form(raw));
+                    let mut response = render_settings(&state, &gateway, &headers, &staff, &correction).await?;
+                    *response.status_mut() = Code::BAD_REQUEST;
+                    return Ok(response);
+                };
                 let value: Updated = call(&state, &gateway, &headers, &staff, Action::SetLimit { limit_nusd }).await?;
                 if !value.updated || value.profile_id.as_deref().is_some_and(|id| !profile_id(id)) { return Err(Code::BAD_GATEWAY); }
                 redirect(PAGE)

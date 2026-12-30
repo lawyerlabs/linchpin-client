@@ -583,8 +583,15 @@ async fn personal_ai_connections() {
     assert!(page.find("OpenRouter").unwrap() < page.find("Custom endpoint").unwrap());
     assert_eq!(page.matches("type=\"password\"").count(), 1);
     assert!(page.contains("Usage and spending") && page.contains("USD 1.20") && !page.contains("1.200000000") && page.contains("Firm limit"));
+    let (status, correction) = ask(&app, "/app/settings/ai", "action=set_limit&limit=-2%22%3C", &origin).await;
+    assert_eq!(status, 400);
+    assert!(correction.contains("-2&quot;&lt;"));
+    for (raw, expected) in [("0", json!(0)), ("", json!(null))] {
+        assert_eq!(ask(&app, "/app/settings/ai", &format!("action=set_limit&limit={raw}"), &origin).await.0, 303);
+        assert_eq!(calls.lock().unwrap().last().unwrap()["action"]["limit_nusd"], expected);
+    }
     assert_eq!(ask(&app, "/app/settings/ai", "action=set_limit&limit=1.25", &origin).await.0, 303);
-    assert_eq!(calls.lock().unwrap().iter().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
+    assert_eq!(calls.lock().unwrap().iter().rev().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 200);
     bad_models.store(true, Ordering::SeqCst);
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 502);

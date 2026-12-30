@@ -35,6 +35,29 @@ pub(crate) struct Policy {
     pub rules: Rules,
 }
 
+pub(super) fn parse(fields: url::form_urlencoded::Parse<'_>) -> Option<Rules> {
+    let mut fields = fields.into_owned().peekable();
+    let mut rule = |name: &str| {
+        let (key, value) = fields.next()?;
+        if key != name || (value != "off" && !revision(&value)) {
+            return None;
+        }
+        let default = (value != "off").then_some(value);
+        let mut alternatives = Vec::new();
+        let allow = format!("{name}_allow");
+        while let Some((_, id)) = fields.next_if(|(key, _)| key == &allow) {
+            if default.is_none() || !revision(&id) || alternatives.contains(&id) {
+                return None;
+            }
+            alternatives.push(id);
+        }
+        alternatives.retain(|id| Some(id) != default.as_ref());
+        (alternatives.len() <= 16).then_some(Rule { default, alternatives })
+    };
+    let rules = Rules { general: rule("general")?, research: rule("research")?, writer: rule("writer")? };
+    (fields.next()? == ("confirm".into(), "yes".into()) && fields.next().is_none()).then_some(rules)
+}
+
 impl Model {
     pub fn label(&self) -> String {
         html_escape(&format!("{} · {}", self.provider, self.name))
@@ -112,7 +135,7 @@ impl Policy {
         let current = &self.revision;
         body += &format!(
             r#"<form method="post" action="/app/admin/ai/configure" data-guard><input type="hidden" name="kind" value="set_task_policy"><input type="hidden" name="current" value="{current}">{tasks}
-        <p>Staff can choose only the default and selected alternatives. Research requires a local model. Changing a task never grants access to more tools or documents.</p>
+        <p>Select up to 16 alternatives per task. Clear alternatives before turning a task off. Research requires a local model. Changing a task never grants access to more tools or documents.</p>
         <p><label><input type="checkbox" required name="confirm" value="yes"> Apply to new conversations. Removing approval blocks further replies on that model.</label></p>
         <div class="product-actions">{save} <a href="/app/admin/ai">Cancel</a></div></form>"#
         );

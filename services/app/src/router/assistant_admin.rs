@@ -78,6 +78,10 @@ impl AssistantAdminGateway {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Action {
+    SetTaskPolicy {
+        current: String,
+        rules: tasks::Rules,
+    },
     SelectModel {
         current: String,
         model: String,
@@ -167,6 +171,14 @@ pub(super) fn change(body: &[u8]) -> Option<Action> {
     let mut fields = url::form_urlencoded::parse(body);
     let mut next = |name: &str| fields.next().filter(|(key, _)| key == name).map(|(_, v)| v.into_owned());
     let action = match next("kind")?.as_str() {
+        "set_task_policy" => {
+            let current = next("current")?;
+            if !revision(&current) {
+                return None;
+            }
+            return tasks::parse(fields).map(|rules| Action::SetTaskPolicy { current, rules });
+        }
+        _ if body.len() > 512 => return None,
         "review_disconnect" => Action::Summary { review_disconnect: true },
         "select_model" => {
             let current = next("current")?;
@@ -240,7 +252,7 @@ impl Integration {
                     StatusCode::FORBIDDEN => Message::bad("AI management access is required."),
                     _ => Message::bad("AI management is unavailable. Try again later."),
                 };
-                (code, notice.focused().to_string())
+                (code, format!(r#"{}<a href="/app/admin/ai">Reload Firm AI</a>"#, notice.focused()))
             }
         }
     }
@@ -276,7 +288,7 @@ async fn request(
         Action::LocalTest => AiOperation::TestModel,
         Action::Connect { .. } => AiOperation::ConnectProvider,
         Action::Disconnect { .. } => AiOperation::DisconnectProvider,
-        Action::SelectModel { .. } => AiOperation::UpdateModel,
+        Action::SetTaskPolicy { .. } | Action::SelectModel { .. } => AiOperation::UpdateModel,
     };
     let session = Secret::from_string(token.to_owned());
     let actor = staff.to_owned();
@@ -321,8 +333,8 @@ async fn request(
     reply
 }
 
-fn test_form() -> String {
-    let test = Button::soft("Test local model").submit();
+fn test_form(primary: bool) -> String {
+    let test = if primary { Button::main("Test local model") } else { Button::soft("Test local model") }.submit();
     format!(r#"<form method="post" action="{TEST_PATH}">{test}</form>"#)
 }
 
@@ -336,7 +348,7 @@ fn parse(action: Action, bytes: &[u8]) -> Result<String, StatusCode> {
             }
             summary.render()
         }
-        Action::SelectModel { .. } | Action::Connect { .. } | Action::Disconnect { .. } => {
+        Action::SetTaskPolicy { .. } | Action::SelectModel { .. } | Action::Connect { .. } | Action::Disconnect { .. } => {
             if serde_json::from_slice::<serde_json::Value>(bytes).map_err(bad)? != serde_json::json!({"updated":true}) {
                 return Err(StatusCode::BAD_GATEWAY);
             }
@@ -372,7 +384,7 @@ impl Summary {
             } else {
                 "The test sends fixed text to the saved model. Changing models ends active conversations."
             };
-            body.push_str(&format!(r#"<div class="product-actions">{status}{selector}{}</div><p>{help}</p>"#, test_form()));
+            body.push_str(&format!(r#"<div class="product-actions">{status}{selector}{}</div><p>{help}</p>"#, test_form(self.tasks.is_none())));
         } else {
             body.push_str(&state_html("No local model is configured", Icon::Info, Tone::Plain));
         }
