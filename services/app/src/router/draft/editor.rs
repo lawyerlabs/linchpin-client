@@ -39,6 +39,7 @@ const PERSON: &str = "x-linchpin-person";
 #[derive(Deserialize)]
 pub(super) struct OpenDocument {
     pub document: Draft,
+    pub firm_template: Option<templates::DocumentTemplate>,
     /// The values that this document has of its case.
     pub proceeding: Values,
     details: Values,
@@ -121,6 +122,7 @@ async fn with_version(draft: &Arc<DraftState>, token: &str, id: &str, version: O
         let old: OpenVersion = call(draft, token, "documents/versions/read", &json!({"id": id, "version": version})).await?;
         open = OpenDocument {
             document: open.document,
+            firm_template: open.firm_template,
             proceeding: old.proceeding,
             details: old.details,
             kept: old.kept,

@@ -127,7 +127,12 @@ impl ShareForward for Wire {
             }
         }
         if self.world.lock().unwrap().firm_edited {
-            let (status, reply) = if request.path.ends_with("/templates/read") {
+            let (status, reply) = if request.path.ends_with("/documents/read") {
+                let manifest: Value =
+                    serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
+                let id = body["id"].as_str().unwrap();
+                (200, json!({"document": {"template": format!("firm-{id}")}, "firm_template": {"id": id, "groups": manifest["groups"]}}))
+            } else if request.path.ends_with("/templates/read") {
                 let manifest: Value =
                     serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
                 (200, json!({"name": "Synthetic", "published_at": "now", "groups": manifest["groups"], "sections": [], "docx": ""}))
@@ -215,6 +220,7 @@ async fn firm_apply_requires_explicit_confirmation_to_replace_edited_fields() {
     assert_eq!(accepted.status, StatusCode::OK);
     assert_eq!(desk.calls("documents/apply")[1]["replace_edited"], true);
     assert_eq!(desk.api("apply", person, FORM, format!("{body}&replace_edited=no")).await.status, StatusCode::BAD_REQUEST);
+    assert!(desk.calls("templates/read").is_empty(), "the document supplies its own template fields even after removal");
 }
 
 #[tokio::test]

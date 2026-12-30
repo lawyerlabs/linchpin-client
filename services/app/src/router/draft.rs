@@ -70,6 +70,8 @@ pub fn routes() -> Router<AppState> {
         .route("/app/draft/templates/import", post(templates::import).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))
         .route("/app/draft/templates/review", post(templates::review).layer(small()))
         .route("/app/draft/templates/publish", post(templates::publish).layer(small()))
+        .route("/app/draft/templates/lifecycle", post(templates::lifecycle).layer(small()))
+        .route("/app/draft/templates/lifecycle/confirm", post(templates::lifecycle_confirm).layer(small()))
         .route("/app/draft/templates/download", post(templates::download).layer(small()))
         .route("/app/draft/api/{call}", post(editor::api).layer(DefaultBodyLimit::max(MAX_DOCUMENT_REQUEST)))
 }

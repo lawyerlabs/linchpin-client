@@ -41,6 +41,10 @@ pub(super) struct Listed {
     pub name: String,
     imported_at: String,
     pub published_at: Option<String>,
+    version: Option<u32>,
+    withdrawn_at: Option<String>,
+    #[serde(default)]
+    can_replace: bool,
 }
 
 /// What a person can see of the templates of the firm.
@@ -69,9 +73,18 @@ struct Section {
 struct Opened {
     name: String,
     published_at: Option<String>,
+    version: Option<u32>,
+    withdrawn_at: Option<String>,
     groups: Vec<Group>,
     sections: Vec<Section>,
     docx: String,
+}
+
+/// The immutable template of a document, returned with its authorized read.
+#[derive(Deserialize)]
+pub(super) struct DocumentTemplate {
+    id: String,
+    groups: Vec<Group>,
 }
 
 pub(super) async fn listing(draft: &Arc<DraftState>, token: &str, person: &str) -> Result<Listing, Fail> {
@@ -91,8 +104,11 @@ pub(super) async fn choices(staff: &Staff) -> String {
     let rows: String = listing
         .templates
         .iter()
-        .filter(|t| t.published_at.is_some())
-        .map(|t| format!("<li>{}</li>", Button::link(&t.name).sends("template", &format!("{PREFIX}{}", t.id))))
+        .filter(|t| t.published_at.is_some() && t.withdrawn_at.is_none())
+        .map(|t| {
+            let name = t.version.map_or_else(|| t.name.clone(), |version| format!("{} — version {version}", t.name));
+            format!("<li>{}</li>", Button::link(&name).sends("template", &format!("{PREFIX}{}", t.id)))
+        })
         .collect();
     if rows.is_empty() { rows } else { format!("<h2>Firm templates</h2><ul class=\"settings-list draft-kinds\">{rows}</ul>") }
 }
@@ -116,11 +132,19 @@ async fn list_page(staff: &Staff, status: StatusCode, said: &str) -> Page {
         .templates
         .iter()
         .map(|t| {
-            let state = if t.published_at.is_some() { "Published" } else { "Waiting for review" };
+            let state = if t.withdrawn_at.is_some() {
+                "Withdrawn"
+            } else if t.published_at.is_some() {
+                "Published"
+            } else {
+                "Waiting for review"
+            };
             let read = if t.published_at.is_some() { "Read" } else { "Review" };
-            let open = Button::soft(read).submit().named(&format!("{read}: {}", t.name));
+            let version = t.version.map_or_else(String::new, |v| format!(", version {v}"));
+            let open = Button::soft(read).submit().named(&format!("{read}: {}{version}", t.name));
             vec![
                 html_escape(&t.name),
+                t.version.map_or_else(|| "—".to_owned(), |version| version.to_string()),
                 when(&t.imported_at),
                 form::fact(state),
                 format!("<form method=\"post\" action=\"{LIST}/review\">{}{open}</form>", hidden("id", &t.id)),
@@ -130,7 +154,11 @@ async fn list_page(staff: &Staff, status: StatusCode, said: &str) -> Page {
     main += &if rows.is_empty() {
         empty("There are no firm templates.")
     } else {
-        table("list-h", &[Column::Name("Template"), Column::Detail("Imported"), Column::State("State"), Column::Actions("Actions")], rows)
+        table(
+            "list-h",
+            &[Column::Name("Template"), Column::Detail("Version"), Column::Detail("Imported"), Column::State("State"), Column::Actions("Actions")],
+            rows,
+        )
     };
     if publisher && staff.active {
         main += "<p><a href=\"/app/draft/templates/new\">New template</a></p>";
@@ -239,34 +267,148 @@ async fn review_page(staff: &Staff, id: &str, said: &str) -> Page {
             format!("<h3>{}</h3><ul>{rows}</ul>", html_escape(&group.label))
         })
         .collect();
-    let publish = match &open.published_at {
-        Some(at) => format!("<p>Published {}. All Draft staff can use it.</p>", when(at)),
-        None if staff.active => format!(
-            "<form method=\"post\" action=\"{LIST}/publish\">{}<p>After you publish it, all Draft staff can use it. You cannot withdraw it yet.</p><p>{}</p></form>",
-            hidden("id", id),
-            Button::main("Publish").submit()
+    let listing = listing(&staff.draft, &staff.token, &staff.person).await.map_err(|fail| staff.fail(&fail))?;
+    let publish = match (&open.published_at, &open.withdrawn_at) {
+        (Some(_), Some(_)) => format!(
+            "<p>Version {} is withdrawn. Staff can still use documents already made from it.</p>",
+            open.version.map_or_else(|| "unknown".to_owned(), |v| v.to_string())
         ),
-        None => alert(super::EXPIRED),
+        (Some(at), None) => format!(
+            "<p>Version {} was published {}. All Draft staff can use it.</p>",
+            open.version.map_or_else(|| "unknown".to_owned(), |v| v.to_string()),
+            when(at)
+        ),
+        (None, _) if staff.active && listing.publisher => {
+            let options: String = listing
+                .templates
+                .iter()
+                .filter(|t| t.can_replace && t.id != id)
+                .map(|t| {
+                    format!(
+                        "<option value=\"{}\">{} — version {}</option>",
+                        html_escape(&t.id),
+                        html_escape(&t.name),
+                        t.version.map_or_else(|| "unknown".to_owned(), |v| v.to_string())
+                    )
+                })
+                .collect();
+            format!(
+                "<form method=\"post\" action=\"{LIST}/publish\">{}<p><label for=\"replace-template\">Publish as</label><select id=\"replace-template\" name=\"replaces\"><option value=\"\">A new template</option>{options}</select></p><p>After you publish it, all Draft staff can use it.</p><p>{}</p></form>",
+                hidden("id", id),
+                Button::main("Publish").submit()
+            )
+        }
+        (None, _) if !listing.publisher => String::new(),
+        (None, _) => alert(super::EXPIRED),
+    };
+    let lifecycle = if staff.active && listing.publisher {
+        let action = if open.published_at.is_some() && open.withdrawn_at.is_none() { "withdraw" } else { "delete" };
+        let label = if action == "withdraw" { "Withdraw" } else { "Delete" };
+        format!(
+            "<form method=\"post\" action=\"{LIST}/lifecycle\">{}{}<p>{}</p></form>",
+            hidden("id", id),
+            hidden("action", action),
+            Button::soft(label).submit()
+        )
+    } else {
+        String::new()
     };
     let download =
         format!("<form method=\"post\" action=\"{LIST}/download\">{}<p>{}</p></form>", hidden("id", id), Button::soft("Download Word").submit());
     let main = format!(
         "<h1>{}</h1>{said}<p>Read the text. Fields are marked. This view does not show numbering, pictures or layout. Download the Word file to check them.</p>\
-         {download}{sections}<h2>Fields</h2>{groups}{publish}<p><a href=\"{LIST}\">Back to Firm templates</a></p>",
+         {download}{sections}<h2>Fields</h2>{groups}{publish}{lifecycle}<p><a href=\"{LIST}\">Back to Firm templates</a></p>",
         html_escape(&open.name)
     );
     Ok(staff.respond(StatusCode::OK, &main))
 }
 
-pub(super) async fn publish(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<Which>) -> Page {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Publish {
+    id: String,
+    replaces: Option<String>,
+}
+
+pub(super) async fn publish(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<Publish>) -> Page {
     let staff = Staff::open(&s, &headers, true).await?;
     staff.need_licence()?;
     if !super::valid_id(&body.id) {
         return Err(staff.bad());
     }
-    match staff.call::<Value>("templates/publish", json!({"caller": staff.person, "id": body.id})).await {
+    let replaces = body.replaces.as_deref().filter(|id| !id.is_empty());
+    if replaces.is_some_and(|id| !super::valid_id(id)) {
+        return Err(staff.bad());
+    }
+    let mut request = json!({"caller": staff.person, "id": body.id});
+    if let Some(replaces) = replaces {
+        request["replaces"] = json!(replaces);
+    }
+    match staff.call::<Value>("templates/publish", request).await {
         Ok(_) => list_page(&staff, StatusCode::OK, &note("The template is published.")).await,
         Err(fail) if fail.is("conflict") => list_page(&staff, StatusCode::CONFLICT, &alert("This template is already published.")).await,
+        Err(fail) => Err(staff.fail(&fail)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Lifecycle {
+    id: String,
+    action: String,
+    confirm: Option<String>,
+}
+
+pub(super) async fn lifecycle(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<Lifecycle>) -> Page {
+    let staff = Staff::open(&s, &headers, true).await?;
+    staff.need_licence()?;
+    if !matches!(body.action.as_str(), "withdraw" | "delete") || body.confirm.is_some() {
+        return Err(staff.bad());
+    }
+    let list = listing(&staff.draft, &staff.token, &staff.person).await.map_err(|e| staff.fail(&e))?;
+    if !list.publisher {
+        return Err(staff.stop(StatusCode::FORBIDDEN, "Only a person who publishes templates can do this."));
+    }
+    let open = opened_for(&staff, &body.id).await?;
+    let (label, explanation) = if body.action == "withdraw" {
+        ("Withdraw", "Staff cannot start new documents from this version. Existing documents keep it.")
+    } else {
+        ("Delete", "This removes the template from the list. Existing documents keep their recorded version.")
+    };
+    let subject = format!("draft-template-{}", body.action);
+    let token = super::confirm::mint_confirm(&subject, &staff.person, &body.id, &staff.session)
+        .ok_or_else(|| staff.stop(StatusCode::SERVICE_UNAVAILABLE, "Linchpin cannot start this step. Try again."))?;
+    let fields = format!("{}{}", hidden("id", &body.id), hidden("action", &body.action));
+    let main = format!(
+        "<h1>{label} template</h1><p>{label} <strong>{}</strong>?</p><p>{explanation}</p>{}",
+        html_escape(&open.name),
+        super::confirm::confirm_form("/app/draft/templates/lifecycle/confirm", &fields, &token, label, LIST)
+    );
+    Ok(staff.respond(StatusCode::OK, &main))
+}
+
+pub(super) async fn lifecycle_confirm(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<Lifecycle>) -> Page {
+    let staff = Staff::open(&s, &headers, true).await?;
+    staff.need_licence()?;
+    if !super::valid_id(&body.id) || !matches!(body.action.as_str(), "withdraw" | "delete") {
+        return Err(staff.bad());
+    }
+    let subject = format!("draft-template-{}", body.action);
+    if !super::confirm::spend_confirm(body.confirm.as_deref().unwrap_or_default(), &subject, &staff.person, &body.id, &staff.session) {
+        return Err(staff.stop(StatusCode::CONFLICT, "This confirmation expired or was already used. Nothing was changed by this request."));
+    }
+    match staff.call::<Value>(&format!("templates/{}", body.action), json!({"caller": staff.person, "id": body.id})).await {
+        Ok(_) => {
+            list_page(
+                &staff,
+                StatusCode::OK,
+                &note(if body.action == "withdraw" { "The template is withdrawn." } else { "The template is deleted." }),
+            )
+            .await
+        }
+        Err(fail) if fail.is("conflict") => {
+            list_page(&staff, StatusCode::CONFLICT, &alert("The template changed. Look at the list before trying again.")).await
+        }
         Err(fail) => Err(staff.fail(&fail)),
     }
 }
@@ -297,9 +439,13 @@ const NO_CASE: &str = "<p class=\"muted\">A document from a firm template has no
 /// The Case tab and the To finish view of a document from a firm template.
 pub(super) async fn panels(draft: &Arc<DraftState>, token: &str, person: &str, open: &OpenDocument, read_only: bool) -> (String, String) {
     let id = open.document.template.strip_prefix(PREFIX).unwrap_or_default();
-    let details = match opened(draft, token, person, id).await {
-        Ok(template) => details(draft, &template.groups, open.details(), None, read_only),
-        Err(fail) => format!("<p>{}</p>", html_escape(&fail.explain(draft, None).1)),
+    let details = if let Some(template) = open.firm_template.as_ref().filter(|t| t.id == id) {
+        details(draft, &template.groups, open.details(), None, read_only)
+    } else {
+        match opened(draft, token, person, id).await {
+            Ok(template) => details(draft, &template.groups, open.details(), None, read_only),
+            Err(fail) => format!("<p>{}</p>", html_escape(&fail.explain(draft, None).1)),
+        }
     };
     (NO_CASE.to_owned(), details)
 }
@@ -364,10 +510,39 @@ fn answer(status: StatusCode, body: &Value) -> Response {
 
 async fn submitted(caller: &editor::Call, template: &str, pairs: Vec<(String, String)>) -> Result<Sent, Box<Response>> {
     let bad = || Box::new(api_error(StatusCode::BAD_REQUEST, "invalid_input"));
-    let id = template.strip_prefix(PREFIX).filter(|id| super::valid_id(id)).ok_or_else(bad)?;
-    let open = opened(&caller.draft, &caller.token, &caller.person, id).await.map_err(|fail| Box::new(editor::failed(&caller.draft, None, &fail)))?;
-    let (details, controls) = form::read_own(pairs, &open.groups, &editor::CONTROLS).ok_or_else(bad)?;
-    Ok(Sent { groups: open.groups, values: Entered { details, ..Entered::default() }, controls })
+    let template_id = template.strip_prefix(PREFIX).filter(|id| super::valid_id(id)).ok_or_else(bad)?;
+    let mut ids = pairs.iter().filter(|(name, _)| name == "id").map(|(_, id)| id.as_str());
+    let id = ids.next().filter(|id| super::valid_id(id)).ok_or_else(bad)?;
+    if ids.next().is_some() {
+        return Err(bad());
+    }
+    #[derive(Deserialize)]
+    struct DocumentRef {
+        template: String,
+    }
+    #[derive(Deserialize)]
+    struct Read {
+        document: DocumentRef,
+        firm_template: Option<DocumentTemplate>,
+    }
+    let read: Read = call(&caller.draft, &caller.token, "documents/read", &json!({"id": id}))
+        .await
+        .map_err(|fail| Box::new(editor::failed(&caller.draft, None, &fail)))?;
+    if read.document.template != template {
+        return Err(bad());
+    }
+    let groups = match read.firm_template {
+        Some(firm) if firm.id == template_id => firm.groups,
+        Some(_) => return Err(bad()),
+        None => {
+            opened(&caller.draft, &caller.token, &caller.person, template_id)
+                .await
+                .map_err(|fail| Box::new(editor::failed(&caller.draft, None, &fail)))?
+                .groups
+        }
+    };
+    let (details, controls) = form::read_own(pairs, &groups, &editor::CONTROLS).ok_or_else(bad)?;
+    Ok(Sent { groups, values: Entered { details, ..Entered::default() }, controls })
 }
 
 /// Shows the fields again after a button in a list, or after a choice.
