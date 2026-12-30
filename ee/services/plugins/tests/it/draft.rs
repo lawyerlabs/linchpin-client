@@ -227,7 +227,7 @@ async fn empty_app_keys_and_bad_signature_give_no_access() {
     for i in 0..32 {
         c[i] = u8::from_str_radix(&CRED_HEX[i * 2..i * 2 + 2], 16).unwrap();
     }
-    assert_eq!(empty.app_access(AppPlugin::Draft, &c, STAFF).unwrap()["access"], false);
+    assert_eq!(empty.app_access(AppPlugin::Draft, &c, STAFF, false).unwrap()["access"], false);
     let raw = manifest("1.0.0");
     *f.flags.draft_shipped.lock().unwrap() = Some((raw, [7u8; 64]));
     assert_eq!(ask(&f, STAFF).await["access"], false);

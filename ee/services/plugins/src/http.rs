@@ -157,7 +157,14 @@ async fn app_access(State(service): State<Arc<Service>>, Path(app): Path<String>
         if access.staff.len() != 32 || !access.staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }
-        service.app_access(named(&app)?, &credential, &access.staff).map(|result| reply(200, result))
+        service
+            .app_access(
+                named(&app)?,
+                &credential,
+                &access.staff,
+                single_header(&parts.headers, HeaderName::from_static("x-linchpin-draft-templates")) == Some("1"),
+            )
+            .map(|result| reply(200, result))
     })
     .await
 }
