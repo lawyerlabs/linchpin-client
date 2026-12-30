@@ -686,7 +686,8 @@ async fn personal_ai_connections() {
     assert_eq!(headers[header::LOCATION], "/app/settings/ai");
     assert!(!headers.contains_key(header::SET_COOKIE));
     let (_, _, page) = request(&app, "GET", "/app/settings/ai", &base_cookie, "", &origin).await;
-    assert!(page.contains("Use OpenRouter model") && page.contains("vendor/model-b"));
+    assert!(page.contains("Change model") && page.contains("vendor/model-b"));
+    assert!(!page.contains("Sign in with OpenRouter") && !page.contains(r#"<option value="vendor/model-b""#));
     // A package revoked during the provider exchange must prevent the commit.
     *actor.0.lock().unwrap() = "22222222222222222222222222222222".into();
     let (status, headers, _) =

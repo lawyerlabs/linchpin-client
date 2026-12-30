@@ -190,8 +190,8 @@ pub(crate) fn table(label: &str, columns: &[Column], rows: impl IntoIterator<Ite
 
 /// A list where **Edit** in a row opens the fields of the item below that row. The fields are in the page also when
 /// they are closed, so a form around the list sends all of them.
-pub(crate) fn edit_table(label: &str, columns: &[Column], rows: impl IntoIterator<Item = (Vec<String>, Editor)>) -> String {
-    render(label, columns, rows.into_iter().map(|(cells, editor)| (cells, Some(editor))))
+pub(crate) fn edit_table<E: Into<Option<Editor>>>(label: &str, columns: &[Column], rows: impl IntoIterator<Item = (Vec<String>, E)>) -> String {
+    render(label, columns, rows.into_iter().map(|(cells, editor)| (cells, editor.into())))
 }
 
 pub(crate) struct Editor {
