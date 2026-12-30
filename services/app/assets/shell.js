@@ -202,7 +202,7 @@
     const listURL = new URL(form.action);
     if (listURL.origin !== location.origin || form.method !== 'post' || listURL.search ||
         !/^\/app\/(sign\/(drafts|records)|finance\/c\/[a-f0-9]{32}\/(invoices|bills|credit-notes|supplier-credits|contacts|matters|journal|payments|banking\/\d+))$/.test(listURL.pathname)) return;
-    const scope = form.dataset.listScope || form.closest('[data-session-tag]')?.dataset.sessionTag;
+    const scope = form.dataset.listScope || form.closest('[data-session-tag]')?.dataset.sessionTag || session;
     if (!scope) return;
     const results = form.parentElement.querySelector('[data-list-results]');
     const key = 'list:' + scope + ':' + form.action;
@@ -255,6 +255,20 @@
         const next = view.querySelector('[data-list-results]');
         const tag = view.querySelector('[data-list-scope]')?.dataset.listScope || reply.headers.get('X-Linchpin-Session-Tag');
         if (!reply.ok || !next || tag !== scope) {
+          if (tag !== scope) {
+            form.removeEventListener('change', schedule);
+            form.removeEventListener('input', schedule);
+            for (const el of fields) {
+              el.value = defaults.get(el);
+              if (el.hidden) el.dispatchEvent(new Event('change'));
+            }
+            render();
+            try { sessionStorage.removeItem(key); } catch (_) {}
+            form.inert = true;
+            notice.textContent = 'Access changed. Reload the page.';
+            results.replaceChildren();
+            return;
+          }
           results.replaceChildren();
           throw new Error();
         }
@@ -293,7 +307,9 @@
       saved = sessionStorage.getItem(key);
       sessionStorage.removeItem(key);
     } catch (_) {}
-    if (saved && (performance.getEntriesByType('navigation')[0]?.type === 'back_forward' || root !== document)) {
+    const previous = document.referrer && new URL(document.referrer);
+    const returning = previous && previous.origin === listURL.origin && previous.pathname.startsWith(listURL.pathname + '/');
+    if (saved && (returning || performance.getEntriesByType('navigation')[0]?.type === 'back_forward' || root !== document)) {
       const params = new URLSearchParams(saved);
       for (const el of fields) {
         el.value = params.get(el.name) || defaults.get(el);

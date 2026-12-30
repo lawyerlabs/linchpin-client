@@ -446,7 +446,7 @@ body > .message:not(:empty) { align-items: center; margin: 0; border-radius: 0; 
 }
 :where(textarea) { min-height: 6rem; resize: vertical; }
 :where(input:disabled, select:disabled, textarea:disabled) { opacity: .6; cursor: not-allowed; }
-:where(select) {
+:where(select, input[role=combobox]) {
   appearance: none;
   padding-inline-end: 2rem;
   --chevron: transparent calc(50% - 1px), currentColor calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px);
