@@ -38,9 +38,11 @@ signed limit.
 
 1. **Terms.** CAD $100 buys one year of Sign and Share for one deployment.
    The term starts at activation. Renewal is manual. Free and Paid both allow
-   at most ten active staff. Free allows 5 accepted Sign sends and 5
-   successful Share creations per deployment per UTC month; Paid removes
-   only those caps.
+   at most ten active staff. In hosted firm mode, a connected Free firm gets
+   ten accepted Sign sends per UTC calendar month. Single-firm Sign allows
+   five accepted sends per deployment per UTC month. The Share terms recorded
+   by this decision were five successful creations per deployment per UTC
+   month. Paid removes only the caps.
 2. **Term arithmetic.** Paid-through is the anchor UTC day plus N years.
    Feb 29 becomes Feb 28 in a year without it. `expires_at` is 00:00Z of the
    day after paid-through. An early renewal makes N+1 on the same anchor. A

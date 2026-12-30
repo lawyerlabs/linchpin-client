@@ -319,7 +319,7 @@ def run_case(browser, module_dir, scenario, evidence, port=0):
             page.locator("#sign-status").get_by_text("Send accepted", exact=False).wait_for()
             page.locator("#sign-mail-state").get_by_text("mail service accepted", exact=False).wait_for()
         elif scenario == "quota":
-            page.locator("#sign-status").get_by_text("rejected", exact=False).wait_for()
+            page.locator("#sign-status").get_by_text("Your firm has used its monthly Sign allowance.", exact=False).wait_for()
         else:
             page.locator("#sign-status").get_by_text("outcome is unknown", exact=False).wait_for()
             page.locator("#sign-check").click()
