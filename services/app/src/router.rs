@@ -698,8 +698,8 @@ async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
 async fn render_settings(s: &AppState, headers: &HeaderMap, token: String, is_admin: bool) -> Response {
     let firm = read_firm_name(s).await;
     let mut personal = Vec::new();
-    if assistant_plugin::personal_settings_available(&token) {
-        personal.push(("/app/settings/ai", "My AI connections", "Models and spending"));
+    if let Some(status) = assistant_plugin::personal_settings_status(&token) {
+        personal.push(("/app/settings/ai", "My AI connections", status));
     }
     if s.capture.is_some() {
         personal.push((capture::RETENTION_PAGE, "My recordings", "Audio retention"));

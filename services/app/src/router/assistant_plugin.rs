@@ -52,7 +52,7 @@ const TOOL: AppTool = AppTool {
 };
 
 tokio::task_local! { static AVAILABLE: String; }
-tokio::task_local! { static PERSONAL_AVAILABLE: bool; }
+tokio::task_local! { static PERSONAL_SETTINGS: (String, &'static str); }
 
 type Sessions = Mutex<HashMap<String, (Instant, String, u64, Arc<AsyncMutex<Thread>>)>>;
 
@@ -257,8 +257,8 @@ pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
     app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
 }
 
-pub(super) fn personal_settings_available(token: &str) -> bool {
-    PERSONAL_AVAILABLE.try_with(|value| *value).unwrap_or(false) && AVAILABLE.try_with(|tag| *tag == session_tag(token)).unwrap_or(false)
+pub(super) fn personal_settings_status(token: &str) -> Option<&'static str> {
+    PERSONAL_SETTINGS.try_with(|(tag, status)| (*tag == session_tag(token)).then_some(*status)).ok().flatten()
 }
 
 pub(super) fn placement(shell: &mut Shell, current: &str) {
@@ -283,19 +283,27 @@ pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<Assistant
         && !path.starts_with(PANEL)
         && !path.starts_with("/app/research");
     if (page || editor) && host_ok(headers, &state.expected_hostname) {
-        let availability = async {
-            let staff = admit_current(&state, headers, &gateway).await.ok()?;
-            let health = gateway.clone();
-            if !tokio::task::spawn_blocking(move || ready(&health)).await.ok()? {
-                return None;
-            }
-            Some(staff)
-        };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(750);
-        if let Ok(Some(staff)) = tokio::time::timeout_at(deadline, availability).await {
-            let personal = matches!(path, "/app/settings" | "/app/admin")
-                && tokio::time::timeout_at(deadline, personal::available(&state, &gateway, headers, &staff)).await.unwrap_or(false);
-            return AVAILABLE.scope(staff.shell_tag, PERSONAL_AVAILABLE.scope(personal, next.run(request))).await;
+        if let Ok(Ok(staff)) = tokio::time::timeout_at(deadline, admit_current(&state, headers, &gateway)).await {
+            let health = gateway.clone();
+            let healthy = matches!(tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || ready(&health))).await, Ok(Ok(true)));
+            // A service outage after admission must not hide the route to retry or enable the chat panel.
+            let status = if !matches!(path, "/app/settings" | "/app/admin") {
+                None
+            } else if !healthy {
+                Some("Unavailable · Retry")
+            } else {
+                match tokio::time::timeout_at(deadline, personal::available(&state, &gateway, headers, &staff)).await {
+                    Ok(Ok(true)) => Some("Models and spending"),
+                    Ok(Ok(false) | Err(StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED)) => None,
+                    _ => Some("Unavailable · Retry"),
+                }
+            };
+            let render = async { if healthy { AVAILABLE.scope(staff.shell_tag.clone(), next.run(request)).await } else { next.run(request).await } };
+            return match status {
+                Some(status) => PERSONAL_SETTINGS.scope((staff.shell_tag.clone(), status), render).await,
+                None => render.await,
+            };
         }
     }
     next.run(request).await

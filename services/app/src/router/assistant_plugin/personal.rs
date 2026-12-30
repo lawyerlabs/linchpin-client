@@ -219,8 +219,12 @@ impl Options {
     }
 }
 
-pub(super) async fn available(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff) -> bool {
-    call::<Options>(state, gateway, headers, staff, Action::Options).await.is_ok_and(|o| options_valid(&o) && o.visible())
+pub(super) async fn available(state: &AppState, gateway: &Arc<AssistantGateway>, headers: &HeaderMap, staff: &Staff) -> Result<bool, Code> {
+    let options: Options = call(state, gateway, headers, staff, Action::Options).await?;
+    if !options_valid(&options) {
+        return Err(Code::BAD_GATEWAY);
+    }
+    Ok(options.visible())
 }
 #[derive(Clone)]
 pub(super) struct PanelProfile {

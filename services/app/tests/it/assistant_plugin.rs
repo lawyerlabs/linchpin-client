@@ -611,6 +611,9 @@ async fn personal_ai_connections() {
     assert!(profiles_page.contains("model-a") && profiles_page.contains("model-b"));
     assert_eq!(ask(&app, "/app/settings/ai", &format!("action=select_profile&profile_id={}", "2".repeat(32)), &origin).await.0, 303);
     options_down.store(true, Ordering::SeqCst);
+    let (_, settings) = ask(&app, "/app/settings", "", &origin).await;
+    assert!(settings.contains("My AI connections") && settings.contains("Unavailable · Retry"));
+    assert!(settings.contains("My recordings"));
     let (_, unavailable_panel) = ask(&app, PANEL, "", &origin).await;
     assert!(!unavailable_panel.contains("Connection and model"));
     options_down.store(false, Ordering::SeqCst);
