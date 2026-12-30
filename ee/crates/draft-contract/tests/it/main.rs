@@ -104,8 +104,16 @@ fn the_code_and_the_contract_name_no_document() {
     let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut code = fs::read_to_string(dir().join("contract-v1.json")).unwrap();
     for name in ["draft-contract/src", "draft-document/src", "../services/draft/src"] {
-        for file in fs::read_dir(crates.join(name)).unwrap() {
-            code += &fs::read_to_string(file.unwrap().path()).unwrap();
+        let mut dirs = vec![crates.join(name)];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    dirs.push(entry.path());
+                } else {
+                    code += &fs::read_to_string(entry.path()).unwrap();
+                }
+            }
         }
     }
     // The official words below a commissioner's signature.
