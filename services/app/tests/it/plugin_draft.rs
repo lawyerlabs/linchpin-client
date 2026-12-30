@@ -326,7 +326,7 @@ async fn draft_admin_can_grant_and_revoke_template_publishing_separately() {
     let grant = format!("staff={ADA}&allow=true");
     let revoke = format!("staff={ADA}");
     let page = f.draft().await;
-    assert_eq!(page.matches("name=\"allow\" value=\"true\" aria-label=\"Publishes templates").count(), 1);
+    assert_eq!(page.matches("name=\"allow\" value=\"true\" aria-label=\"Publishes templates").count(), 1, "{page}");
     contains_all(&page, &["Publishes templates: Ada &lt;b&gt;"]);
     contains_none(&page, &["name=\"allow\" value=\"true\" aria-label=\"Publishes templates: Bo"]);
 
