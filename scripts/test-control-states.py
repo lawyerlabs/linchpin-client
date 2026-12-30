@@ -86,12 +86,36 @@ plugin = """(() => {
         fits: box.left >= parent.left - 1 && box.right <= Math.min(parent.right, innerWidth) + 1,
     };
 })()"""
+large = """(() => {
+    document.documentElement.style.fontSize = "200%";
+    const main = document.querySelector("main");
+    const result = {
+        content: Boolean(main?.textContent.trim()),
+        enlarged: parseFloat(getComputedStyle(document.documentElement).fontSize) >= 32,
+        fits: document.documentElement.scrollWidth <= innerWidth + 1,
+    };
+    for (const el of main.querySelectorAll("input:enabled, textarea:enabled, select:enabled")) {
+        if (!el.offsetWidth || el.closest("details:not([open])")) continue;
+        const label = el.getAttribute("aria-label") || el.labels?.[0]?.textContent
+            || document.getElementById(el.getAttribute("aria-labelledby"))?.textContent;
+        const box = el.getBoundingClientRect();
+        const scroller = el.closest(".data-scroll");
+        const fits = (box.left >= -1 && box.right <= innerWidth + 1)
+            || (scroller && scroller.scrollWidth > scroller.clientWidth);
+        if (!label?.trim() || !fits) result[el.id || el.name || el.tagName] = false;
+    }
+    return result;
+})()"""
+screens = ("parts", "firm-ai", "personal-ai", "plugin", "application-assistant", "application-research")
+probes = [("parts", check), ("firm-ai", reveal), ("plugin", plugin)]
+probes.extend((screen, large) for screen in screens)
 for scheme in ("light", "dark"):
     for width in (390, 1440):
-        for screen, probe in (("parts", check), ("firm-ai", reveal), ("plugin", plugin)):
+        for screen, probe in probes:
+            size = "200%" if probe == large else "100%"
             url = f"{args.origin}/view/{scheme}/{screen}"
             output = subprocess.check_output([args.blood, "eval", "--width", str(width), url, "--script", probe])
             states = json.loads(output)
             if not states or not all(states.values()):
-                raise SystemExit(f"{screen} {scheme} {width}px failed: {states}")
-            print(f"{screen} {scheme} {width}px passed")
+                raise SystemExit(f"{screen} {scheme} {width}px {size} failed: {states}")
+            print(f"{screen} {scheme} {width}px {size} passed")
