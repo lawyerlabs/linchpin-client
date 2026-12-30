@@ -125,7 +125,7 @@ pub(super) struct Entry {
     pub label: String,
     /// An older service does not send this. Then the plugin is in no app.
     #[serde(default)]
-    apps: Vec<String>,
+    pub apps: Vec<String>,
 }
 
 impl Client {

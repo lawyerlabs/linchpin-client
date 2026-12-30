@@ -17,10 +17,39 @@ const WAIT: Duration = Duration::from_secs(5);
 const MAX_NAME: usize = 200;
 const MAX_URL: usize = 2048;
 
-/// Whether the page has Research. A firm without External Plugins does not see it.
-pub(super) async fn offered(plugins: Option<&Client>) -> bool {
-    let Some(plugins) = plugins else { return false };
-    !matches!(tokio::time::timeout(WAIT, plugins.usable()).await, Ok(Err(Unread::NotActivated)))
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Placement {
+    Off,
+    Legacy,
+    Shared,
+}
+
+// During a mixed upgrade keep all Draft providers together on the old tab.
+pub(super) async fn offered(plugins: Option<&Client>) -> Placement {
+    let Some(plugins) = plugins else { return Placement::Off };
+    let check = async {
+        let entries = match plugins.usable().await {
+            Ok(entries) => entries,
+            Err(Unread::NotActivated) => return Placement::Off,
+            Err(_) => return Placement::Legacy,
+        };
+        let mut placement = Placement::Off;
+        for entry in entries {
+            if !entry.apps.iter().any(|app| app == "draft") {
+                continue;
+            }
+            if !matches!(plugins.view(&entry.package).await, Ok(view) if super::super::research::Scope::Panel.allows(&view)) {
+                return Placement::Legacy;
+            }
+            placement = Placement::Shared;
+        }
+        placement
+    };
+    tokio::time::timeout(WAIT, check).await.unwrap_or(Placement::Legacy)
+}
+
+pub(in crate::router) fn insert(result: &WireResult, section: &Section, item: &Item) -> String {
+    citation(result, section, item).map_or_else(String::new, |citation| citation.button())
 }
 
 pub(super) const TAB: &str = "<details data-product-tab data-panel-id=\"research\"><summary>Research</summary>\
@@ -68,7 +97,7 @@ impl Citation<'_> {
             .attr("data-name", self.name)
             .attr("data-fetched", self.fetched_at)
             .named(&format!("Insert citation: {}", self.text));
-        format!("{seen} {button}")
+        format!("<br><code>{}</code>{seen} {button}", html_escape(self.url))
     }
 }
 

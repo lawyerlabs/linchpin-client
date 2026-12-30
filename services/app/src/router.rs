@@ -2332,7 +2332,7 @@ fn admin_nav(current: &str) -> String {
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
     let mut placed = chat::placements(shell, current).unwrap_or_else(|| shell.clone());
     assistant_plugin::placement(&mut placed, current);
-    if placed.plugins && placed.tag.is_some() && current != "draft-item" {
+    if placed.plugins && placed.tag.is_some() {
         placed.app_tools.push(RESEARCH_TOOL);
     }
     let shell = &placed;

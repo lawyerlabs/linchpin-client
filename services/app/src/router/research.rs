@@ -42,7 +42,7 @@ pub(super) enum Scope {
 }
 
 impl Scope {
-    fn allows(self, view: &View) -> bool {
+    pub(super) fn allows(self, view: &View) -> bool {
         match self {
             Self::Panel => {
                 approved(view.manifest.id(), &view.digest)
@@ -252,6 +252,10 @@ async fn discover(State(s): State<AppState>, headers: HeaderMap, RawQuery(query)
 async fn run(State(s): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery, Json(search): Json<Search>) -> Result<Response, StatusCode> {
     let (plugins, tag) = client(&s, &headers, query, true).await?;
     let result = lookup(&plugins, Scope::Panel, &search).await;
-    let reply = response(result, |_, _, _| String::new());
+    let reply = if headers.get("x-linchpin-research-draft").is_some_and(|v| v == "1") {
+        response(result, super::draft::research::insert)
+    } else {
+        response(result, |_, _, _| String::new())
+    };
     Ok(([(TAG, tag.as_str()), ("cache-control", "no-store")], Json(reply)).into_response())
 }
