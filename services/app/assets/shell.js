@@ -898,6 +898,8 @@
     for (const event of ['resize', 'online', 'offline', 'focus']) window.addEventListener(event, updateActivities);
     const changes = typeof BroadcastChannel === 'function' ? new BroadcastChannel('timer-changed') : null;
     if (changes) changes.onmessage = updateActivities;
+    // Time's own page follows a native submission with a fresh page, outside fillTool.
+    if (panels.some(panel => panel.id === 'tool-time' && !panel.dataset.toolSource)) changes?.postMessage('refresh');
     function mountPanel(panel) {
       var button = strip.querySelector('[aria-controls="' + panel.id + '"]');
       panel.addEventListener('citation-inserted', function () { dismiss(panel, true); });
