@@ -48,6 +48,8 @@ type Sessions = Mutex<HashMap<String, (Instant, Arc<AsyncMutex<Thread>>)>>;
 
 pub struct AssistantGateway {
     runtime: HttpForward,
+    probe: ureq::Agent,
+    health_url: String,
     credential_file: PathBuf,
     sessions: Sessions,
     workers: tokio::sync::Semaphore,
@@ -61,8 +63,12 @@ impl AssistantGateway {
         if !config.credential_file.is_absolute() || credential(&config.credential_file).is_none() {
             return Err("Assistant gateway credential missing or invalid");
         }
+        let probe = ureq::Agent::config_builder().proxy(None).max_redirects(0).timeout_global(Some(Duration::from_millis(250))).build();
         Ok(Arc::new(Self {
+            // The shared transport permits 120s for a turn, including the runtime's model read.
             runtime: HttpForward::with_limit(&config.origin, (MAX_ANSWER * 6 + 1024) as u64),
+            probe: probe.into(),
+            health_url: format!("{}/healthz", config.origin.trim_end_matches('/')),
             credential_file: config.credential_file,
             sessions: Mutex::default(),
             workers: tokio::sync::Semaphore::new(4),
@@ -164,7 +170,8 @@ pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
 
 pub(super) fn placement(shell: &mut Shell, current: &str) {
     let Ok(tag) = AVAILABLE.try_with(Clone::clone) else { return };
-    if shell.tag.as_ref() == Some(&tag) || current == "draft-item" && shell.tag.is_none() {
+    if (shell.tag.as_ref() == Some(&tag) || current == "draft-item" && shell.tag.is_none()) && !shell.app_tools.iter().any(|tool| tool.id == TOOL.id)
+    {
         shell.tag = Some(tag);
         shell.app_tools.push(TOOL);
     }
@@ -172,23 +179,25 @@ pub(super) fn placement(shell: &mut Shell, current: &str) {
 
 pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<AssistantGateway>)>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if request.method() == HttpMethod::GET
-        && path.starts_with("/app/")
-        && !path.contains('.')
-        && !path.contains("/api/")
-        && path != PANEL
-        && host_ok(request.headers(), &state.expected_hostname)
-        && let Ok(Ok(staff)) = tokio::time::timeout(Duration::from_secs(2), admit(&state, request.headers())).await
-        && let Ok(Ok(true)) = tokio::time::timeout(Duration::from_secs(2), tokio::task::spawn_blocking(move || ready(&gateway))).await
-    {
-        return AVAILABLE.scope(staff.shell_tag, next.run(request)).await;
+    let headers = request.headers();
+    let editor = request.method() == HttpMethod::POST
+        && matches!(path, "/app/draft/open" | "/app/draft/new" | "/app/draft/version")
+        && exact_origin(headers, &state.expected_hostname);
+    let page = request.method() == HttpMethod::GET && path.starts_with("/app/") && !path.contains('.') && !path.contains("/api/") && path != PANEL;
+    if (page || editor) && host_ok(headers, &state.expected_hostname) {
+        let availability = async {
+            let staff = admit(&state, headers).await.ok()?;
+            tokio::task::spawn_blocking(move || ready(&gateway)).await.ok()?.then_some(staff.shell_tag)
+        };
+        if let Ok(Some(tag)) = tokio::time::timeout(Duration::from_millis(750), availability).await {
+            return AVAILABLE.scope(tag, next.run(request)).await;
+        }
     }
     next.run(request).await
 }
 
 fn ready(gateway: &AssistantGateway) -> bool {
-    credential(&gateway.credential_file).is_some()
-        && gateway.runtime.forward(upstream(Method::Get, "/healthz", String::new(), vec![])).is_ok_and(|reply| reply.status == 204)
+    credential(&gateway.credential_file).is_some() && gateway.probe.get(&gateway.health_url).call().is_ok_and(|reply| reply.status().as_u16() == 204)
 }
 
 fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstream {
@@ -420,7 +429,15 @@ fn render(thread: &Thread, notice: &str) -> Response {
         )
     };
     let form = format!("<form method=\"post\" action=\"{PANEL}\">{fields}{controls}</form>");
-    frame(StatusCode::OK, &format!("<p>Use invented text only. This chat expires after 15 minutes.</p>{turns}{notice}{form}"))
+    let excerpts = thread.source.as_deref().and_then(super::chat::sample_passages).map_or(String::new(), |passages| {
+        let rows: String = passages
+            .iter()
+            .enumerate()
+            .map(|(index, (label, text))| format!("<dt>[{}] {}</dt><dd>{}</dd>", index + 1, html_escape(label), html_escape(text)))
+            .collect();
+        format!("<details><summary>Review sample excerpts</summary><dl>{rows}</dl></details>")
+    });
+    frame(StatusCode::OK, &format!("<p>Use invented text only. This chat expires after 15 minutes.</p>{turns}{notice}{excerpts}{form}"))
 }
 
 fn refusal(status: StatusCode) -> Response {

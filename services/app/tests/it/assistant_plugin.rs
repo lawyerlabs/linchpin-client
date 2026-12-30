@@ -29,10 +29,13 @@ const ANSWER: &str = "The notice is 30 days [1]";
 struct Admission(AtomicBool);
 impl PluginForward for Admission {
     fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
-        assert_eq!(request.path, "/staff/v1/apps/assistant");
         assert_eq!(request.method, Method::Get);
         assert_eq!(request.bearer, plugins::DELEGATED);
-        Ok(Reply { status: if self.0.load(Ordering::SeqCst) { 204 } else { 403 }, body: vec![] })
+        match request.path.as_str() {
+            "/staff/v1/plugins" => Ok(Reply { status: 503, body: br#"{"error":{"code":"module_not_activated"}}"#.to_vec() }),
+            "/staff/v1/apps/assistant" => Ok(Reply { status: if self.0.load(Ordering::SeqCst) { 204 } else { 403 }, body: vec![] }),
+            path => panic!("unexpected plugin route {path}"),
+        }
     }
 }
 
@@ -179,11 +182,14 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     let gateway =
         AssistantGateway::configured(AssistantPluginConfig { origin: format!("http://{addr}"), credential_file: secret.path().into() }).unwrap();
     let origin = format!("https://{HOST}");
+    let desk = draft::Desk::new(true);
+    let document = desk.sample().await;
     let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
     let identity = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
     state.bridge = identity.clone();
     state.assistant = linchpin_app::assistant::AssistantState::loopback(&model_origin, "synthetic");
     state.auth_installation_id = FIRM.into();
+    state.draft = Some(desk.draft.clone());
     state.plugins = Some(Arc::new(PluginState {
         catalogue: None,
         not_activated: Default::default(),
@@ -192,6 +198,13 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
         forward: admission.clone(),
     }));
     let app = routes_with_assistant_gateway(state.clone(), true, Some(gateway.clone()));
+    if let Ok(port) = std::env::var("ASSISTANT_BROWSER_PORT") {
+        admission.0.store(true, Ordering::SeqCst);
+        let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{port}")).await.unwrap();
+        println!("Assistant browser fixture listening on {}; sample {document}", listener.local_addr().unwrap());
+        axum::serve(listener, app).await.unwrap();
+        return;
+    }
     assert!(!ask(&app, "/app/", "", &origin).await.1.contains(PANEL));
     assert_eq!(ask(&app, PANEL, "", &origin).await.0, 403);
     for path in ["/app/assistant/api/preflight", "/app/assistant/api/runs", "/app/assistant/api/v1/chat"] {
@@ -206,6 +219,11 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     let (_, shell) = ask(&app, "/app/", "", &origin).await;
     assert!(shell.contains("id=\"tool-assistant\"") && shell.contains(PANEL));
     assert!(!shell.contains("href=\"/app/chat\""));
+    let (status, draft) = ask(&app, "/app/draft/open", &format!("id={document}"), &origin).await;
+    assert_eq!(status, 200);
+    assert!(draft.contains("id=\"draft-editor\""));
+    assert_eq!(draft.matches("id=\"tool-assistant\"").count(), 1);
+    assert_eq!(draft.matches(PANEL).count(), 1);
     let (status, opened) = ask(&app, PANEL, "", &origin).await;
     assert_eq!(status, 200);
     let first = submit(&opened, "agreement-v1-p2", "Notice", "send");
@@ -215,6 +233,7 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     let (status, answered) = ask(&app, PANEL, &first, &origin).await;
     assert_eq!(status, 200);
     assert!(answered.contains(ANSWER));
+    assert!(answered.contains("Review sample excerpts") && answered.contains("Clause 12 requires 30 days’ written notice."));
     assert!(!answered.contains(&addr.to_string()) && !answered.contains(SESSION) && !answered.contains(&"d".repeat(64)));
     assert_eq!(field(&answered, "revision"), "1");
     *identity.0.lock().unwrap() = "22222222222222222222222222222222".into();
@@ -255,6 +274,7 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     assert_eq!(status, 403);
     assert!(!denied.contains(ANSWER));
     assert_eq!(calls.lock().unwrap().len(), 11);
+    assert!(!plugins::logs().lock().unwrap().contains(&"d".repeat(64)));
     model_task.abort();
     if let Some(task) = stand_in {
         task.abort();
