@@ -663,8 +663,39 @@ fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::chat::sample_options()
 }
 
+pub(super) fn message(speaker: &str, text: &str) -> String {
+    let class = if speaker == "You" { "assistant-message assistant-self" } else { "assistant-message" };
+    format!(r#"<div class="{class}">{}</div>"#, utterance(speaker, text))
+}
+
+// Only the host's numbered excerpts can supply a link. Keep all model text inert.
+fn cited_answer(answer: &str, passages: &[(&str, &str)]) -> String {
+    let mut html = message("Assistant", answer);
+    for (index, (label, _)) in passages.iter().enumerate() {
+        let number = index + 1;
+        if answer.contains(&format!("[{number}]")) {
+            html.push_str(&format!(r##"<a class="assistant-citation" href="#assistant-source-{number}">[{number}] {}</a>"##, html_escape(label)));
+        }
+    }
+    html
+}
+
+#[test]
+fn citations_link_only_to_known_excerpts_once_per_answer() {
+    let html = cited_answer("<a href='/fake'>[2]</a> [2] [3]", &[("First", ""), ("Second & last", "")]);
+    assert_eq!(html.matches("<a ").count(), 1);
+    assert!(html.contains(r##"href="#assistant-source-2">[2] Second &amp; last</a>"##));
+    assert!(html.contains("&lt;a"));
+}
+
 fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response {
-    let turns: String = thread.turns.iter().map(|(question, answer)| utterance("You", question) + &utterance("Assistant", answer)).collect();
+    let draft_passage = thread.context.as_ref().map(|field| [field.passage()]);
+    let passages = draft_passage
+        .as_ref()
+        .map(|passage| passage.as_slice())
+        .or_else(|| thread.source.as_deref().and_then(super::chat::sample_passages))
+        .unwrap_or_default();
+    let turns: String = thread.turns.iter().map(|(question, answer)| message("You", question) + &cited_answer(answer, passages)).collect();
     let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
     let clear = Button::quiet("Start new chat").sends("action", "clear").attr("formnovalidate", "");
     let fields = format!(
@@ -686,13 +717,8 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
         let draft = thread.pending.as_ref().map(|question| question.question.as_str()).or(thread.draft.as_deref()).unwrap_or("");
         let input = composer("question", "Question", draft, MAX_QUESTION, 4);
         let send = Button::main("Send").sends("action", "send");
-        if let Some(field) = &thread.context {
-            let (title, text) = field.passage();
-            format!(
-                r#"<p>{title} [1]</p><blockquote>{}</blockquote><input type="hidden" name="source" value="{}">{input}{send}{clear}"#,
-                html_escape(text),
-                context::SOURCE
-            )
+        if thread.context.is_some() {
+            format!(r#"<input type="hidden" name="source" value="{}">{input}{send}{clear}"#, context::SOURCE)
         } else {
             format!(
                 "<label for=\"assistant-source\">Sample source</label><select id=\"assistant-source\" name=\"source\">{options}</select>\
@@ -722,14 +748,21 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
         )
     };
     let form = format!("<form method=\"post\" action=\"{PANEL}\">{fields}{controls}</form>");
-    let excerpts = thread.source.as_deref().and_then(super::chat::sample_passages).map_or(String::new(), |passages| {
+    let excerpts = if let Some([(title, text)]) = draft_passage {
+        format!(r#"<p id="assistant-source-1" tabindex="-1">{title} [1]</p><blockquote>{}</blockquote>"#, html_escape(text))
+    } else if passages.is_empty() {
+        String::new()
+    } else {
         let rows: String = passages
             .iter()
             .enumerate()
-            .map(|(index, (label, text))| format!("<dt>[{}] {}</dt><dd>{}</dd>", index + 1, html_escape(label), html_escape(text)))
+            .map(|(index, (label, text))| {
+                let number = index + 1;
+                format!(r#"<dt id="assistant-source-{number}" tabindex="-1">[{number}] {}</dt><dd>{}</dd>"#, html_escape(label), html_escape(text))
+            })
             .collect();
         format!("<details><summary>Review sample excerpts</summary><dl>{rows}</dl></details>")
-    });
+    };
     let legacy = if gateway.research.is_some() { format!(r#"<a href="{}">Search Research</a>"#, mcp::SEARCH) } else { String::new() };
     let research = format!(
         r#"<div data-research-legacy>{legacy}</div>
