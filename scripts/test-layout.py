@@ -355,6 +355,11 @@ creation = """(async () => {
   frame.src = '/app/shell.css';
   await new Promise(resolve => { frame.onload = resolve; document.body.append(frame); });
   const doc = frame.contentDocument;
+  frame.width = '390';
+  const style = doc.createElement('link');
+  style.rel = 'stylesheet';
+  style.href = '/view/light/shell.css';
+  await new Promise((resolve, reject) => { style.onload = resolve; style.onerror = reject; doc.head.append(style); });
   const company = 'a'.repeat(32);
   const base = '/app/finance/c/' + company + '/';
   const time = '/app/time/' + company;
@@ -407,6 +412,7 @@ creation = """(async () => {
   const open = async () => { create().click(); await wait(); };
   const save = async () => { dialog().querySelector('form').requestSubmit(); await wait(); };
   await open();
+  const phoneWidth = dialog().offsetWidth === frame.contentWindow.innerWidth;
   dialog().close();
   await wait();
   const cancel = doc.activeElement === input && input.value === 'Example' && !select.value;
@@ -423,7 +429,7 @@ creation = """(async () => {
   await open();
   await save();
   const selected = !dialog() && select.value === 'abcd' && input.value === 'Created' && doc.activeElement === input;
-  return {denied, cancel, duplicate, refused, selected, posts:posts === 3};
+  return {phoneWidth, denied, cancel, duplicate, refused, selected, posts:posts === 3};
 })()"""
 for field in ("contact", "matter"):
     checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "/view/light/layout", "--script", creation.replace("FIELD", json.dumps(field))]))
