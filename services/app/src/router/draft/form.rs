@@ -96,6 +96,18 @@ pub(super) fn read(pairs: Vec<(String, String)>, contract: &Contract, template: 
     raw.keys().all(|name| controls.contains(&name.as_str())).then_some(Submitted { entered, controls: raw })
 }
 
+/// The values of a document that has its own fields only, and the other controls by name.
+pub(super) fn read_own(pairs: Vec<(String, String)>, groups: &[Group], controls: &[&str]) -> Option<(Values, BTreeMap<String, String>)> {
+    let mut raw = BTreeMap::new();
+    for (name, value) in pairs {
+        if raw.insert(name, value).is_some() {
+            return None;
+        }
+    }
+    let values = read_group("d.", groups.iter().flat_map(|g| &g.fields), &mut raw)?;
+    raw.keys().all(|name| controls.contains(&name.as_str())).then_some((values, raw))
+}
+
 fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &mut BTreeMap<String, String>) -> Option<Values> {
     let mut out = Values::new();
     for field in fields {
@@ -175,11 +187,11 @@ fn party_text(value: &Value) -> String {
 
 impl Entered {
     /// Does the step, and gives the control that gets the focus. `None` for a list that the form does not have.
-    pub fn step(&mut self, step: &Step, contract: &Contract, template: Option<&Template>) -> Option<Option<String>> {
+    pub fn step(&mut self, step: &Step, contract: &Contract, own: &[Group]) -> Option<Option<String>> {
         let (Step::Add(list) | Step::Remove(list, _) | Step::Up(list, _) | Step::Down(list, _)) = step else { return Some(None) };
         let (prefix, key) = list.split_once('.')?;
         let shared = prefix == "p";
-        let field = if shared { contract.shared(key) } else { template.filter(|_| prefix == "d")?.own_fields().find(|f| f.key == key) };
+        let field = if shared { contract.shared(key) } else { own.iter().filter(|_| prefix == "d").flat_map(|g| &g.fields).find(|f| f.key == key) };
         let field = field.filter(|f| matches!(f.kind, FieldType::Names | FieldType::Records))?;
         let values = if shared { &mut self.proceeding } else { &mut self.details };
         let mut rows = values.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -272,7 +284,12 @@ pub(super) fn label(contract: &Contract, template: Option<&Template>, path: &str
     let mut parts = path.split('.');
     let key = parts.next().unwrap_or_default();
     let field = contract.shared(key).or_else(|| template.and_then(|t| t.own_fields().find(|f| f.key == key)));
-    let Some(field) = field else { return "A field".to_owned() };
+    field.map_or_else(|| "A field".to_owned(), |field| named(field, path))
+}
+
+/// The words for a path inside this field.
+pub(super) fn named(field: &Field, path: &str) -> String {
+    let mut parts = path.split('.').skip(1);
     let mut out = field.label.clone();
     if let Some(row) = parts.next().and_then(|row| row.parse::<usize>().ok()) {
         let _ = write!(out, ", {}", row + 1);
@@ -357,11 +374,15 @@ impl View<'_> {
 
     /// The fields of this document, one group each.
     pub fn details(&self) -> String {
-        let Some(template) = self.template else { return String::new() };
+        self.template.map_or_else(String::new, |template| self.own_groups(&template.fields))
+    }
+
+    /// The fields of these groups. Each group opens and closes.
+    pub fn own_groups(&self, groups: &[Group]) -> String {
         let applies = |field: &&Field| self.resolved.is_none_or(|r| r.applies(&field.key));
         let mut kept = String::new();
         let mut out = String::new();
-        for (at, group) in template.fields.iter().enumerate() {
+        for (at, group) in groups.iter().enumerate() {
             let fields: String = group.fields.iter().filter(applies).map(|f| self.field("d.", f, self.entered.details.get(&f.key))).collect();
             kept.extend(group.fields.iter().filter(|f| !applies(f)).map(|f| self.hidden("d.", f, self.entered.details.get(&f.key))));
             if !fields.is_empty() {
@@ -929,7 +950,7 @@ mod tests {
         let names = |items: &[&str]| items.iter().enumerate().map(|(i, n)| (format!("p.first_parties.{i}"), (*n).to_owned())).collect::<Vec<_>>();
         let run = |step: &str| {
             let mut form = read(names(&["A", "", "B", "C"]), &contract, None, &[]).unwrap().entered;
-            let focus = form.step(&Step::parse(step).unwrap(), &contract, None).unwrap();
+            let focus = form.step(&Step::parse(step).unwrap(), &contract, &[]).unwrap();
             form.compact();
             (form.proceeding["first_parties"].clone(), focus.unwrap())
         };
@@ -939,7 +960,7 @@ mod tests {
         assert_eq!(run("add:p.first_parties"), (json!(["A", "B", "C"]), "p.first_parties.3".to_owned()));
         let mut form = Entered::default();
         for bad in ["add:p.court_name", "add:d.first_parties", "add:first_parties"] {
-            assert!(form.step(&Step::parse(bad).unwrap(), &contract, None).is_none(), "{bad}");
+            assert!(form.step(&Step::parse(bad).unwrap(), &contract, &[]).is_none(), "{bad}");
         }
         for bad in ["", "add", "remove:p.first_parties", "remove:p.first_parties:999", "delete:x:1", "up:a:1:2"] {
             assert!(Step::parse(bad).is_none(), "{bad}");

@@ -10,6 +10,7 @@ use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_e
 use super::case::{self, CaseForm, CaseTab, Reach};
 use super::form::{self, Entered, Step, View};
 use super::research::{self, Source, sources};
+use super::templates;
 use super::{Draft, EXPIRED, Fail, Page, Staff, Stop, access, call, call_raw, delegate, hidden, titled, valid_id, when};
 use crate::draft::DraftState;
 use crate::firm_settings::FirmSettingsStore;
@@ -56,6 +57,10 @@ struct OpenVersion {
 }
 
 impl OpenDocument {
+    pub(super) fn details(&self) -> &Values {
+        &self.details
+    }
+
     fn entered(&self) -> Entered {
         Entered { proceeding: self.proceeding.clone(), details: self.details.clone(), kept: self.kept.clone() }
     }
@@ -89,7 +94,7 @@ pub(super) async fn open(State(s): State<AppState>, headers: HeaderMap, Form(bod
 pub(super) async fn show(staff: &Staff, id: &str) -> Page {
     let (open, research) = tokio::join!(read(staff, id), research::offered(staff.plugins.as_ref()));
     let open = open?;
-    let panels = panels(staff.reach(), &open, !staff.active).await;
+    let panels = panels(staff.reach(), &staff.person, &open, !staff.active).await;
     Ok(editor_page(staff, &open, &panels, None, research))
 }
 
@@ -105,7 +110,7 @@ pub(super) async fn version(State(s): State<AppState>, headers: HeaderMap, Form(
     let staff = Staff::open(&s, &headers, true).await?;
     let open = with_version(&staff.draft, &staff.token, &body.id, Some(body.version)).await.map_err(|e| staff.fail(&e))?;
     let research = research::offered(staff.plugins.as_ref()).await;
-    let panels = panels(staff.reach(), &open, true).await;
+    let panels = panels(staff.reach(), &staff.person, &open, true).await;
     Ok(editor_page(&staff, &open, &panels, Some(body.version), research))
 }
 
@@ -134,7 +139,11 @@ struct Panels {
 
 const NO_FIELDS: &str = "<p>This version of Linchpin does not have the fields of this document. You can still edit and download its text.</p>";
 
-async fn panels(reach: Reach<'_>, open: &OpenDocument, read_only: bool) -> Panels {
+async fn panels(reach: Reach<'_>, person: &str, open: &OpenDocument, read_only: bool) -> Panels {
+    if open.document.template.starts_with(templates::PREFIX) {
+        let (case, details) = templates::panels(reach.draft, reach.token, person, open, read_only).await;
+        return Panels { case: CaseTab { html: case, changed: String::new() }, details };
+    }
     let Some(document) = open.document.document(reach.draft) else {
         return Panels { case: CaseTab { html: NO_FIELDS.to_owned(), changed: String::new() }, details: NO_FIELDS.to_owned() };
     };
@@ -414,7 +423,7 @@ pub(super) async fn download(State(s): State<AppState>, headers: HeaderMap, Form
 }
 
 /// A name that Windows, macOS and Linux accept, without a file type.
-fn file_name(title: &str) -> String {
+pub(super) fn file_name(title: &str) -> String {
     const CHARS: usize = 120;
     let safe: String = title.chars().map(|c| if c.is_alphanumeric() || " -_.,()'&".contains(c) { c } else { ' ' }).collect();
     let short: String = safe.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(CHARS).collect();
@@ -422,7 +431,7 @@ fn file_name(title: &str) -> String {
     if short.is_empty() { "Document".to_owned() } else { short.to_owned() }
 }
 
-fn disposition(name: &str) -> String {
+pub(super) fn disposition(name: &str) -> String {
     let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " -_.,()'&".contains(c) { c } else { '_' }).collect();
     let mut full = String::new();
     for byte in name.bytes() {
@@ -433,21 +442,21 @@ fn disposition(name: &str) -> String {
 
 // ── calls of the script ──────────────────────────────────────────────────────
 
-fn answer(status: StatusCode, body: &Value) -> Response {
+pub(super) fn answer(status: StatusCode, body: &Value) -> Response {
     let headers = [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")];
     (status, headers, body.to_string()).into_response()
 }
 
-fn failed(draft: &DraftState, document: Option<&Document>, fail: &Fail) -> Response {
+pub(super) fn failed(draft: &DraftState, document: Option<&Document>, fail: &Fail) -> Response {
     let (status, words) = fail.explain(draft, document);
     answer(status, &json!({"error": fail.code(), "message": words}))
 }
 
 /// An admitted call.
-struct Call {
-    draft: Arc<DraftState>,
-    token: String,
-    person: String,
+pub(super) struct Call {
+    pub draft: Arc<DraftState>,
+    pub token: String,
+    pub person: String,
     plugins: Option<Client>,
     settings: Option<Arc<FirmSettingsStore>>,
 }
@@ -575,7 +584,7 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
         Err(fail) => return failed(draft, None, &fail),
     };
     let document = &open.document;
-    let panels = panels(caller.reach(), &open, wanted.read_only).await;
+    let panels = panels(caller.reach(), &caller.person, &open, wanted.read_only).await;
     answer(
         StatusCode::OK,
         &json!({
@@ -587,7 +596,7 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
     )
 }
 
-const CONTROLS: [&str; 15] = [
+pub(super) const CONTROLS: [&str; 15] = [
     "id",
     "owner",
     "revision",
@@ -654,6 +663,9 @@ fn bad() -> Response {
 
 /// Shows the fields again after an answer changed, or after a button in a list.
 async fn update_panels(caller: &Call, body: &Bytes) -> Response {
+    if let Some((template, pairs)) = templates::template_of(body) {
+        return templates::update_panels(caller, &template, pairs).await;
+    }
     let contract = &caller.draft.contract;
     let Some(mut sent) = submitted(&caller.draft, body) else { return bad() };
     let template = &sent.document.template;
@@ -666,7 +678,7 @@ async fn update_panels(caller: &Call, body: &Bytes) -> Response {
         }
         Some("p.lawyer_name".to_owned())
     } else {
-        let Some(focus) = Step::parse(sent.control("do")).and_then(|step| both.step(&step, contract, Some(template))) else { return bad() };
+        let Some(focus) = Step::parse(sent.control("do")).and_then(|step| both.step(&step, contract, &template.fields)) else { return bad() };
         focus.or_else(|| Some(sent.control("focus").to_owned()).filter(|f| !f.is_empty()))
     };
     both.compact();
@@ -740,6 +752,9 @@ fn admitted<'a>(caller: &'a Call, body: &Bytes) -> Result<Sent<'a>, Box<Response
 }
 
 async fn apply(caller: &Call, body: &Bytes) -> Response {
+    if let Some((template, pairs)) = templates::template_of(body) {
+        return templates::apply(caller, &template, pairs).await;
+    }
     let sent = match admitted(caller, body) {
         Ok(sent) => sent,
         Err(response) => return *response,

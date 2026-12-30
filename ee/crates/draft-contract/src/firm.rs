@@ -66,6 +66,24 @@ pub struct Filled {
     pub missing: Vec<String>,
 }
 
+/// Check the values for the fields of these groups, and give the text of each field.
+pub fn fill_text(groups: &[Group], values: &Values) -> Result<Filled, Vec<Problem>> {
+    let fields = || groups.iter().flat_map(|g| &g.fields);
+    let mut problems = unknown(values, fields());
+    let mut out = Filled { text: BTreeMap::new(), missing: Vec::new() };
+    for f in fields() {
+        let mut text = check(f, values.get(&f.key), &f.key, &mut problems);
+        if text.is_empty() {
+            if f.required {
+                out.missing.push(f.key.clone());
+            }
+            text = BLANK_LINE.into();
+        }
+        out.text.insert(f.key.clone(), text);
+    }
+    if problems.is_empty() { Ok(out) } else { Err(problems) }
+}
+
 impl Manifest {
     /// Check the signature, then the manifest, then the digest of the Word file. This does not look
     /// inside the Word file.
@@ -94,19 +112,7 @@ impl Manifest {
 
     /// Check the values that staff entered, and give the text of each field.
     pub fn text(&self, values: &Values) -> Result<Filled, Vec<Problem>> {
-        let mut problems = unknown(values, self.fields());
-        let mut out = Filled { text: BTreeMap::new(), missing: Vec::new() };
-        for f in self.fields() {
-            let mut text = check(f, values.get(&f.key), &f.key, &mut problems);
-            if text.is_empty() {
-                if f.required {
-                    out.missing.push(f.key.clone());
-                }
-                text = BLANK_LINE.into();
-            }
-            out.text.insert(f.key.clone(), text);
-        }
-        if problems.is_empty() { Ok(out) } else { Err(problems) }
+        fill_text(&self.groups, values)
     }
 
     fn check(&self, limits: &Limits) -> Result<(), Refused> {
