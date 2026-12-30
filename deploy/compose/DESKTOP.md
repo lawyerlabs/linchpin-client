@@ -506,6 +506,8 @@ TLS passes through the relay unchanged. Assistant checks the upstream
 certificate using the original hostname. The relay admits Assistant's isolated
 address and forwards only the configured TLS server names to their pinned
 addresses on port 443. It cannot inspect HTTP paths or headers inside TLS.
-Additional hostnames used for sign-in or redirects need their own approved route.
-The installer does not check whether a provider is reachable. Use the Assistant
-test with synthetic content to verify the configured path.
+The browser opens OpenRouter for sign-in. The relay does not follow redirects.
+The installer does not check provider availability. Saving a connection
+does not confirm a successful model call. With permission to use the account's
+credits, send a synthetic question in a new Assistant conversation to verify
+the selected model. Personal connections remain off until configured.
