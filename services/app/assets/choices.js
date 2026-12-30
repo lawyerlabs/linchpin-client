@@ -1,10 +1,11 @@
 // Only the original select can submit an identifier.
 let choiceId = 0;
-function enhanceChoices(root, makeButton) {
+function enhanceChoices(root, makeButton, offerCreation) {
   'use strict';
   root.querySelectorAll('select[data-combobox]').forEach(function (select) {
     const options = Array.from(select.options).filter(o => !o.matches(':disabled') && !o.hidden);
-    if (select.multiple || select.disabled || !options.some(o => o.value)) return;
+    const create = offerCreation && select.form?.dataset.register && ['contact', 'client', 'matter'].includes(select.name);
+    if (select.multiple || select.disabled || select.hidden || (!create && !options.some(o => o.value))) return;
     const input = document.createElement('input');
     const list = document.createElement('div');
     const status = document.createElement('span');
@@ -30,6 +31,7 @@ function enhanceChoices(root, makeButton) {
     select.before(input);
     (select.closest('label') || select).after(list, status);
 
+    if (create) offerCreation(select, input, status);
     let active;
     function close() {
       list.hidden = true;
@@ -57,7 +59,8 @@ function enhanceChoices(root, makeButton) {
       close();
       const query = select.value ? '' : input.value.trim().toLowerCase();
       list.replaceChildren();
-      for (const option of options) {
+      for (const option of select.options) {
+        if (option.hidden || option.matches(':disabled')) continue;
         if (!option.label.toLowerCase().includes(query)) continue;
         const row = document.createElement('div');
         row.id = list.id + '-' + option.index;

@@ -13,8 +13,157 @@
     if (words) { button.textContent = words; }
     return button;
   }
-  enhanceChoices(document, makeButton);
-  document.addEventListener('linchpin:row-added', event => enhanceChoices(event.target, makeButton));
+  enhanceChoices(document, makeButton, offerCreation);
+  document.addEventListener('linchpin:row-added', event => enhanceChoices(event.target, makeButton, offerCreation));
+  // The editor and the originating task each decide what the current user may see.
+  function offerCreation(select, input, status) {
+    const source = select.form;
+    const matter = select.name === 'matter';
+    const base = source.dataset.register + (matter ? 'matters/' : 'contacts/');
+    const path = base + 'new';
+    const label = matter ? 'Create matter' : 'Create client';
+    const button = makeButton('quiet-button', label);
+    let pending = false;
+    async function read(url, options) {
+      if (new URL(url, location.href).origin !== location.origin) throw Error();
+      const response = await fetch(url, {cache:'no-store', mode:'same-origin', ...options});
+      if (!response.ok && response.status !== 422) throw Error();
+      const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+      return {page, url:new URL(response.url)};
+    }
+    function editor({page, url}) {
+      const form = page.querySelector('form[data-register-editor]');
+      if (url.pathname !== path || form?.getAttribute('action') !== path ||
+          (source.dataset.viewer && source.dataset.viewer !== form.dataset.registerEditor)) throw Error();
+      return form;
+    }
+    input.addEventListener('focus', async () => {
+      if (pending || button.isConnected) return;
+      pending = true;
+      try {
+        editor(await read(path));
+        status.after(button);
+      } catch (_) {
+        // Having a choice of records does not imply permission to create one.
+      } finally { pending = false; }
+    });
+    button.onclick = async () => {
+      button.disabled = true;
+      const client = matter && source.elements.namedItem('contact');
+      const selected = client?.value;
+      let form;
+      try {
+        form = editor(await read(path));
+      } catch (_) {
+        button.disabled = false;
+        status.textContent = 'Cannot open the editor. Check access and try again.';
+        return;
+      }
+      button.disabled = false;
+      if (!source.isConnected || source.closest('[hidden]')) return;
+      const dialog = document.createElement('dialog');
+      dialog.className = 'register-panel';
+      dialog.setAttribute('aria-label', label);
+      const heading = document.createElement('div');
+      heading.className = 'product-panel-heading';
+      const title = document.createElement('h2');
+      title.textContent = label;
+      const cancel = makeButton('quiet-button', 'Cancel');
+      cancel.onclick = () => dialog.close();
+      heading.append(title, cancel);
+      const error = document.createElement('p');
+      error.setAttribute('role', 'alert');
+      dialog.append(heading, error);
+      document.body.append(dialog);
+      resizePanel(dialog, select.name + '-create', 360);
+      dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+      dialog.onclose = () => {
+        dirty.delete(form);
+        dialog.remove();
+        input.focus();
+      };
+      function fill(next, first) {
+        dirty.delete(form);
+        form.remove();
+        form = next;
+        for (const el of form.querySelectorAll('[id]')) el.id = 'create-' + el.id;
+        form.id = 'create-' + form.id;
+        for (const el of form.querySelectorAll('label[for]')) el.htmlFor = 'create-' + el.htmlFor;
+        for (const link of form.querySelectorAll('a')) link.replaceWith(link.textContent);
+        const fields = form.elements;
+        if (first) {
+          if (!select.value) fields.namedItem(matter ? 'title' : 'name').value = input.value;
+          if (!matter) fields.client.checked = true;
+          if (selected) fields.client.value = selected;
+        }
+        if (matter) {
+          fields.restricted.closest('p').remove();
+          if (!client) {
+            form.dataset.register = source.dataset.register;
+            form.dataset.refresh = path;
+            form.dataset.viewer = form.dataset.registerEditor;
+          }
+        }
+        const save = makeButton('main-button', label);
+        save.type = 'submit';
+        form.append(save);
+        dialog.append(form);
+        enhanceChoices(form, makeButton, offerCreation);
+        form.onsubmit = async event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (save.disabled) return;
+          if ((client && (client.value !== selected || !selected || fields.client.value !== selected)) ||
+              (!matter && !fields.client.checked)) {
+            error.textContent = 'Choose the matching client before saving.';
+            return;
+          }
+          const data = new URLSearchParams(new FormData(form));
+          data.set('editor_scope', form.dataset.registerEditor);
+          cancel.disabled = save.disabled = true;
+          form.inert = true;
+          let saved = false;
+          try {
+            const result = await read(path, {method:'POST', body:data});
+            if (result.url.pathname === path) {
+              const retry = editor(result);
+              error.textContent = result.page.querySelector('p.error')?.textContent || '';
+              fill(retry, false);
+              dirty.add(form);
+              error.tabIndex = -1;
+              error.focus();
+              return;
+            }
+            saved = result.url.searchParams.get('done') === '1';
+            const id = result.url.pathname.slice(base.length);
+            if (!result.url.pathname.startsWith(base) || !/^[a-f0-9-]+$/.test(id) || !saved) throw Error();
+            const {page, url} = await read(source.dataset.refresh);
+            if (url.pathname !== new URL(source.dataset.refresh, location.href).pathname) throw Error();
+            const fresh = page.querySelector('select[name="' + select.name + '"]');
+            const viewer = fresh?.form.dataset.viewer || fresh?.form.dataset.registerEditor;
+            const option = Array.from(fresh?.options || []).find(o => o.value === id && !o.hidden && !o.matches(':disabled'));
+            if (!option || (source.dataset.viewer && viewer !== source.dataset.viewer) ||
+                !select.isConnected || client && client.value !== selected) throw Error();
+            select.add(option);
+            select.value = id;
+            select.dispatchEvent(new Event('change', {bubbles:true}));
+            dialog.close();
+          } catch (_) {
+            error.textContent = saved ? 'Saved, but unavailable for this task. Close and check the register.' :
+              'Could not confirm the selection. Check the register before retrying.';
+            save.disabled = saved;
+            if (saved) cancel.textContent = 'Close';
+          } finally {
+            cancel.disabled = false;
+            form.inert = saved;
+          }
+        };
+      }
+      fill(form, true);
+      dialog.showModal();
+      form.querySelector('input:not([type=hidden])')?.focus();
+    };
+  }
   function rowActions(root) {
     root.querySelectorAll('td.cell-actions').forEach(cell => {
       const actions = Array.from(cell.children).filter(el => el.matches('a, button, .row-edit, form:has(button:only-of-type)'));
@@ -473,7 +622,7 @@
       function show(next, status) {
         body.querySelectorAll('form').forEach(function (form) { dirty.delete(form); });
         body.replaceWith(next);
-        enhanceChoices(next, makeButton);
+        enhanceChoices(next, makeButton, offerCreation);
         next.querySelectorAll('form[data-unsaved]').forEach(function (form) { dirty.add(form); });
         strip.querySelector('[aria-controls="' + panel.id + '"] [data-tool-status]').replaceChildren(...(status ? document.importNode(status, true).childNodes : []));
         startClocks();
@@ -1716,7 +1865,7 @@
         main.replaceWith(replacement);
         main = replacement;
         retained.delete(path);
-        if (!saved) { enhanceChoices(main, makeButton); rowActions(main); liveLists(main); dataTables(main); productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
+        if (!saved) { enhanceChoices(main, makeButton, offerCreation); rowActions(main); liveLists(main); dataTables(main); productTabs(main); productPanels(main); signContext(main); convertContext(main); shareFiles(main); }
         transcripts(main);
         swapped = true;
         current = path;

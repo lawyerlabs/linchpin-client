@@ -832,3 +832,5 @@ select[data-combobox][hidden] { display: none; }
   [data-panel-resize]::before { content: ""; display: block; margin: 6px auto; width: 3px; height: 30px; background: var(--line-control-edge); }
   [data-panel-resize]:hover::before, [data-panel-resize]:focus-visible::before { background: var(--line-focus); }
 }
+.register-panel { margin: 0 0 0 auto; height: 100dvh; max-height: 100dvh; width: min(100vw, var(--panel-width)); max-width: 100vw; box-sizing: border-box; border: none; background: var(--surface-panel); color: var(--text-normal); }
+.register-panel [role=alert]:empty { display: none; }
