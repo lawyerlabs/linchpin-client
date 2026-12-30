@@ -432,7 +432,7 @@ fn rows_html(id: &str, label: &str, max_rows: u8, fields: &[RowField], values: &
         })
         .collect::<String>();
     let more = if count < usize::from(max_rows) {
-        format!("<p>{} Empty rows are not sent. Maximum {max_rows} rows.</p>", Button::quiet(&format!("Add a row to {label}")).sends("add", id))
+        format!("<p>{} Empty rows are not sent. Maximum {max_rows} rows.</p>", Button::add(&format!("Add a row to {label}")).sends("add", id))
     } else {
         format!("<p>Empty rows are not sent. This is the maximum of {max_rows} rows.</p>")
     };

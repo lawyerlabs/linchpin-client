@@ -42,6 +42,8 @@ fn buttons() -> String {
         Button::icon(Icon::Back, "Previous page").to_string(),
         Button::icon(Icon::Next, "Next page").to_string(),
         Button::icon(Icon::Bin, "Delete Lease amendment").to_string(),
+        Button::add("Add a row").to_string(),
+        Button::icon(Icon::Minus, "Remove row 2").to_string(),
         Button::link("Lease amendment").to_string(),
         format!(
             "<label class=\"quiet-button file-button\">{}Add files<input type=\"file\" class=\"visually-hidden\" multiple></label>",

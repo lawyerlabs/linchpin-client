@@ -30,6 +30,10 @@ impl Button {
     pub(crate) fn danger(label: &str) -> Self {
         Self::new("danger-button", label)
     }
+    /// A labelled add action: the Plus icon and the text, as plain text.
+    pub(crate) fn add(label: &str) -> Self {
+        Self { class: "quiet-button", submit: false, attributes: String::new(), content: format!("{}{}", icon(Icon::Plus), html_escape(label)) }
+    }
     /// Looks like a link. In a list it is the name of the item, and it opens the item.
     pub(crate) fn link(label: &str) -> Self {
         Self::new("link-button", label)
@@ -324,6 +328,24 @@ mod tests {
         let html = Button::soft(hostile).short(hostile).named(hostile).sends("do", hostile).to_string();
         assert!(!html.contains("<script"), "{html}");
         assert!(!Button::icon(Icon::Bin, hostile).to_string().contains("<script"));
+    }
+
+    #[test]
+    fn an_add_button_escapes_its_text_and_sends_only_when_asked() {
+        let hostile = "\"><script>";
+        let html = Button::add(hostile).to_string();
+        assert!(!html.contains("<script"), "{html}");
+        assert!(html.starts_with("<button type=\"button\" class=\"quiet-button\""), "{html}");
+        assert!(Button::add("Add a row").submit().to_string().starts_with("<button type=\"submit\""));
+        let sends = Button::add("Add a row to Items").sends("add", "items").to_string();
+        assert!(sends.contains("type=\"submit\"") && sends.contains("name=\"add\" value=\"items\""), "{sends}");
+    }
+
+    #[test]
+    fn an_icon_button_with_minus_has_its_name_as_tooltip() {
+        let html = Button::icon(Icon::Minus, "Remove row").to_string();
+        assert!(html.starts_with("<button type=\"button\" class=\"icon-button\""), "{html}");
+        assert!(html.contains("aria-label=\"Remove row\"") && html.contains("title=\"Remove row\""), "{html}");
     }
 
     #[test]
