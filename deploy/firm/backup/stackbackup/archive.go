@@ -22,7 +22,7 @@ import (
 const (
 	manifestName = "linchpin-backup.json"
 	format       = "linchpin-staff-backup"
-	version      = 4
+	version      = 5
 	maxManifest  = 64 << 10
 )
 
@@ -35,6 +35,11 @@ const (
 // both opens each saved key.
 var volumes = []string{"setup-data", "auth-state", "app-state", "share-state", "plugins-state", "draft-state", "draft-package",
 	"mail-config", "auth-config", "app-config", "share-config", "plugins-config", "draft-config", "tailnet-state", "share-tailnet-state"}
+
+// The Assistant subtree is optional. Other installed apps have their own backup procedures.
+const assistantFolder = "apps/assistant"
+
+var archiveVolumes = slices.Insert(slices.Clone(volumes), slices.Index(volumes, "mail-config"), "apps")
 
 // vaultKey is the folder of that key.
 const vaultKey = "plugins-vault-key"
@@ -72,6 +77,9 @@ func describe(h *tar.Header, sum []byte) string {
 
 // included reports whether a path below a volume belongs in the archive.
 func included(volume, name string) bool {
+	if volume == "apps" {
+		return name == "." || name == "assistant" || strings.HasPrefix(name, "assistant/")
+	}
 	if volume == "app-state" && name != "." {
 		return slices.Contains(appStateFiles, name) || name == records || strings.HasPrefix(name, records+"/")
 	}
@@ -83,6 +91,9 @@ func walk(root *os.Root, volumes []string, included func(volume, name string) bo
 	for _, volume := range volumes {
 		err := fs.WalkDir(root.FS(), volume, func(name string, entry fs.DirEntry, err error) error {
 			if err != nil {
+				if volume == "apps" && name == volume && errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
 				return err
 			}
 			relative := "."
@@ -139,7 +150,7 @@ func writeArchive(out io.Writer, root *os.Root, m manifest, recipients ...age.Re
 		return nil, err
 	}
 	written, seen := contents{}, map[string]string{}
-	err = walk(root, volumes, included, func(name string, info fs.FileInfo) error {
+	err = walk(root, archiveVolumes, included, func(name string, info fs.FileInfo) error {
 		seen[name] = state(info)
 		owner, ok := info.Sys().(*syscall.Stat_t)
 		if !ok {
@@ -174,7 +185,7 @@ func writeArchive(out io.Writer, root *os.Root, m manifest, recipients ...age.Re
 		return nil, err
 	}
 	count := 0
-	err = walk(root, volumes, included, func(name string, info fs.FileInfo) error {
+	err = walk(root, archiveVolumes, included, func(name string, info fs.FileInfo) error {
 		count++
 		if seen[name] != state(info) {
 			return fmt.Errorf("%s changed during the backup", name)
@@ -230,8 +241,10 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	}
 	volumes := volumes
 	switch m.Version {
-	// Version 3 has the same folders. It is from before the filed records.
-	case version, 3:
+	case version:
+		volumes = archiveVolumes
+		// Version 3 is from before the filed records. Versions 3 and 4 have no installed apps.
+	case 4, 3:
 	case 2:
 		volumes = secondVolumes
 	case 1:
@@ -255,6 +268,9 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 		}
 		if !fs.ValidPath(name) || !slices.Contains(volumes, volume) || !included(volume, relative) ||
 			header.Mode != header.Mode&0o777 || found[name] != "" {
+			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
+		}
+		if (name == "apps" || name == assistantFolder) && header.Typeflag != tar.TypeDir {
 			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
 		}
 		if target != nil {
@@ -288,7 +304,7 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 		return m, nil, err
 	}
 	for _, volume := range volumes {
-		if found[volume] == "" {
+		if volume != "apps" && found[volume] == "" {
 			return m, nil, fmt.Errorf("the backup is incomplete: %s is missing", volume)
 		}
 	}
