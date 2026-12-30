@@ -1,0 +1,121 @@
+use std::sync::OnceLock;
+
+use quick_xml::events::Event;
+use quick_xml::name::ResolveResult;
+use quick_xml::reader::NsReader;
+use regex::Regex;
+use serde::Serialize;
+
+use crate::{Error, docx::checked_document};
+
+#[derive(Debug, Serialize)]
+pub struct Hit {
+    pub kind: &'static str,
+    pub sentence: String,
+}
+
+const RULES: [(&str, &str); 5] = [
+    ("money", r"(?i)(?:[$€£]\s*\d|\b(?:CAD|USD|EUR|GBP)\s*\d|\d[\d,.]*\s*(?:dollars?|CAD|USD|EUR|GBP)\b)"),
+    ("email", r"(?i)[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}"),
+    ("telephone", r"(?:\+?1[ .-]?)?(?:\([0-9]{3}\)|\b[0-9]{3})[ .-]?[0-9]{3}[ .-]?[0-9]{4}\b"),
+    ("postal_code", r"(?i)\b[A-Z][0-9][A-Z][ -]?[0-9][A-Z][0-9]\b"),
+    ("likely_name", r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+\p{Lu}[\p{L}'’-]+|\bDear\s+\p{Lu}[\p{L}'’-]+"),
+];
+
+/// Screen visible body paragraphs. Pictures and text in other parts cannot be screened here.
+pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
+    let (_, main) = checked_document(docx)?;
+    let mut reader = NsReader::from_reader(main.as_slice());
+    reader.config_mut().expand_empty_elements = true;
+    let mut stack = Vec::new();
+    let mut paragraphs = Vec::<String>::new();
+    let mut hits = Vec::new();
+    let mut placeholder = false;
+    static PATTERNS: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| RULES.iter().map(|(_, rule)| Regex::new(rule)).collect::<Result<Vec<_>, _>>().ok());
+    let patterns = patterns.as_ref().ok_or(Error::Unavailable)?;
+    static MARKER: OnceLock<Option<Regex>> = OnceLock::new();
+    let marker = MARKER.get_or_init(|| Regex::new(r"\[[^\[\]\r\n]*\p{L}[^\[\]\r\n]*\]|\$\{[a-zA-Z][a-zA-Z0-9_]*\}").ok());
+    let marker = marker.as_ref().ok_or(Error::Unavailable)?;
+    let bad = || Error::refused("bad_xml");
+    let mut reported_bytes = 0;
+    loop {
+        match reader.read_event().map_err(|_| bad())? {
+            Event::Start(element) => {
+                let (ns, local) = reader.resolver().resolve_element(element.name());
+                let word = matches!(ns, ResolveResult::Bound(ns) if matches!(ns.into_inner(),
+                    "http://schemas.openxmlformats.org/wordprocessingml/2006/main" | "http://purl.oclc.org/ooxml/wordprocessingml/main"));
+                let local = local.into_inner();
+                let kind = if word && local == "body" {
+                    b'b'
+                } else if word && stack.contains(&b'b') {
+                    match local {
+                        "p" => {
+                            paragraphs.push(String::new());
+                            b'p'
+                        }
+                        "t" => b't',
+                        "tab" | "br" | "cr" => {
+                            if let Some(paragraph) = paragraphs.last_mut() {
+                                paragraph.push(' ');
+                            }
+                            0
+                        }
+                        "sdt" => {
+                            placeholder = true;
+                            0
+                        }
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                stack.push(kind);
+            }
+            Event::Text(text) if stack.last() == Some(&b't') => {
+                if let Some(paragraph) = paragraphs.last_mut() {
+                    paragraph.push_str(&text.xml10_content());
+                }
+            }
+            Event::CData(text) if stack.last() == Some(&b't') => {
+                if let Some(paragraph) = paragraphs.last_mut() {
+                    paragraph.push_str(text.as_ref());
+                }
+            }
+            Event::GeneralRef(reference) if stack.last() == Some(&b't') => {
+                if let Some(paragraph) = paragraphs.last_mut() {
+                    let reference = reference.as_ref();
+                    let encoded = format!("&{reference};");
+                    paragraph.push_str(&quick_xml::escape::unescape(&encoded).map_err(|_| bad())?);
+                }
+            }
+            Event::End(_) if stack.pop() == Some(b'p') => {
+                let paragraph = paragraphs.pop().ok_or_else(bad)?;
+                placeholder |= marker.is_match(&paragraph);
+                for ((kind, _), rule) in RULES.iter().zip(patterns) {
+                    for found in rule.find_iter(&paragraph) {
+                        let before = &paragraph[..found.start()];
+                        let after = &paragraph[found.end()..];
+                        let previous = before.rfind(['!', '?', '\n']).map(|i| i + 1);
+                        let previous_period = before.rfind(". ").map(|i| i + 2);
+                        let start = previous.max(previous_period).unwrap_or(0);
+                        let next = after.find(['!', '?', '\n']).into_iter().chain(after.find(". ")).min();
+                        let end = next.map_or(paragraph.len(), |i| found.end() + i + 1);
+                        let sentence = paragraph[start..end].trim();
+                        reported_bytes += sentence.len() + 32;
+                        if reported_bytes > 2 * 1024 * 1024 {
+                            return Err(Error::refused("screening_too_large"));
+                        }
+                        hits.push(Hit { kind, sentence: sentence.into() });
+                    }
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !placeholder {
+        hits.push(Hit { kind: "no_placeholder", sentence: String::new() });
+    }
+    Ok(hits)
+}

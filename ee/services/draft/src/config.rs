@@ -13,6 +13,7 @@ use linchpin_draft_contract::firm::TrustedKey;
 use serde::Deserialize;
 
 use crate::access::PluginService;
+use crate::assistant::{Client, valid_uuid};
 
 const CONFIG_LIMIT: u64 = 64 * 1024;
 const CA_LIMIT: u64 = 1024 * 1024;
@@ -35,6 +36,15 @@ pub struct Config {
     /// The public keys that may sign a firm template. Without one, no template is accepted.
     #[serde(default)]
     template_keys: Vec<PublicKey>,
+    template_assistant: Option<AssistantConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantConfig {
+    origin: String,
+    deployment_id: String,
+    credential_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +104,20 @@ impl Config {
             Some(TrustedKey { id: k.id.clone(), key: bytes.try_into().ok()? })
         };
         self.template_keys.iter().map(|k| key(k).ok_or(ConfigError("template_keys"))).collect()
+    }
+
+    pub fn template_assistant(&self) -> Result<Option<Client>, ConfigError> {
+        let Some(config) = &self.template_assistant else { return Ok(None) };
+        let server = Server::parse(&config.origin).map_err(|_| ConfigError("template_assistant origin"))?;
+        if !valid_uuid(&config.deployment_id) {
+            return Err(ConfigError("template_assistant deployment_id"));
+        }
+        let mut raw = read_text(&config.credential_file, 4096).ok_or(ConfigError("template_assistant credential_file"))?;
+        raw.truncate(raw.trim_end_matches(['\r', '\n']).len());
+        if URL_SAFE_NO_PAD.decode(&raw).ok().is_none_or(|bytes| bytes.len() != 32) {
+            return Err(ConfigError("template_assistant credential_file"));
+        }
+        Ok(Some(Client::new(server, config.deployment_id.clone(), Secret::from_string(raw))))
     }
 
     pub fn plugins(&self) -> Result<PluginService, ConfigError> {

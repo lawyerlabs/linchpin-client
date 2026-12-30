@@ -204,3 +204,118 @@ fn publish_checks_the_signature_again_with_the_keys_of_now() {
     site.post(PERSON, "templates/publish", json!({"caller": PERSON, "id": template})).is(422, "refused");
     assert_eq!(site.templates()[0]["published_at"], Value::Null);
 }
+
+const CONVERSION: &str = "3f6c0a52-8f1e-4a7e-9d0b-6f3b2a1c4d5e";
+
+#[derive(Clone)]
+pub(super) struct SyntheticHost {
+    package: Value,
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    drop_next_cleanup: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl linchpin_draft_service::assistant::Hosted for SyntheticHost {
+    fn call(&self, id: &str, request: linchpin_draft_service::assistant::Request<'_>) -> Option<linchpin_draft_service::assistant::Reply> {
+        use linchpin_draft_service::assistant::{Reply, Request};
+        use ureq::http::StatusCode;
+        assert_eq!(id, CONVERSION);
+        let mut calls = self.calls.lock().unwrap();
+        let (call, status, body) = match request {
+            Request::Upload { name, docx } => {
+                assert_eq!(name, "Synthetic template");
+                assert!(!docx.is_empty());
+                ("upload", StatusCode::ACCEPTED, json!({"id":id,"state":"preparing","expires_at":1800000000}))
+            }
+            Request::Read => ("read", StatusCode::OK, json!({"id":id,"state":"ready","revision":1,"table":{"groups":[]}})),
+            Request::Message(body) if body["revision"] != 1 => (
+                "stale_message",
+                StatusCode::CONFLICT,
+                json!({"error":{"code":"revision_conflict","message":"Read the latest table."},"unknown":"ignored"}),
+            ),
+            Request::Message(body) => {
+                assert_eq!(body["text"], "Use one group");
+                ("message", StatusCode::OK, json!({"id":id,"state":"ready","revision":2,"table":{"groups":[]}}))
+            }
+            Request::Accept(body) => {
+                assert_eq!(body, json!({"revision":2,"keep_blanks_as_text":true}));
+                ("accept", StatusCode::OK, json!({"state":"accepted","package":self.package}))
+            }
+            Request::Cancel => {
+                if self.drop_next_cleanup.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    calls.push("cancel_unconfirmed");
+                    return None;
+                }
+                ("cancel", StatusCode::NO_CONTENT, Value::Null)
+            }
+        };
+        calls.push(call);
+        Some(Reply { status, body })
+    }
+}
+
+fn assistant_site(valid: bool) -> (Site, SyntheticHost) {
+    let signer = Signer::new(7);
+    let package = signer.package(PERSON, DOCX);
+    let mut hosted = SyntheticHost {
+        package: json!({"template_json":package["manifest"],"signature_json":package["signature"],"template_docx":package["docx"]}),
+        calls: Arc::new(Mutex::new(Vec::new())),
+        drop_next_cleanup: Arc::default(),
+    };
+    if !valid {
+        hosted.package["signature_json"] = STANDARD.encode(b"invalid").into();
+    }
+    let site = Site::with_hosted(tempfile::tempdir().unwrap(), vec![signer.trusted()], Some(hosted.clone()));
+    site.world().plugin = PUBLISHER;
+    (site, hosted)
+}
+
+fn upload_body(text: &str, confirmed: bool) -> Value {
+    json!({"caller":PERSON,"id":CONVERSION,"name":"Synthetic template","docx":STANDARD.encode(docx_with_text(text)), "confirmed":confirmed})
+}
+
+#[test]
+fn assistant_screens_locally_and_checks_publisher_before_the_hosted_call() {
+    let (site, host) = assistant_site(true);
+    let route = "templates/conversions/upload";
+    site.post(PERSON, route, upload_body("[Test Field]", false)).is(400, "invalid_input");
+    site.world().plugin = ACTIVE;
+    site.post(PERSON, route, upload_body("[Test Field]", true)).is(403, "not_authorized");
+    site.world().plugin = PUBLISHER;
+    let refusal = site.post(PERSON, route, upload_body("Dear Rowan. $120, example@example.test, 416-555-0100, K1A 0B1.", true));
+    refusal.is(422, "upload_screening");
+    let error = refusal.json();
+    let kinds: BTreeSet<_> = error["error"]["hits"].as_array().unwrap().iter().map(|hit| hit["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, BTreeSet::from(["email", "likely_name", "money", "no_placeholder", "postal_code", "telephone"]));
+    assert!(host.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn assistant_uses_the_seen_revision_and_only_deletes_after_a_verified_import() {
+    let (site, host) = assistant_site(true);
+    let one = json!({"caller":PERSON,"id":CONVERSION});
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    assert_eq!(site.good(PERSON, "templates/conversions/read", one.clone())["revision"], 1);
+    site.post(OWNER, "templates/conversions/read", json!({"caller":OWNER,"id":CONVERSION})).is(404, "not_found");
+    let wrong = json!({"caller":PERSON,"id":CONVERSION,"revision":5,"text":"Use one group"});
+    site.post(PERSON, "templates/conversions/message", wrong).is(409, "revision_conflict");
+    let edit = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":"Use one group"});
+    assert_eq!(site.good(PERSON, "templates/conversions/message", edit)["revision"], 2);
+    let accept = json!({"caller":PERSON,"id":CONVERSION,"revision":2,"keep_blanks_as_text":true});
+    host.drop_next_cleanup.store(true, std::sync::atomic::Ordering::Relaxed);
+    let first = site.good(PERSON, "templates/conversions/accept", accept.clone());
+    assert_eq!(first["cleanup_pending"], true);
+    let retry = site.good(PERSON, "templates/conversions/accept", accept);
+    assert_eq!(retry["id"], first["id"]);
+    assert_eq!(retry["cleanup_pending"], false);
+    assert_eq!(*host.calls.lock().unwrap(), ["upload", "read", "stale_message", "message", "accept", "cancel_unconfirmed", "cancel"]);
+    assert_eq!(site.templates().len(), 1);
+    assert!(site.templates()[0]["published_at"].is_null());
+
+    let (refused, host) = assistant_site(false);
+    refused.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    refused
+        .post(PERSON, "templates/conversions/accept", json!({"caller":PERSON,"id":CONVERSION,"revision":2,"keep_blanks_as_text":true}))
+        .is(422, "refused");
+    assert!(refused.templates().is_empty());
+    assert_eq!(*host.calls.lock().unwrap(), ["upload", "accept"]);
+}

@@ -26,6 +26,9 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::access::{Auth, PluginAccess, Plugins};
+use crate::assistant::Hosted;
+
+mod assistant;
 use crate::apply_child::{Applied, ApplyRunner};
 use crate::audit::{AuditAction, AuditKind};
 use crate::docx::MAX_DOCX_BYTES;
@@ -38,6 +41,7 @@ use crate::store::{PackageFiles, SaveKind, Store, TemplateSummary};
 
 /// Requests that hold a DOCX or form values at one time, in the body or in the reply.
 pub const MAX_LARGE_REQUESTS: usize = 4;
+const MAX_ASSISTANT_REQUESTS: usize = 3;
 const LARGE_WAIT: Duration = Duration::from_secs(5);
 const BODY_TIMEOUT: Duration = Duration::from_secs(60);
 /// The target that Auth sees for a record that has no ID yet, as in Sign.
@@ -50,8 +54,10 @@ pub struct Service {
     installation: String,
     apply: ApplyRunner,
     large_slots: Arc<Semaphore>,
+    assistant_slots: Arc<Semaphore>,
     /// The keys that may sign a firm template. With none, no package is accepted.
     template_keys: Vec<TrustedKey>,
+    assistant: Option<assistant::Assistant>,
 }
 
 #[derive(Debug)]
@@ -66,6 +72,7 @@ enum Fail {
     /// The change was committed, or may be, and Auth did not confirm the reply.
     OutcomeUnknown,
     Store(Error),
+    Assistant(StatusCode, Value),
 }
 type Outcome<T> = Result<T, Fail>;
 
@@ -122,13 +129,21 @@ impl Service {
             installation,
             apply,
             large_slots: Arc::new(Semaphore::new(MAX_LARGE_REQUESTS)),
+            assistant_slots: Arc::new(Semaphore::new(MAX_ASSISTANT_REQUESTS)),
             template_keys: Vec::new(),
+            assistant: None,
         }
     }
 
     #[must_use]
     pub fn with_template_keys(mut self, keys: Vec<TrustedKey>) -> Self {
         self.template_keys = keys;
+        self
+    }
+
+    #[must_use]
+    pub fn with_template_assistant(mut self, hosted: impl Hosted + 'static) -> Self {
+        self.assistant = Some(assistant::Assistant::new(hosted));
         self
     }
 
@@ -220,12 +235,7 @@ impl Service {
     /// Admission for an import or a publish: the tick of the administrator, and the licence.
     fn admit_publisher(&self, token: &Secret, op: Op, target: &str, caller: &Id) -> Outcome<(DraftGrant, Id)> {
         let (first, person, answer) = self.admit_caller(token, op, target, caller)?;
-        if !answer.templates {
-            return Err(Fail::Denied);
-        }
-        if !answer.licence_active {
-            return Err(Fail::LicenceInactive);
-        }
+        require_publisher(answer)?;
         Ok((first, person))
     }
 
@@ -284,6 +294,16 @@ impl Service {
     }
 }
 
+fn require_publisher(answer: PluginAccess) -> Outcome<()> {
+    if !answer.templates {
+        return Err(Fail::Denied);
+    }
+    if !answer.licence_active {
+        return Err(Fail::LicenceInactive);
+    }
+    Ok(())
+}
+
 fn in_time(grant: &DraftGrant) -> Outcome<()> {
     if Instant::now() < grant.deadline { Ok(()) } else { Err(Fail::Unavailable) }
 }
@@ -335,6 +355,7 @@ impl Size {
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/staff/v1/owners", route(Size::Small, owners))
+        .merge(assistant::routes())
         .route("/staff/v1/templates/import", route(Size::Docx, template_import))
         .route("/staff/v1/templates/list", route(Size::Small, template_list))
         .route("/staff/v1/templates/read", route(Size::SmallWithLargeWork, template_read))
@@ -363,15 +384,25 @@ pub fn routes(service: Arc<Service>) -> Router {
 }
 
 fn route<B: DeserializeOwned + Send + 'static>(size: Size, work: fn(&Service, &Secret, B) -> Outcome<Reply>) -> MethodRouter<Arc<Service>> {
-    post(
-        move |State(service): State<Arc<Service>>, request: Request| async move { handle(service, request, size, work).await.unwrap_or_else(failure) },
-    )
+    route_with_slots(size, |service| &service.large_slots, work)
+}
+
+fn route_with_slots<B: DeserializeOwned + Send + 'static>(
+    size: Size,
+    slots: fn(&Service) -> &Arc<Semaphore>,
+    work: fn(&Service, &Secret, B) -> Outcome<Reply>,
+) -> MethodRouter<Arc<Service>> {
+    post(move |State(service): State<Arc<Service>>, request: Request| async move {
+        let pool = slots(&service).clone();
+        handle(service, request, size, pool, work).await.unwrap_or_else(failure)
+    })
 }
 
 async fn handle<B: DeserializeOwned + Send + 'static>(
     service: Arc<Service>,
     request: Request,
     size: Size,
+    pool: Arc<Semaphore>,
     work: fn(&Service, &Secret, B) -> Outcome<Reply>,
 ) -> Outcome<Response> {
     let (parts, body) = request.into_parts();
@@ -382,7 +413,7 @@ async fn handle<B: DeserializeOwned + Send + 'static>(
         return Err(Fail::ContentType);
     }
     let permit = if size.large() {
-        let slot = tokio::time::timeout(LARGE_WAIT, service.large_slots.clone().acquire_owned()).await;
+        let slot = tokio::time::timeout(LARGE_WAIT, pool.acquire_owned()).await;
         Some(slot.ok().and_then(Result::ok).ok_or(Fail::Unavailable)?)
     } else {
         None
@@ -429,6 +460,7 @@ fn reply(status: StatusCode, body: impl Into<Body>) -> Response {
 
 fn failure(fail: Fail) -> Response {
     let (status, code) = match &fail {
+        Fail::Assistant(status, body) => return reply(*status, body.to_string()),
         Fail::Invalid => (400, "invalid_input"),
         Fail::ContentType => (415, "unsupported_type"),
         Fail::TooLarge => (413, "too_large"),

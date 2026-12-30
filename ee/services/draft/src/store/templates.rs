@@ -41,6 +41,8 @@ struct Record {
     imported_at: DateTime<Utc>,
     published_by: Option<Id>,
     published_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    assistant_revision: Option<(u64, bool)>,
 }
 
 /// The files of a package, as LawyerLabs sent them.
@@ -67,7 +69,32 @@ impl Record {
 
 impl Store {
     pub fn import_template(&mut self, person: &Id, files: &PackageFiles, keys: &[TrustedKey]) -> Result<Id, Error> {
-        let id = Id::new()?;
+        self.import_template_at(person, Id::new()?, None, files, keys)
+    }
+
+    /// A retry after receipt cleanup can recover the same local result.
+    pub(crate) fn assistant_receipt(&self, person: &Id, id: &Id, revision: (u64, bool)) -> Result<bool, Error> {
+        match self.read_record(id) {
+            Ok(record) if record.imported_by == *person && record.assistant_revision == Some(revision) => Ok(true),
+            Ok(_) => Err(Error::Conflict),
+            Err(Error::NotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn import_template_at(
+        &mut self,
+        person: &Id,
+        id: Id,
+        assistant_revision: Option<(u64, bool)>,
+        files: &PackageFiles,
+        keys: &[TrustedKey],
+    ) -> Result<Id, Error> {
+        if let Some(revision) = assistant_revision
+            && self.assistant_receipt(person, &id, revision)?
+        {
+            return Ok(id);
+        }
         self.audited(person, AuditAction::Create, AuditKind::Template, &id, true, |_| {
             if keys.is_empty() {
                 return Err(Error::refused("no_trusted_key"));
@@ -88,6 +115,7 @@ impl Store {
                 imported_at: self.now(),
                 published_by: None,
                 published_at: None,
+                assistant_revision,
             };
             self.write_record(&record)?;
             Ok(id)

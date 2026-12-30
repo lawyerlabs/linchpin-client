@@ -167,6 +167,13 @@ impl Site {
         site
     }
     fn at(dir: tempfile::TempDir, keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
+        Self::with_hosted(dir, keys, None::<templates::SyntheticHost>)
+    }
+    fn with_hosted(
+        dir: tempfile::TempDir,
+        keys: Vec<linchpin_draft_contract::firm::TrustedKey>,
+        hosted: Option<impl linchpin_draft_service::assistant::Hosted + 'static>,
+    ) -> Self {
         let store = make_store(dir.path());
         let offered = store.release().offered().cloned().collect();
         let mut sessions = HashMap::new();
@@ -182,7 +189,10 @@ impl Site {
             plugin: ACTIVE,
             calls: Vec::new(),
         }));
-        let service = Service::new(store, Fake(world.clone()), Fake(world.clone()), INSTALLATION.to_owned(), runner()).with_template_keys(keys);
+        let mut service = Service::new(store, Fake(world.clone()), Fake(world.clone()), INSTALLATION.to_owned(), runner()).with_template_keys(keys);
+        if let Some(hosted) = hosted {
+            service = service.with_template_assistant(hosted);
+        }
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let address = listener.local_addr().unwrap();

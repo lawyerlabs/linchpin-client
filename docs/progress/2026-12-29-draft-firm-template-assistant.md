@@ -1,0 +1,25 @@
+# Firm-side template Assistant
+
+The Draft service implements the firm-side upload, read, correction, acceptance and
+cancellation for the [firm templates spec](../specs/draft-firm-templates.md). The
+browser application calls Draft, and Draft calls the configured HTTPS service.
+Only a Draft publisher with an active licence can use the Assistant.
+
+Set `template_assistant` in the Draft service JSON with `origin`, `deployment_id`
+and `credential_file`. The origin is an HTTPS origin. The lowercase deployment
+UUID and the private credential file come from firm enrolment. The file contains
+the 32-byte enrolment credential encoded as unpadded base64url. Configure trusted
+`template_keys` before enabling uploads. The connection is optional. Draft
+continues to serve saved documents and published templates without it.
+
+The firm checks the main Word part before an upload and requires confirmation that
+the file contains no real client information. Its checks look at body text only and
+can miss information, including text in pictures or other parts. The firm sends one
+conversion ID on retries. After accept, Draft verifies and stores the signed package
+before confirming receipt to the host. If confirmation cannot be verified, accepting
+again with the same revision retries cleanup without creating a second template.
+Unfinished conversions lose their local association when Draft restarts, and their
+hosted copy expires within 24 hours.
+
+Withdrawal and deletion of published templates, browser qualification, and the Word
+round trip remain separate work.

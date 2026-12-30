@@ -5022,6 +5022,7 @@ dependencies = [
  "linchpin-draft-service",
  "linchpin-sealed-store",
  "quick-xml 0.42.0",
+ "regex",
  "ring",
  "rustix 1.1.6",
  "serde",
