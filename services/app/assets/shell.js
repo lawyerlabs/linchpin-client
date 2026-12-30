@@ -324,6 +324,66 @@
     document.getElementById('main').inert = matchMedia(NARROW_QUERY).matches &&
       (!!rail && rail.dataset.rail === 'open' || !!document.querySelector('.tool-panel:not([hidden])'));
   }
+  // The rail stays in the shell. Only the active tool takes space from the workspace.
+  window.addEventListener("resize", () => {
+    document.querySelectorAll("[data-panel-resize]").forEach(handle => handle.dispatchEvent(new Event("resize")));
+  });
+  function resizePanel(panel, key, initial) {
+    const host = panel.classList.contains('product-tools') ? panel.parentElement : panel;
+    const title = panel.querySelector('.product-panel-heading');
+    const handle = document.createElement('div');
+    handle.tabIndex = 0;
+    handle.dataset.panelResize = '';
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-label', 'Resize right panel');
+    handle.setAttribute('aria-orientation', 'vertical');
+    const expand = makeButton('quiet-button', 'Expand');
+    expand.dataset.panelExpand = '';
+    title.prepend(handle);
+    title.querySelector('h2').after(expand);
+    const storageKey = 'panel-width:' + key;
+    let preferred = initial, expanded = false;
+    try {
+      const saved = Number(localStorage.getItem(storageKey));
+      if (Number.isFinite(saved) && saved >= 280) preferred = saved;
+    } catch (_) {}
+    function render() {
+      const max = Math.max(280, Math.floor(innerWidth * (innerWidth > 1100 ? 0.49 : 0.40)));
+      const width = expanded ? max : Math.min(preferred, max);
+      host.style.setProperty('--panel-width', width + 'px');
+      handle.setAttribute('aria-valuemin', '280');
+      handle.setAttribute('aria-valuemax', String(max));
+      handle.setAttribute('aria-valuenow', String(width));
+      expand.textContent = expanded ? 'Restore' : 'Expand';
+      expand.setAttribute('aria-pressed', String(expanded));
+    }
+    function resize(width) {
+      expanded = false;
+      preferred = Math.min(Number(handle.getAttribute('aria-valuemax')), Math.max(280, Math.round(width)));
+      render();
+    }
+    function save() {
+      try { localStorage.setItem(storageKey, String(preferred)); } catch (_) {}
+    }
+    expand.onclick = () => { expanded = !expanded; render(); };
+    handle.onkeydown = event => {
+      const width = Number(handle.getAttribute('aria-valuenow'));
+      const sizes = {ArrowLeft:width+24, ArrowRight:width-24, Home:280, End:innerWidth};
+      if (!Object.hasOwn(sizes, event.key)) return;
+      event.preventDefault();
+      resize(sizes[event.key]);
+      save();
+    };
+    handle.onpointerdown = event => {
+      if (event.button !== 0) return;
+      const start = panel.getBoundingClientRect().width;
+      handle.setPointerCapture(event.pointerId);
+      handle.onpointermove = move => resize(start + event.clientX - move.clientX);
+      handle.onlostpointercapture = () => { handle.onpointermove = null; save(); };
+    };
+    render();
+    handle.addEventListener("resize", render);
+  }
   var panelSetters = new WeakMap();
   var itemButtons = new WeakMap();
   // The right strip. Tools above the separator serve the whole app and stay when the page
@@ -491,6 +551,7 @@
       railIcon(close, railGlyphs.panelRight);
       railLabel(close, 'Close ' + panel.getAttribute('aria-label'));
       panel.querySelector('.product-panel-heading').append(close);
+      resizePanel(panel, panel.id, panel.id === 'tool-research' ? 480 : 400);
       serveTool(panel);
       close.addEventListener('click', function () { dismiss(panel); });
       button.addEventListener('click', function () {
@@ -989,6 +1050,7 @@
         heading.replaceWith(title);
         title.append(heading, toggle);
         panel.append(body);
+        if (!setup) resizePanel(panel, group.dataset.productTabs, name === 'Assistant' ? 400 : 520);
         // A closed panel leaves an icon strip. A phone has no room for one, so there a
         // named button waits in the workspace header.
         var icons = tabs.map(function (tab) {

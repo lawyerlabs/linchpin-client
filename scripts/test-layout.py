@@ -100,3 +100,37 @@ for scheme in ("light", "dark"):
         if not checks or not all(checks.values()):
             raise SystemExit(f"actions {scheme} {width}px: {checks}")
         print(f"actions {scheme} {width}px passed")
+
+panels = """(() => {
+  const panel = document.querySelector('#tool-record');
+  const button = document.querySelector('.tool-strip [aria-controls=tool-record]');
+  const handle = panel.querySelector('[data-panel-resize]');
+  const expand = panel.querySelector('[data-panel-expand]');
+  const main = document.querySelector('main');
+  const original = main.offsetWidth;
+  button.click();
+  const before = panel.offsetWidth;
+  handle.focus();
+  handle.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight'}));
+  const resized = panel.offsetWidth;
+  expand.click();
+  const expanded = panel.offsetWidth;
+  expand.click();
+  const restored = panel.offsetWidth;
+  button.click();
+  const closed = panel.hidden && main.offsetWidth === original;
+  button.click();
+  return {
+    closed,
+    resized: innerWidth <= 700 ? !handle.offsetWidth : resized === before - 24 && expanded > resized,
+    restored: restored === resized && panel.offsetWidth === resized,
+    rail: innerWidth <= 700 || panel.getBoundingClientRect().right <= button.closest('.tool-strip').getBoundingClientRect().left + 1,
+    fits: document.documentElement.scrollWidth <= innerWidth + 1,
+  };
+})()"""
+for width in (390, 900, 1101, 1440):
+    url = f"{args.origin}/view/light/sign"
+    checks = json.loads(subprocess.check_output([args.blood, "eval", "--width", str(width), url, "--script", panels]))
+    if not checks or not all(checks.values()):
+        raise SystemExit(f"panels {width}px: {checks}")
+    print(f"panels {width}px passed")

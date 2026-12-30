@@ -768,7 +768,6 @@ button.workspace-item:hover { background: var(--state-hover); }
 #sign-lifecycle { white-space: pre-line; }
 
 /* Convert (ADR 0020). The text panel is wider than the others: people read a page of text in it. */
-#convert-pdf > .product-grid:has(> .product-tools:not([hidden])) { --tools-width: minmax(16rem, min(25rem, 32vw)); }
 /* The rows of the list are short, so the original page gets the room. */
 #convert-pdf > .product-grid:has(> .product-workspace:not([hidden])) { --workspace-width: 14rem; }
 #convert-start .product-preview-content { max-width: 48rem; }
@@ -823,3 +822,13 @@ select[data-combobox][hidden] { display: none; }
 .list-filter[data-list-scope] .field-row .field { margin: 0; }
 .list-filter[data-list-scope] + [data-selections]:not([hidden]) { margin-block: 8px; }
 [data-list-results][aria-busy=true] { cursor: progress; }
+
+[data-panel-resize], [data-panel-expand] { display: none; }
+@media (min-width: 701px) and (min-height: 501px), (min-width: 951px) {
+  .staff-shell > .tool-panel { flex-basis: min(var(--panel-width, var(--size-dock-column)), 49vw); }
+  .staff-shell .product-grid:has(> .product-tools:not([hidden])) { --tools-width: min(var(--panel-width, var(--size-dock-column)), 49vw); }
+  .product-panel-heading [data-panel-expand] { display: inline-flex; margin-inline-start: auto; }
+  [data-panel-resize] { display: block; position: absolute; inset-inline-start: -18px; top: 12px; width: 16px; height: 42px; cursor: ew-resize; touch-action: none; }
+  [data-panel-resize]::before { content: ""; display: block; margin: 6px auto; width: 3px; height: 30px; background: var(--line-control-edge); }
+  [data-panel-resize]:hover::before, [data-panel-resize]:focus-visible::before { background: var(--line-focus); }
+}
