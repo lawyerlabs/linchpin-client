@@ -14,7 +14,8 @@ use linchpin_auth_server::{
     router,
     store::admission::{
         AI_AUDIENCE, CheckOutcome, CheckRequest, DRAFT_STAFF_AUDIENCE, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, PLUGINS_AUDIENCE,
-        PLUGINS_STAFF_AUDIENCE, Phase, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
+        PLUGINS_STAFF_AUDIENCE, Phase, REGISTER_STAFF_AUDIENCE, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE,
+        Target,
     },
 };
 use sha2::{Digest, Sha256};
@@ -2597,4 +2598,50 @@ mod members_http {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{op}");
         }
     }
+}
+
+#[test]
+fn register_matter_read_binds_staff_installation_and_exact_target() {
+    let mut w = world();
+    let bob = add_member(&mut w.store, "bob-register@example.invalid", false);
+    let session = signed_in(&mut w.store, "bob-register@example.invalid");
+    let token = delegated(&mut w, &session, REGISTER_STAFF_AUDIENCE);
+    let svc = service(&mut w, REGISTER_STAFF_AUDIENCE);
+    let company = "a".repeat(32);
+    let matter = "01234567-89ab-cdef-0123-456789abcdef";
+    let mut request = req(&token, "register.matter.read", Phase::Admission, "register_matter", &format!("{company}:{matter}"), None);
+    request.audience = REGISTER_STAFF_AUDIENCE.into();
+    for phase in [Phase::Admission, Phase::Disclosure] {
+        request.phase = phase;
+        let decision = decide(&mut w, &svc, &request);
+        assert_eq!(decision.decision, "allow");
+        assert_eq!(decision.user_id.as_deref(), Some(bob.as_str()));
+        assert_eq!(decision.target.id, request.target.id);
+    }
+    request.phase = Phase::Effect;
+    denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    request.phase = Phase::Admission;
+    for bad in [
+        "bad:01234567-89ab-cdef-0123-456789abcdef".to_owned(),
+        format!("{company}:00000000-0000-0000-0000-000000000000"),
+        format!("{company}:01234567-89AB-cdef-0123-456789abcdef"),
+        format!("{company}:0123456789abcdef0123456789abcdef"),
+    ] {
+        request.target.id = bad;
+        denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    }
+    request.target.id = format!("{company}:{matter}");
+    request.target.auth_user_id = Some(bob);
+    denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    request.target.auth_user_id = None;
+    request.target.kind = "draft_document".into();
+    denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    request.target.kind = "register_matter".into();
+    let other = delegated(&mut w, &session, SIGN_STAFF_AUDIENCE);
+    request.subject_token = other;
+    denied(&decide(&mut w, &svc, &request), DenyReason::WrongAudience);
+    request.subject_token = token;
+    raw(&w.data).execute("UPDATE sessions SET revoked = 1 WHERE id = ?1", [hex_sha(&session)]).unwrap();
+    request.phase = Phase::Disclosure;
+    denied(&decide(&mut w, &svc, &request), DenyReason::DeviceRevoked);
 }

@@ -636,6 +636,72 @@ impl PluginAdmission {
     }
 }
 
+/// Staff identity and installation binding for a Register matter read.
+/// Register must independently check company membership and matter access.
+pub const REGISTER_STAFF_AUDIENCE: &str = "linchpin:register:staff";
+
+pub struct RegisterAdmission {
+    inner: StaffAdmission,
+}
+
+pub struct RegisterGrant {
+    pub deadline: Instant,
+    pub user_id: String,
+    pub device_id: String,
+    target: String,
+}
+
+impl RegisterGrant {
+    /// Both decisions must name the same person, device and exact matter.
+    pub fn same_actor(&self, other: &Self) -> bool {
+        self.user_id == other.user_id && self.device_id == other.device_id && self.target == other.target
+    }
+}
+
+impl RegisterAdmission {
+    pub fn new(server: Server, trust: &Trust, credential: Secret, issuer: String, installation: String) -> Result<Self, AdmissionError> {
+        Ok(Self { inner: StaffAdmission::new(server, trust, credential, issuer, installation, REGISTER_STAFF_AUDIENCE)? })
+    }
+
+    pub fn check_matter(&self, subject: &Secret, phase: Phase, company: &str, matter: &str) -> Result<RegisterGrant, AdmissionError> {
+        if phase == Phase::Effect || !crate::secret::is_hex64(subject.expose()) || !user_id(company) || !register_matter_id(matter) {
+            return Err(AdmissionError::Denied);
+        }
+        let target_id = format!("{company}:{matter}");
+        let target = Target { kind: "register_matter".into(), id: target_id.as_str().into(), auth_user_id: None };
+        let request = AuthCheck {
+            request_id: &request_id()?,
+            audience: REGISTER_STAFF_AUDIENCE,
+            product_installation_id: &self.inner.installation,
+            operation: "register.matter.read",
+            phase,
+            target: &target,
+            subject_token: subject.expose(),
+        };
+        let started = Instant::now();
+        let response: Decision =
+            self.inner.transport.plan_check(&self.inner.credential, &request, BUDGET).map_err(|_| AdmissionError::Unavailable)?;
+        let deadline = started + BUDGET;
+        if Instant::now() >= deadline || !response.answers(&request, &self.inner.issuer) || response.owner_user_id.is_some() {
+            return Err(AdmissionError::Unavailable);
+        }
+        match (response.decision.as_str(), response.deny_reason, response.firm_id, response.user_id, response.device_id) {
+            ("allow", None, Some(firm), Some(user), Some(device)) if firm == "firm" && user_id(&user) && !device.is_empty() => {
+                Ok(RegisterGrant { deadline, user_id: user, device_id: device, target: target_id })
+            }
+            ("deny", Some(_), None, None, None) => Err(AdmissionError::Denied),
+            _ => Err(AdmissionError::Unavailable),
+        }
+    }
+}
+
+fn register_matter_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { *b == b'-' } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
+        && bytes.iter().any(|b| matches!(b, b'1'..=b'9' | b'a'..=b'f'))
+}
+
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 
 pub struct AiAdmission {
@@ -860,6 +926,93 @@ mod tests {
                 assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "local denial must send no request");
             }
         }
+    }
+
+    #[test]
+    fn register_admission_checks_exact_target_and_local_input() {
+        let issuer = "lpa_00000000000000000000000000000001";
+        let installation = "lps_00000000000000000000000000000002";
+        let company = "a".repeat(32);
+        let matter = "01234567-89ab-cdef-0123-456789abcdef";
+        for case in ["allow", "deny", "target", "issuer", "audience", "malformed"] {
+            let (transport, listener) = crate::transport::tests::loopback();
+            let client = RegisterAdmission {
+                inner: StaffAdmission {
+                    transport,
+                    credential: Secret::new("a".repeat(64)),
+                    issuer: issuer.into(),
+                    installation: installation.into(),
+                    audience: REGISTER_STAFF_AUDIENCE,
+                },
+            };
+            let server = crate::transport::tests::respond(listener, 200, move |req| {
+                assert_eq!(req["target"]["type"], "register_matter");
+                assert_eq!(req["target"]["id"], format!("{}:{}", "a".repeat(32), matter));
+                assert_eq!(req["operation"], "register.matter.read");
+                assert_eq!(req["phase"], "admission");
+                if case == "malformed" {
+                    return "{}".into();
+                }
+                let mut wire = json!({"version":1,"request_id":req["request_id"],"decision":"allow","deny_reason":null,
+                    "auth_installation_id":issuer,"firm_id":"firm","user_id":"c".repeat(32),"device_id":"device","audience":REGISTER_STAFF_AUDIENCE,
+                    "product_installation_id":installation,"operation":"register.matter.read","phase":"admission","target":req["target"],"policy_version":5,"decided_at":1});
+                match case {
+                    "deny" => {
+                        wire["decision"] = json!("deny");
+                        wire["deny_reason"] = json!("not_permitted");
+                        for field in ["firm_id", "user_id", "device_id"] {
+                            wire[field] = json!(null);
+                        }
+                    }
+                    "target" => wire["target"]["id"] = json!("wrong"),
+                    "issuer" => wire["auth_installation_id"] = json!("wrong"),
+                    "audience" => wire["audience"] = json!("wrong"),
+                    _ => {}
+                }
+                wire.to_string()
+            });
+            let result = client.check_matter(&Secret::new("b".repeat(64)), Phase::Admission, &company, matter);
+            server.join().unwrap();
+            match case {
+                "allow" => {
+                    let grant = result.unwrap();
+                    assert_eq!(grant.user_id, "c".repeat(32));
+                    assert_eq!(grant.device_id, "device");
+                }
+                "deny" => assert!(matches!(result, Err(AdmissionError::Denied))),
+                _ => assert!(matches!(result, Err(AdmissionError::Unavailable))),
+            }
+        }
+        let (transport, listener) = crate::transport::tests::loopback();
+        listener.set_nonblocking(true).unwrap();
+        let client = RegisterAdmission {
+            inner: StaffAdmission {
+                transport,
+                credential: Secret::new("a".repeat(64)),
+                issuer: issuer.into(),
+                installation: installation.into(),
+                audience: REGISTER_STAFF_AUDIENCE,
+            },
+        };
+        for (phase, company, matter) in [
+            (Phase::Effect, company.as_str(), matter),
+            (Phase::Admission, "bad", matter),
+            (Phase::Admission, company.as_str(), "00000000-0000-0000-0000-000000000000"),
+        ] {
+            assert!(matches!(client.check_matter(&Secret::new("b".repeat(64)), phase, company, matter), Err(AdmissionError::Denied)));
+        }
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        let grant = |user: &str, device: &str, target: &str| RegisterGrant {
+            deadline: Instant::now() + BUDGET,
+            user_id: user.into(),
+            device_id: device.into(),
+            target: target.into(),
+        };
+        let first = grant("u", "device", "company:matter");
+        assert!(first.same_actor(&grant("u", "device", "company:matter")));
+        assert!(!first.same_actor(&grant("v", "device", "company:matter")));
+        assert!(!first.same_actor(&grant("u", "other", "company:matter")));
+        assert!(!first.same_actor(&grant("u", "device", "company:other")));
     }
 
     #[test]
