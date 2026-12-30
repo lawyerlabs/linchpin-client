@@ -1,5 +1,11 @@
 // Only the original select can submit an identifier.
 let choiceId = 0;
+function selectionChip(makeButton, label) {
+  const chip = makeButton('quiet-button', label + ' ×');
+  chip.title = 'Remove ' + label;
+  chip.setAttribute('aria-label', chip.title);
+  return chip;
+}
 function enhanceChoices(root, makeButton, offerCreation) {
   'use strict';
   root.querySelectorAll('select[data-combobox]').forEach(function (select) {
@@ -125,8 +131,7 @@ function enhanceChoices(root, makeButton, offerCreation) {
       chips.hidden = !selected.length;
       for (const box of selected.slice(0, details.open ? selected.length : 3)) {
         const label = box.labels[0].textContent.trim();
-        const chip = makeButton('quiet-button', label + ' ×');
-        chip.setAttribute('aria-label', 'Remove ' + label);
+        const chip = selectionChip(makeButton, label);
         chip.disabled = box.disabled;
         chip.onclick = () => {
           box.click();

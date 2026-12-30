@@ -181,8 +181,7 @@
       const summary = document.createElement('summary');
       summary.className = 'row-action';
       summary.textContent = '⋯';
-      summary.title = 'More actions';
-      summary.setAttribute('aria-label', 'More actions for ' + cell.closest('tr').querySelector('th').firstChild.textContent.trim());
+      railLabel(summary, 'More actions for ' + cell.closest('tr').querySelector('th').firstChild.textContent.trim());
       more.append(summary, ...actions.slice(3));
       cell.append(more);
       more.onkeydown = event => {
@@ -227,7 +226,7 @@
       const active = fields.filter(el => el.value !== defaults.get(el));
       chips.hidden = !active.length;
       function remove(label, targets) {
-        const button = makeButton('quiet-button', label);
+        const button = label ? selectionChip(makeButton, label) : makeButton('quiet-button', 'Clear all');
         button.onclick = () => {
           for (const field of targets) {
             field.value = defaults.get(field);
@@ -240,9 +239,9 @@
       }
       for (const el of active) {
         const label = el.closest('.field')?.querySelector('label')?.textContent || el.labels[0]?.textContent.trim() || el.name;
-        remove(label + ' ' + (el.selectedOptions?.[0]?.label || el.value) + ' ×', [el]);
+        remove(label + ' ' + (el.selectedOptions?.[0]?.label || el.value), [el]);
       }
-      if (active.length) remove('Clear all', fields);
+      if (active.length) remove(null, fields);
     }
     async function refresh() {
       const request = pending = new AbortController();
@@ -824,7 +823,7 @@
       if (!timer && panel.id !== 'tool-record') return;
       const name = panel.getAttribute('aria-label');
       const trigger = makeButton('quiet-button', '⋯');
-      trigger.setAttribute('aria-label', name + ' quick controls');
+      railLabel(trigger, name + ' quick controls');
       trigger.classList.add('activity-button');
       const pop = document.createElement('div');
       pop.className = 'activity-controls';
@@ -1048,8 +1047,11 @@
         link.rel = 'noopener noreferrer';
         var excerpt = document.createElement('p');
         excerpt.textContent = source.excerpt;
-        var remove = makeButton('quiet-button', 'Remove');
-        remove.setAttribute('aria-label', 'Remove ' + name);
+        var remove = makeButton('icon-button');
+        const minus = drawIcon('M5 12h14');
+        minus.classList.add('icon');
+        remove.append(minus);
+        railLabel(remove, 'Remove ' + name);
         remove.addEventListener('click', function () { sources.delete(id); update(); });
         item.append(name, excerpt, link, ' ', remove);
         list.append(item);
