@@ -58,11 +58,15 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         page.get_by_label("Personal spending limit (USD)").fill("1.25")
         page.get_by_role("button", name="Save limit", exact=True).click()
         expect(page.get_by_text("USD 1.25", exact=True)).to_be_visible()
+        page.wait_for_load_state("load")
+        page.evaluate("document.fonts.ready")
         rows = page.locator('table[aria-labelledby="usage"] tbody tr')
         assert rows.count() == 6
         for row in rows.all():
-            label, value = [cell.bounding_box() for cell in row.locator("th, td").all()]
-            assert label["x"] + label["width"] <= value["x"], "usage value stacked below label"
+            assert row.evaluate("""row => {
+                const [label, value] = Array.from(row.cells, cell => cell.getBoundingClientRect());
+                return label.width > 0 && value.width > 0 && label.right <= value.left;
+            }"""), "usage value stacked below label"
         page.get_by_role("button", name="Sign in with OpenRouter", exact=True).click()
         expect(page.get_by_role("link", name="Continue to OpenRouter", exact=True)).to_be_visible()
         assert "openrouter.ai" not in page.content()
