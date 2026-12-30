@@ -1,13 +1,14 @@
 // Leave short lists native. Only the original select can submit an identifier.
-(function () {
+let choiceId = 0;
+function enhanceChoices(root) {
   'use strict';
-  document.querySelectorAll('select[data-combobox]').forEach(function (select, index) {
+  root.querySelectorAll('select[data-combobox]').forEach(function (select) {
     const options = Array.from(select.options).filter(o => !o.matches(':disabled') && !o.hidden);
     if (select.multiple || select.disabled || options.filter(o => o.value).length < 8) return;
     const input = document.createElement('input');
     const list = document.createElement('div');
     const status = document.createElement('span');
-    input.id = 'choice-input-' + index;
+    input.id = 'choice-input-' + ++choiceId;
     list.id = input.id + '-list';
     input.autocomplete = 'off';
     input.spellcheck = false;
@@ -98,7 +99,7 @@
     sync();
   });
 
-  document.querySelectorAll('details[data-choices]').forEach(function (details) {
+  root.querySelectorAll('details[data-choices]').forEach(function (details) {
     const boxes = Array.from(details.querySelectorAll('input[type=checkbox]'));
     const count = details.querySelector('summary [data-count]');
     count.setAttribute("aria-live", "polite");
@@ -122,4 +123,5 @@
     boxes[0]?.form?.addEventListener('reset', () => setTimeout(update, 0));
     update();
   });
-})();
+}
+enhanceChoices(document);

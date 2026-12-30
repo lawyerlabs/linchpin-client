@@ -280,6 +280,7 @@
       function show(next, status) {
         body.querySelectorAll('form').forEach(function (form) { dirty.delete(form); });
         body.replaceWith(next);
+        enhanceChoices(next);
         next.querySelectorAll('form[data-unsaved]').forEach(function (form) { dirty.add(form); });
         strip.querySelector('[aria-controls="' + panel.id + '"] [data-tool-status]').replaceChildren(...(status ? document.importNode(status, true).childNodes : []));
         startClocks();
