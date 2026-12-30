@@ -347,7 +347,11 @@ fn serve() -> ExitCode {
         Ok(draft) => draft,
         Err(e) => return fail(&e),
     };
-    let assistant_gateway = match config.assistant_plugin.map(router::AssistantGateway::configured).transpose() {
+    let assistant_gateway = match config
+        .assistant_plugin
+        .map(|settings| router::AssistantGateway::configured(settings)?.with_register(server.clone(), &auth_trust, &config.auth_installation_id))
+        .transpose()
+    {
         Ok(gateway) => gateway,
         Err(message) => return fail(message),
     };

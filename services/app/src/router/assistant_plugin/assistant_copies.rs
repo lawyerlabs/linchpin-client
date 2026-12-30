@@ -120,6 +120,7 @@ struct Access<'a> {
     gateway: &'a Arc<AssistantGateway>,
     headers: &'a HeaderMap,
     staff: Staff,
+    matter: Option<super::matter::Selection>,
 }
 
 impl Access<'_> {
@@ -130,13 +131,16 @@ impl Access<'_> {
             session: &self.staff.session,
             thread,
             source,
-            project: None,
+            project: self.matter.as_ref().map(|m| m.project.as_str()),
             action,
         })
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         let gateway = Arc::clone(self.gateway);
         let result = tokio::task::spawn_blocking(move || forward_json(&gateway, SERVICE, body)).await.unwrap_or(Err(Code::SERVICE_UNAVAILABLE));
         confirm_access(self.state, self.headers, self.gateway, &self.staff).await?;
+        if let Some(m) = &self.matter {
+            m.verify(self.gateway, self.headers, &self.staff.actor).await?;
+        }
         result
     }
 
@@ -160,7 +164,8 @@ pub(super) async fn open(State(state): State<AppState>, Extension(gateway): Exte
         let thread = gateway.thread(&staff.session, true)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
-        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff };
+        thread.check_matter(&gateway, &headers, &staff).await?;
+        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff, matter: thread.matter.clone() };
         let source = thread.source.as_deref().or_else(|| sources().next().map(|(id, _)| id)).ok_or(Code::SERVICE_UNAVAILABLE)?;
         let copies = access.list(&thread, source, "").await?;
         Ok(collection(source, "", &copies, ""))
@@ -184,10 +189,11 @@ pub(super) async fn change(
         if !sources().any(|(id, _)| id == form.source) {
             return Err(Code::BAD_REQUEST);
         }
-        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff };
-        let thread = gateway.thread(&access.staff.session, false)?;
+        let thread = gateway.thread(&staff.session, false)?;
         let mut thread = thread.try_lock().map_err(|_| Code::CONFLICT)?;
         thread.ensure_current()?;
+        thread.check_matter(&gateway, &headers, &staff).await?;
+        let access = Access { state: &state, gateway: &gateway, headers: &headers, staff, matter: thread.matter.clone() };
         apply(&access, &mut thread, form).await
     }
     .await;
@@ -254,7 +260,7 @@ async fn save(access: &Access<'_>, thread: &mut Thread, form: &Submission) -> Re
         return Err(Code::CONFLICT);
     }
     if thread.copy.as_ref().is_some_and(|copy| copy.thread_revision == thread.revision) {
-        return Ok(render(thread, "This conversation is already saved.", true));
+        return Ok(render(thread, "This conversation is already saved.", access.gateway));
     }
     let (id, expected) = if let Some(copy) = &thread.copy {
         (copy.id.as_str(), Some(copy.revision))
@@ -267,7 +273,7 @@ async fn save(access: &Access<'_>, thread: &mut Thread, form: &Submission) -> Re
         return Err(Code::BAD_GATEWAY);
     }
     thread.copy = Some(Saved { id: saved.id, revision: saved.revision, thread_revision: thread.revision });
-    Ok(render(thread, "Saved a private copy.", true))
+    Ok(render(thread, "Saved a private copy.", access.gateway))
 }
 
 async fn restore(access: &Access<'_>, thread: &mut Thread, form: &Submission) -> Result<Response, Code> {
@@ -290,6 +296,7 @@ async fn restore(access: &Access<'_>, thread: &mut Thread, form: &Submission) ->
     {
         return Err(Code::BAD_GATEWAY);
     }
+    next.matter = access.matter.clone();
     next.turns = restored.turns.into_iter().map(|turn| (turn.question, turn.answer)).collect();
     next.revision = restored.revision;
     next.draft = restored.question;
@@ -298,7 +305,7 @@ async fn restore(access: &Access<'_>, thread: &mut Thread, form: &Submission) ->
         next.copy = Some(Saved { id: id.to_owned(), revision, thread_revision: next.revision });
     }
     *thread = next;
-    Ok(render(thread, notice, true))
+    Ok(render(thread, notice, access.gateway))
 }
 
 pub(super) fn controls(thread: &Thread) -> String {

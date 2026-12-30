@@ -17,6 +17,7 @@ use linchpin_auth_client::Secret;
 use linchpin_html::conversation::{composer, utterance};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod assistant_copies;
+mod matter;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -53,6 +54,7 @@ pub struct AssistantGateway {
     health_url: String,
     credential_file: PathBuf,
     saved_copies: bool,
+    register: Option<Arc<matter::Register>>,
     sessions: Sessions,
     workers: tokio::sync::Semaphore,
 }
@@ -73,9 +75,23 @@ impl AssistantGateway {
             health_url: format!("{}/healthz", config.origin.trim_end_matches('/')),
             credential_file: config.credential_file,
             saved_copies: config.saved_copies,
+            register: None,
             sessions: Mutex::default(),
             workers: tokio::sync::Semaphore::new(4),
         }))
+    }
+
+    pub fn with_register(
+        mut self: Arc<Self>,
+        server: linchpin_auth_client::Server,
+        trust: &linchpin_auth_client::Trust,
+        firm: &str,
+    ) -> Result<Arc<Self>, &'static str> {
+        if std::env::var_os("LINCHPIN_CHAT_REGISTER_ORIGIN").is_some() || std::env::var_os("LINCHPIN_CHAT_REGISTER_CREDENTIAL_FILE").is_some() {
+            let register = matter::Register::configured(server, trust, firm).ok_or("Invalid Assistant Register connection")?;
+            Arc::get_mut(&mut self).ok_or("Assistant gateway already started")?.register = Some(register);
+        }
+        Ok(self)
     }
 
     fn thread(self: &Arc<Self>, session: &str, create: bool) -> Result<Arc<AsyncMutex<Thread>>, StatusCode> {
@@ -231,6 +247,7 @@ fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstre
 }
 
 struct Thread {
+    matter: Option<matter::Selection>,
     id: String,
     request: String,
     revision: u64,
@@ -247,6 +264,7 @@ struct Thread {
 impl Thread {
     fn new(source: Option<String>) -> Result<Self, StatusCode> {
         Ok(Self {
+            matter: None,
             id: opaque_id()?,
             request: opaque_id()?,
             revision: 0,
@@ -260,6 +278,16 @@ impl Thread {
             deadline: None,
         })
     }
+    async fn check_matter(&mut self, gateway: &AssistantGateway, headers: &HeaderMap, staff: &Staff) -> Result<(), StatusCode> {
+        if let Some(selection) = &self.matter
+            && selection.verify(gateway, headers, &staff.actor).await.is_err()
+        {
+            *self = Self::new(None)?;
+            return Err(StatusCode::FORBIDDEN);
+        }
+        Ok(())
+    }
+
     fn ensure_current(&mut self) -> Result<(), StatusCode> {
         if self.deadline.is_some_and(|deadline| deadline <= chrono::Utc::now().timestamp()) {
             *self = Self::new(None)?;
@@ -277,6 +305,8 @@ struct Submission {
     source: String,
     question: String,
     action: Option<String>,
+    company: Option<String>,
+    matter: Option<String>,
 }
 
 #[derive(PartialEq, Eq, Clone, Serialize)]
@@ -287,6 +317,8 @@ struct Question {
 
 #[derive(Serialize)]
 struct Run<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<&'a str>,
     firm: &'a str,
     staff: &'a str,
     session: &'a str,
@@ -320,7 +352,8 @@ async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<A
         let thread = gateway.thread(&staff.session, true)?;
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         thread.ensure_current()?;
-        Ok(render(&thread, "", gateway.saved_copies))
+        thread.check_matter(&gateway, &headers, &staff).await?;
+        Ok(render(&thread, "", &gateway))
     }
     .await;
     result.unwrap_or_else(refusal)
@@ -342,7 +375,7 @@ async fn send(
         let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
         thread.ensure_current()?;
         let notice = turn(&state, &gateway, &headers, &staff, &mut thread, form).await?;
-        Ok(render(&thread, notice, gateway.saved_copies))
+        Ok(render(&thread, notice, &gateway))
     }
     .await;
     result.unwrap_or_else(refusal)
@@ -364,9 +397,24 @@ async fn turn(
             *thread = Thread::new(None)?;
             return Ok("Started a new temporary chat.");
         }
+        Some("matter") => {
+            let selection = matter::Selection::select(
+                gateway,
+                headers,
+                &staff.actor,
+                form.company.ok_or(StatusCode::BAD_REQUEST)?,
+                form.matter.ok_or(StatusCode::BAD_REQUEST)?,
+            )
+            .await?;
+            confirm_access(state, headers, gateway, staff).await?;
+            *thread = Thread::new(None)?;
+            thread.matter = Some(selection);
+            return Ok("Started a temporary matter chat.");
+        }
         Some("send") | None => {}
         Some(_) => return Err(StatusCode::BAD_REQUEST),
     }
+    thread.check_matter(gateway, headers, staff).await?;
     let question = Question { source: form.source, question: form.question.trim().to_owned() };
     if question.question.is_empty() || question.question.len() > MAX_QUESTION || !sources().any(|(id, _)| id == question.source) {
         return Err(StatusCode::BAD_REQUEST);
@@ -378,12 +426,15 @@ async fn turn(
         return Err(StatusCode::CONFLICT);
     }
     if thread.source.as_ref().is_some_and(|source| source != &question.source) {
-        *thread = Thread::new(Some(question.source.clone()))?;
+        let mut next = Thread::new(Some(question.source.clone()))?;
+        next.matter = thread.matter.take();
+        *thread = next;
     } else {
         thread.source = Some(question.source.clone());
     }
     let next_request = opaque_id()?;
     let body = serde_json::to_vec(&Run {
+        project: thread.matter.as_ref().map(|m| m.project.as_str()),
         firm: &state.auth_installation_id,
         staff: &staff.actor,
         session: &staff.session,
@@ -400,6 +451,7 @@ async fn turn(
         .await
         .unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
     confirm_access(state, headers, gateway, staff).await?;
+    thread.check_matter(gateway, headers, staff).await?;
     if thread.deadline.is_some_and(|deadline| deadline <= chrono::Utc::now().timestamp()) {
         thread.ensure_current()?;
         return Err(StatusCode::GONE);
@@ -453,7 +505,7 @@ fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::chat::sample_options()
 }
 
-fn render(thread: &Thread, notice: &str, copies: bool) -> Response {
+fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response {
     let turns: String = thread.turns.iter().map(|(question, answer)| utterance("You", question) + &utterance("Assistant", answer)).collect();
     let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
     let clear = Button::quiet("Start new chat").sends("action", "clear").attr("formnovalidate", "");
@@ -490,13 +542,14 @@ fn render(thread: &Thread, notice: &str, copies: bool) -> Response {
             .collect();
         format!("<details><summary>Review sample excerpts</summary><dl>{rows}</dl></details>")
     });
-    let copies = if copies { assistant_copies::controls(thread) } else { String::new() };
+    let matter = if gateway.register.is_some() { matter::controls(thread.matter.as_ref(), &fields) } else { String::new() };
+    let copies = if gateway.saved_copies { assistant_copies::controls(thread) } else { String::new() };
     let expiry = if thread.deadline.is_some() {
         "This temporary chat expires after 15 minutes or when its saved copy expires, whichever comes first."
     } else {
         "This temporary chat expires after 15 minutes."
     };
-    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{turns}{notice}{excerpts}{form}{copies}"))
+    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{matter}{turns}{notice}{excerpts}{form}{copies}"))
 }
 
 fn refusal(status: StatusCode) -> Response {
