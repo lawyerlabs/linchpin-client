@@ -94,8 +94,24 @@ fn build_licence(config: &Config) -> Result<Option<router::LicenceState>, String
     }
     let cred = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
     let fingerprint = cred.fingerprint.clone();
-    let authority = HttpLicenceAuthority::new(lc.origin.trim_end_matches('/').to_owned(), lc.deployment_id.clone(), cred);
-    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint }))
+    let origin = lc.origin.trim_end_matches('/').to_owned();
+    let installer = config.installer.as_ref().map(|folders| {
+        // Each holder of the credential has its own copy, so that each one is erased.
+        let own = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
+        let (downloads, answers) = (folders.downloads_dir.clone(), folders.status_dir.clone());
+        let deployment = lc.deployment_id.clone();
+        Ok::<_, String>(Arc::new(linchpin_app::installer::Installer::new(
+            downloads,
+            answers,
+            origin.clone(),
+            deployment,
+            own,
+            linchpin_app_package::KEYS,
+        )))
+    });
+    let installer = installer.transpose()?;
+    let authority = HttpLicenceAuthority::new(origin, lc.deployment_id.clone(), cred);
+    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint, installer }))
 }
 
 fn build_convert(config: &Config) -> Result<Option<linchpin_app::convert::Convert>, String> {
@@ -335,16 +351,16 @@ fn serve() -> ExitCode {
         Ok(convert) => convert.map(Arc::new),
         Err(message) => return fail(&message),
     };
+    let (draft, finance) = match build_apps(&config, &server, &auth_trust) {
+        Ok(apps) => apps,
+        Err(e) => return fail(&e),
+    };
     let capture = match config.capture.map(linchpin_app::capture::Capture::open).transpose() {
         Ok(capture) => capture,
         Err(e) => return fail(&format!("capture configuration: {e}")),
     };
     let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
         Ok(plugins) => plugins,
-        Err(e) => return fail(&e),
-    };
-    let draft = match config.draft.as_ref().map(|dc| build_draft(dc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
-        Ok(draft) => draft,
         Err(e) => return fail(&e),
     };
     let assistant_gateway = match config
@@ -376,6 +392,7 @@ fn serve() -> ExitCode {
         plugins,
         draft,
         convert,
+        finance,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -498,6 +515,33 @@ fn build_draft(
     };
     let forward = share::HttpForward::with_limit(&dc.origin, draft::MAX_REPLY);
     draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
+}
+
+type Apps = (Option<Arc<linchpin_app::draft::DraftState>>, Option<Arc<linchpin_app::finance::FinanceState>>);
+
+/// The app plugins that the settings name.
+fn build_apps(config: &Config, server: &Server, trust: &Trust) -> Result<Apps, String> {
+    let installation = &config.auth_installation_id;
+    let draft = config.draft.as_ref().map(|dc| build_draft(dc, server, installation, trust)).transpose()?;
+    let finance = config.finance.as_ref().map(|fc| build_finance(fc, server, installation, trust)).transpose()?;
+    Ok((draft, finance))
+}
+
+/// Validates the `finance` block.
+fn build_finance(
+    fc: &linchpin_app::config::FinanceConfig,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<Arc<linchpin_app::finance::FinanceState>, String> {
+    use linchpin_app::{finance, share};
+    if !share::is_loopback_origin(&fc.origin) {
+        return Err("finance.origin must be an http:// loopback IP address and port".to_owned());
+    }
+    let cred = read_cred(&fc.credential_file).map_err(|e| format!("cannot read finance.credential_file: {e}"))?;
+    let bridge = SessionBridge::new(server.clone(), trust, cred, finance::AUDIENCE, installation)
+        .map_err(|_| "cannot build finance session bridge".to_owned())?;
+    Ok(Arc::new(finance::FinanceState::new(Arc::new(bridge), &fc.origin)))
 }
 
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.

@@ -332,12 +332,12 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "APPS"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
         self.app_config = desktop_setup.APP / "app.json"
-        self.app_config.write_text(json.dumps({"listen": "x", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
+        self.app_config.write_text(json.dumps({"listen": "x", "expected_hostname": "node.example.ts.net", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
         (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
         (desktop_setup.APP / "ca.pem").write_text("ca")
         self.mail("disabled")
@@ -393,10 +393,70 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual(sorted(minted), sorted(
             [(f"linchpin:plugins:{role}", owner) for role in ("management", "staff")
              for owner in ("lpa_test", plugins["product_installation_id"])]
-            + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]))
+            + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]
+            + [("linchpin:finance:staff", owner) for owner in ("lpa_test", desktop_setup.identifiers()["finance_installation_id"])]
+            + [("linchpin:ai:management", desktop_setup.identifiers()["ai_installation_id"])]))
         files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
         self.plugins()
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_assistant_setup_keeps_the_gateway_on_loopback_and_the_credential_private(self):
+        plugins = self.plugins()
+        config = desktop_setup.APPS / "assistant" / "config"
+        runtime = json.loads((config / "assistant.json").read_text())
+        gateway = self.app()["assistant_plugin"]
+        self.assertEqual(runtime["listen"], "127.0.0.2:8788")
+        self.assertEqual(runtime["firm"], "lpa_test")
+        self.assertEqual((runtime["model_origin"], runtime["model"]), ("http://127.0.0.2:8789", "glimmer-multi"))
+        self.assertEqual(gateway["origin"], "http://127.0.0.2:8788")
+        self.assertEqual(runtime["admin"], {"credential_file": "/instance/config/assistant-admin.credential"})
+        self.assertEqual(gateway["admin"]["credential_file"], runtime["admin"]["credential_file"])
+        self.assertNotIn("copies", runtime)
+        self.assertNotIn("cloud", runtime["admin"])
+        self.assertNotEqual((config / "assistant-admin.credential").read_bytes(), (config / "assistant.credential").read_bytes())
+        self.assertTrue((desktop_setup.APPS / "glimmer" / "state").is_dir())
+        self.assertEqual(plugins["assistant"]["receipt_file"], "/instance/state/chat-receipt/module.lm1")
+        self.assertEqual(plugins["assistant"]["manifest_file"], "/instance/app-packages/assistant/manifest.json")
+        files = list(Path(self._tmp.name).rglob("assistant.credential"))
+        self.assertEqual(set(files), {desktop_setup.APP / "assistant.credential", config / "assistant.credential"})
+        credential = files[0].read_bytes()
+        self.assertRegex(credential, rb"^[a-f0-9]{64}$")
+        self.assertTrue(all(path.read_bytes() == credential and path.stat().st_mode & 0o077 == 0 for path in files))
+        self.plugins()
+        self.assertTrue(all(path.read_bytes() == credential for path in files))
+
+    def test_the_separate_apps_are_ready_before_their_download(self):
+        plugins = self.plugins()
+        folders = {name: desktop_setup.APPS / name / "config" for name in ("finance", "register")}
+        finance, register = (json.loads((folder / f"{name}.json").read_text()) for name, folder in folders.items())
+        app = self.app()["finance"]
+        self.assertEqual((app["origin"], finance["origin"]), (f"http://{finance['listen']}", "https://node.example.ts.net"))
+        self.assertEqual(finance["plugins_origin"], f"http://{plugins['listen']}")
+        self.assertEqual(finance["register_origin"], f"http://{register['listen']}")
+        self.assertEqual(register["products"]["finance"]["origin"], app["origin"])
+        # The staff app downloads to one folder, and the installer on the computer answers in the other one.
+        folders_of_installer = {"downloads_dir": "/instance/app-downloads", "status_dir": "/instance/app-status"}
+        self.assertEqual(self.app()["installer"], folders_of_installer)
+        # No manifest: the app is not installed. The plugin service starts without it.
+        self.assertEqual(plugins["finance"]["manifest_file"], "/instance/app-packages/finance/manifest.json")
+        secrets = {}
+        for folder in (desktop_setup.PLUGINS, *folders.values()):
+            for path in folder.glob("*finance*.credential"):
+                secrets.setdefault(path.name, []).append(path.read_text())
+        # Each one is for two services, and no two are equal.
+        self.assertEqual(sorted(secrets), ["finance-access.credential", "finance-register.credential", "register-finance.credential"])
+        self.assertTrue(all(len(copies) == 2 and len(set(copies)) == 1 for copies in secrets.values()))
+        self.assertEqual(len({copies[0] for copies in secrets.values()}), 3)
+        for folder in folders.values():
+            settings = json.dumps(json.loads(next(folder.glob("*.json")).read_text()))
+            for name in desktop_setup.re.findall("/instance/config/([a-z.-]+)", settings):
+                self.assertTrue((folder / name).is_file(), name)
+
+    def test_an_earlier_stack_gets_the_settings_of_the_separate_apps(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        wanted = self.plugins()
+        path.write_text(json.dumps({key: value for key, value in wanted.items() if key != "finance"}))
+        self.assertEqual(self.plugins(), wanted)
 
     def test_setup_installs_the_draft_package_of_the_image(self):
         shipped, installed = (Path(self._tmp.name) / name for name in ("shipped", "installed"))

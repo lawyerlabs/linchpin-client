@@ -415,7 +415,7 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
         |deny| AssistantAdminGateway::configured(&origin, staff_file.path().into(), admin_file.path().into(), Box::new(Access(deny))).unwrap();
     let app = |state, access| routes_with_assistant_admin(state, true, Some(staff_gateway.clone()), access);
     let browser = format!("https://{HOST}");
-    let valid = app(private_admin_state(true, true, package.clone()), Some(gateway(None)));
+    let valid = app(private_admin_state(true, false, package.clone()), Some(gateway(None)));
     let (status, summary) = private_admin_http(valid.clone(), "/app/admin/ai", "GET", &browser, "").await;
     assert_eq!(status, StatusCode::OK);
     assert!(summary.contains("Local model configured") && summary.contains("Test local model"));
@@ -428,7 +428,6 @@ async fn private_assistant_admin_admits_summary_and_fixed_test_with_distinct_cre
     let test = "/app/admin/ai/test";
     for denied in [
         app(private_admin_state(false, true, package.clone()), Some(gateway(None))),
-        app(private_admin_state(true, false, package.clone()), Some(gateway(None))),
         app(private_admin_state(true, true, package.clone()), Some(gateway(Some(Phase::Admission)))),
         app(private_admin_state(true, true, package.clone()), Some(gateway(Some(Phase::Effect)))),
         app(private_admin_state(true, true, package.clone()), None),

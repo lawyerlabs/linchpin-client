@@ -5,6 +5,8 @@
 //! stops at the first refusal. Saved keys, submitted keys and delegated tokens
 //! are never rendered.
 
+mod apps;
+
 use super::confirm::{confirm_form, mint_confirm, spend_confirm};
 use super::icons::{Icon, Tone, icon, state_html};
 use super::ui::{Button, Column, Message, empty, field, table};
@@ -25,14 +27,14 @@ use linchpin_auth_client::{Error as AuthError, Secret, members::Member};
 use linchpin_plugin_contract::{Backend, Effect, Manifest, app::AppPlugin};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const HOME: &str = "/app/admin/plugins";
 const RECEIPT: &str = "/management/v1/receipt";
-/// Requests below this path are about Draft only.
-const DRAFT_SERVICE: &str = "/management/v1/apps/draft/";
-const DRAFT_RECEIPT: &str = "/management/v1/apps/draft/receipt";
+/// Requests below this path are about one app, such as Draft.
+const APPS: &str = "/management/v1/apps/";
 const AVAILABLE: &str = "/app/admin/plugins/available";
 const UPLOAD: &str = "/app/admin/plugins/upload";
 const AUDIT: &str = "/app/admin/plugins/audit";
@@ -137,8 +139,8 @@ impl PluginState {
                 self.not_activated.learn_draft(installs, Some(draft_ready(&inventory)));
                 inventory.activation == Activation::NotActivated
             })
-        } else if draft_path(path) {
-            // The Draft licence says nothing about External Plugins.
+        } else if path_app(path).is_some() {
+            // The licence of an app says nothing about External Plugins.
             None
         } else {
             match (reply.status, error_code(&reply.body).as_deref()) {
@@ -183,18 +185,85 @@ pub(super) async fn draft_enabled(s: &AppState, session: &str) -> Option<bool> {
     draft
 }
 
-pub(super) fn is_draft(package: &str) -> bool {
-    package == AppPlugin::Draft.package_id()
+/// The app that a package is. `None`: it is a plugin.
+pub(super) fn app_of(package: &str) -> Option<AppPlugin> {
+    AppPlugin::from_package_id(package)
 }
 
-/// Whether a plugin service path is about Draft, which has its own licence.
-fn is_shipped_app(package: &str) -> bool {
-    AppPlugin::from_package_id(package).is_some()
+/// The app that a plugin service path is about. An app has its own licence.
+fn path_app(path: &str) -> Option<AppPlugin> {
+    if let Some(name) = path.strip_prefix(APPS).and_then(|rest| rest.split('/').next()) {
+        return AppPlugin::ALL.into_iter().find(|app| app.name() == name);
+    }
+    path.strip_prefix(SERVICE)?.strip_prefix('/')?.split('/').next().and_then(app_of)
 }
 
-fn draft_path(path: &str) -> bool {
-    path.starts_with(DRAFT_SERVICE)
-        || path.strip_prefix(SERVICE).and_then(|rest| rest.strip_prefix('/')).and_then(|rest| rest.split('/').next()).is_some_and(is_draft)
+/// The text of these pages that is different for each app.
+struct Words {
+    name: &'static str,
+    /// What staff do with the app.
+    purpose: &'static str,
+    /// What staff open in the app.
+    work: &'static str,
+    /// The same, at the start of a sentence.
+    kept: &'static str,
+    /// The work of the people who lose access.
+    own: &'static str,
+    /// The work that an uninstall does not delete.
+    stays: &'static str,
+    /// Where the work is saved.
+    about: &'static str,
+    /// What staff with access can still do, for each licence problem.
+    expired: &'static str,
+    not_activated: &'static str,
+    unavailable: &'static str,
+}
+
+const DRAFT: Words = Words {
+    name: "Draft",
+    purpose: "prepare court documents",
+    work: "drafts",
+    kept: "Drafts",
+    own: "their drafts",
+    stays: "The drafts stay",
+    about: "<h3>What Draft does</h3><p>Staff use Draft to prepare court documents in the browser. Drafts are saved on your firm's Linchpin server.</p>",
+    expired: " Staff with access can still open, download, delete and recover drafts. They cannot create or change drafts.",
+    not_activated: " Staff with access can still open, download, delete and recover drafts. They cannot create or change drafts.",
+    unavailable: " Staff cannot create or change drafts.",
+};
+
+const FINANCE: Words = Words {
+    name: "Finance",
+    purpose: "keep the books of the firm",
+    work: "the books",
+    kept: "The books",
+    own: "the books",
+    stays: "The books stay",
+    about: "<h3>What Finance does</h3><p>Staff use Finance to keep the books of the firm in the browser. The books are saved on your firm's Linchpin server.</p>",
+    expired: " Staff with access can still view and print the books. They cannot change them.",
+    not_activated: " Staff cannot open the books.",
+    unavailable: " Staff cannot open the books.",
+};
+
+const ASSISTANT: Words = Words {
+    name: "Assistant",
+    purpose: "ask about their work",
+    work: "Assistant",
+    kept: "Saved work",
+    own: "their saved work",
+    stays: "Saved work stays",
+    about: "<h3>What Assistant does</h3><p>Staff can use Assistant in the right panel after you activate Chat and grant staff access.</p>",
+    expired: " Staff cannot use Assistant.",
+    not_activated: " Staff cannot use Assistant.",
+    unavailable: " Staff cannot use Assistant.",
+};
+
+fn words(app: AppPlugin) -> &'static Words {
+    match app {
+        AppPlugin::Draft => &DRAFT,
+        AppPlugin::Finance => &FINANCE,
+        AppPlugin::Assistant => &ASSISTANT,
+    }
 }
 
 fn draft_ready(inventory: &Inventory) -> bool {
@@ -209,6 +278,10 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/plugins/receipt", post(fetch_module).layer(small()))
         .route("/app/admin/plugins/draft/activate", post(activate_draft).layer(small()))
         .route("/app/admin/plugins/draft/receipt", post(fetch_draft).layer(small()))
+        .route("/app/admin/plugins/finance/activate", post(activate_finance).layer(small()))
+        .route("/app/admin/plugins/finance/receipt", post(fetch_finance).layer(small()))
+        .route("/app/admin/plugins/assistant/activate", post(activate_assistant).layer(small()))
+        .route("/app/admin/plugins/assistant/receipt", post(fetch_assistant).layer(small()))
         .route(AVAILABLE, get(available))
         .route(AUDIT, get(audit))
         .route(UPLOAD, get(upload_form).post(upload).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
@@ -226,6 +299,7 @@ pub fn routes() -> Router<AppState> {
         .route("/app/admin/plugins/packages/{package}/keys/{secret}", post(key_save).layer(DefaultBodyLimit::max(KEY_LIMIT)))
         .route("/app/admin/plugins/packages/{package}/keys/{secret}/delete", post(key_delete_confirm).layer(small()))
         .route("/app/admin/plugins/packages/{package}/keys/{secret}/delete/confirm", post(key_delete).layer(small()))
+        .merge(apps::routes())
 }
 
 // ── request guard ────────────────────────────────────────────────────────────
@@ -304,7 +378,7 @@ impl Admin {
     }
 
     fn fail(&self, fail: Fail) -> Stop {
-        self.stop(fail.status, fail.message)
+        self.stop(fail.status, &fail.message)
     }
 
     /// Ends the request with the page for a failed call.
@@ -350,13 +424,13 @@ impl Admin {
             let status = StatusCode::SERVICE_UNAVAILABLE;
             match error {
                 Undelivered::SessionRefused => {
-                    Fail { status: StatusCode::FORBIDDEN, message: "Auth refused this session. Nothing was changed. Sign in again." }
+                    Fail { status: StatusCode::FORBIDDEN, message: "Auth refused this session. Nothing was changed. Sign in again.".into() }
                 }
-                Undelivered::AuthUnreachable => Fail { status, message: "Auth cannot be reached. Nothing was changed. Try again later." },
+                Undelivered::AuthUnreachable => Fail { status, message: "Auth cannot be reached. Nothing was changed. Try again later.".into() },
                 Undelivered::Forward(ForwardError::NotSent) => {
-                    Fail { status, message: "The plugin service cannot be reached. Nothing was changed. Try again later." }
+                    Fail { status, message: "The plugin service cannot be reached. Nothing was changed. Try again later.".into() }
                 }
-                Undelivered::Forward(ForwardError::Unknown) => Fail { status, message: op.unknown() },
+                Undelivered::Forward(ForwardError::Unknown) => Fail { status, message: op.unknown().into() },
                 Undelivered::Forward(ForwardError::TooLarge) => op.unexpected(),
             }
         })?;
@@ -365,10 +439,10 @@ impl Admin {
             return Ok(reply.body);
         }
         let mut fail = op.refused(&reply.body);
-        if draft_path(&path)
-            && let Some(message) = error_code(&reply.body).and_then(|code| op.draft_refused(&code))
+        if let Some(app) = path_app(&path)
+            && let Some(message) = error_code(&reply.body).and_then(|code| op.app_refused(app, &code))
         {
-            fail.message = message;
+            fail.message = message.into();
         }
         Err(fail)
     }
@@ -389,7 +463,7 @@ impl Admin {
 
     async fn detail(&self, package: &str, digest: &str) -> Result<Detail, Fail> {
         let wire: DetailWire = self.read(format!("{SERVICE}/{package}/{digest}")).await?;
-        let manifest = if is_shipped_app(package) {
+        let manifest = if app_of(package).is_some() {
             AppInfo::read(wire.manifest).filter(|app| app.id == package).map(Shown::App)
         } else {
             Manifest::parse(wire.manifest.to_string().as_bytes()).ok().filter(|manifest| manifest.id() == package).map(Shown::Plugin)
@@ -404,11 +478,11 @@ impl Admin {
         })
     }
 
-    /// The Draft version of this release, when it is not the installed one.
+    /// The version of the app in this release, when it is not the installed one.
     /// The service gives details for that version only, not for one from an older release.
     /// shortcut: one request for each older version, filter in the service when a firm has many.
-    async fn new_draft(&self, inventory: &Inventory) -> Option<(String, Detail)> {
-        for entry in inventory.packages.iter().filter(|entry| is_draft(&entry.package) && !entry.state.installed()) {
+    async fn new_version(&self, app: AppPlugin, inventory: &Inventory) -> Option<(String, Detail)> {
+        for entry in inventory.packages.iter().filter(|entry| entry.package == app.package_id() && !entry.state.installed()) {
             if let Ok(detail) = self.detail(&entry.package, &entry.digest).await {
                 return Some((entry.digest.clone(), detail));
             }
@@ -506,7 +580,7 @@ fn error_code(body: &[u8]) -> Option<String> {
 
 struct Fail {
     status: StatusCode,
-    message: &'static str,
+    message: Cow<'static, str>,
 }
 
 #[derive(Clone, Copy)]
@@ -539,27 +613,31 @@ impl Op {
             Self::Read => "The plugin service returned an unexpected response.",
             _ => "The plugin service returned an unexpected response. Check the package state before you try again.",
         };
-        Fail { status: StatusCode::BAD_GATEWAY, message }
+        Fail { status: StatusCode::BAD_GATEWAY, message: message.into() }
     }
 
-    /// Draft has its own licence, and no keys or destination, so some messages differ.
-    fn draft_refused(self, code: &str) -> Option<&'static str> {
+    /// An app has its own licence, and no keys or destination, so some messages differ.
+    fn app_refused(self, app: AppPlugin, code: &str) -> Option<String> {
+        let name = words(app).name;
         Some(match (code, self) {
             ("module_not_activated" | "module_inactive", _) => {
-                "Draft has no current licence. Nothing was changed. You can still disable or uninstall Draft and remove staff access."
+                format!("{name} has no current licence. Nothing was changed. You can still disable or uninstall {name} and remove staff access.")
             }
-            ("unavailable", Self::Read) => {
-                "Draft is not available now. Nothing was changed. Try again later. If this continues, ask the person who installed Linchpin to check Draft on the server."
+            ("unavailable", Self::Read) => format!(
+                "{name} is not available now. Nothing was changed. Try again later. If this continues, ask the person who installed Linchpin to check {name} on the server."
+            ),
+            ("unavailable", Self::Enable) => format!("{name} was not enabled. Its licence or its files could not be checked. Try again later."),
+            ("operation_unavailable", Self::Approve) => {
+                format!("The approval does not match this version of {name}. Review the version again.")
             }
-            ("unavailable", Self::Enable) => "Draft was not enabled. Its licence or its files could not be checked. Try again later.",
-            ("operation_unavailable", Self::Approve) => "The approval does not match this version of Draft. Review the version again.",
-            ("operation_unavailable", Self::Enable) => "Draft was not enabled. This version has no approval. Review the version again.",
-            ("rejected", Self::Enable) => UNINSTALL_PENDING,
+            ("operation_unavailable", Self::Enable) => {
+                format!("{name} was not enabled. This version has no approval. Review the version again.")
+            }
+            ("rejected", Self::Enable) => UNINSTALL_PENDING.to_owned(),
             _ => return None,
         })
     }
 
-    /// Maps the service's error code. The reply text itself is never shown.
     fn refused(self, body: &[u8]) -> Fail {
         let Some(code) = error_code(body) else { return self.unexpected() };
         let (status, message) = match code.as_str() {
@@ -572,9 +650,7 @@ impl Op {
                 },
             ),
             "not_authorized" => (StatusCode::FORBIDDEN, "The plugin service refused this request. Nothing was changed."),
-            "app_plugin_not_allowed" => {
-                (StatusCode::BAD_REQUEST, "This file is for a Linchpin app plugin. App plugins come with Linchpin and cannot be uploaded.")
-            }
+            "app_plugin_not_allowed" => (StatusCode::BAD_REQUEST, "This file is for a Linchpin app plugin. An app plugin cannot be uploaded."),
             "not_found" => (
                 StatusCode::NOT_FOUND,
                 match self {
@@ -626,7 +702,7 @@ impl Op {
             ),
             _ => return self.unexpected(),
         };
-        Fail { status, message }
+        Fail { status, message: message.into() }
     }
 }
 
@@ -687,7 +763,7 @@ impl InstallState {
 struct Inventory {
     activation: Activation,
     packages: Vec<Entry>,
-    /// Empty when the firm does not have Draft. An older plugin service does not send it.
+    /// The apps on this server, such as Draft. An older plugin service does not send it.
     #[serde(default)]
     apps: Vec<App>,
 }
@@ -696,6 +772,9 @@ struct Inventory {
 struct App {
     package: String,
     activation: Activation,
+    /// The server does not have the package of the app yet.
+    #[serde(default)]
+    absent: bool,
 }
 
 impl Inventory {
@@ -704,18 +783,24 @@ impl Inventory {
         self.packages.iter().find(|entry| entry.package == package && entry.state.installed())
     }
 
-    /// The Draft licence; `None` when this server does not have Draft.
-    fn draft(&self) -> Option<Activation> {
-        self.apps.iter().find(|app| is_draft(&app.package)).map(|app| app.activation)
+    /// The licence of an app; `None` when this server does not have the app.
+    fn app(&self, app: AppPlugin) -> Option<Activation> {
+        self.apps.iter().find(|known| known.package == app.package_id()).map(|known| known.activation)
+    }
+
+    /// The app is a separate download, and the server does not have it.
+    fn lacks(&self, app: AppPlugin) -> bool {
+        self.apps.iter().any(|known| known.package == app.package_id() && known.absent)
+    }
+
+    /// False for an app that is not set up on this server.
+    fn knows(&self, package: &str) -> bool {
+        app_of(package).is_none_or(|app| self.app(app).is_some())
     }
 
     /// The licence that this package needs.
     fn licence(&self, package: &str) -> Activation {
-        if is_shipped_app(package) {
-            self.apps.iter().find(|app| app.package == package).map_or(Activation::Unavailable, |app| app.activation)
-        } else {
-            self.activation
-        }
+        app_of(package).map_or(self.activation, |app| self.app(app).unwrap_or(Activation::Unavailable))
     }
 }
 
@@ -759,7 +844,7 @@ impl Shown {
     }
 }
 
-/// The Draft manifest. The service checks its signature before it sends it.
+/// The manifest of an app. The service checks its signature before it sends it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppInfo {
@@ -776,7 +861,7 @@ impl AppInfo {
         serde_json::from_value::<Self>(manifest).ok().filter(|app| {
             app.schema == 2
                 && app.r#type == "app"
-                && AppPlugin::from_package_id(&app.id).is_some_and(|plugin| app.app == plugin.name())
+                && app_of(&app.id).is_some_and(|known| app.app == known.name())
                 && !app.label.trim().is_empty()
                 && !app.version.is_empty()
         })
@@ -800,8 +885,8 @@ impl Detail {
         }
     }
 
-    /// Staff with access can open Draft: this version is enabled and approved.
-    fn draft_opens(&self) -> bool {
+    /// Staff with access can open the app: this version is enabled and approved.
+    fn app_opens(&self) -> bool {
         self.state == InstallState::Ready && self.approval_current && !self.uninstall_pending
     }
 }
@@ -903,8 +988,8 @@ fn installed_status(activation: Activation, state: InstallState, detail: Option<
     "Ready"
 }
 
-/// The status of the installed Draft. `newer`: the installed version is from an older release, and this one replaces it.
-fn draft_status(licence: Activation, state: InstallState, detail: Option<&Detail>, newer: Option<&Detail>) -> &'static str {
+/// The status of an installed app. `newer`: the installed version is from an older release, and this one replaces it.
+fn app_status(licence: Activation, state: InstallState, detail: Option<&Detail>, newer: Option<&Detail>) -> &'static str {
     if detail.or(newer).is_some_and(|detail| detail.uninstall_pending) {
         return "Uninstall not finished";
     }
@@ -922,25 +1007,28 @@ fn draft_status(licence: Activation, state: InstallState, detail: Option<&Detail
     }
 }
 
-/// `opens`: staff with access can open Draft, so they keep their drafts without a current licence (ADR 0026).
-fn draft_notice(licence: Activation, installed: bool, opens: bool) -> String {
-    let (problem, next) = match licence {
+/// `opens`: staff with access can open the app, so they keep their work without a current licence (ADR 0026).
+fn app_notice(app: AppPlugin, licence: Activation, installed: bool, opens: bool) -> String {
+    let words = words(app);
+    let name = words.name;
+    let (problem, next, staff) = match licence {
         Activation::Active => return String::new(),
-        Activation::NotActivated => ("Draft is not activated.", "Enter an activation code for Draft"),
-        Activation::Expired => ("The Draft licence has expired.", "Renew the Draft licence"),
+        Activation::NotActivated => (format!("{name} is not activated."), format!("Enter an activation code for {name}"), words.not_activated),
+        Activation::Expired => (format!("The {name} licence has expired."), format!("Renew the {name} licence"), words.expired),
+        // The service gives this state for damaged files of the app too, and then staff cannot open it.
         Activation::Unavailable => (
-            "The Draft licence could not be checked. If this continues, ask the person who installed Linchpin for help.",
-            "Get the current Draft receipt",
+            format!("The {name} licence could not be checked. If this continues, ask the person who installed Linchpin for help."),
+            format!("Get the current {name} receipt"),
+            words.unavailable,
         ),
     };
-    let staff = match licence {
-        // The service gives this state for damaged Draft files too, and then staff cannot open drafts.
-        Activation::Unavailable if opens => " Staff cannot create or change drafts.",
-        _ if opens => " Staff with access can still open, download, delete and recover drafts. They cannot create or change drafts.",
-        _ => "",
+    let staff = if opens { staff } else { "" };
+    let limits = if installed {
+        format!(" You can still disable or uninstall {name} and remove staff access. You cannot give new access.")
+    } else {
+        String::new()
     };
-    let limits = if installed { " You can still disable or uninstall Draft and remove staff access. You cannot give new access." } else { "" };
-    Message::info(&format!("{problem}{staff}{limits} <a href=\"{HOME}#h-draft-activation\">{next}</a>.")).to_string()
+    Message::info(&format!("{problem}{staff}{limits} <a href=\"{HOME}#h-{}-activation\">{next}</a>.", app.name())).to_string()
 }
 
 async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
@@ -951,7 +1039,7 @@ async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
             return Ok(admin.respond(
                 fail.status,
                 admin.title,
-                &format!("{}{}", alert(fail.message), activation_controls(s.licence.is_some(), Module::ExternalPlugins, true)),
+                &format!("{}{}", alert(&fail.message), activation_controls(s.licence.is_some(), Module::ExternalPlugins, true)),
             ));
         }
     };
@@ -960,20 +1048,17 @@ async fn installed(State(s): State<AppState>, headers: HeaderMap) -> Page {
 
 async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, status: StatusCode, notice: &str) -> Page {
     let mut rows = vec![];
-    let (mut draft_installed, mut draft_opens) = (false, false);
+    // The installed apps, and whether staff can open each one.
+    let mut opens: Vec<(AppPlugin, bool)> = vec![];
     for entry in inventory.packages.iter().filter(|entry| entry.state.installed()) {
-        let draft = is_draft(&entry.package);
-        if draft && inventory.draft().is_none() {
+        if !inventory.knows(&entry.package) {
             continue;
         }
         let detail = admin.detail(&entry.package, &entry.digest).await.ok();
-        let status = if draft {
-            draft_installed = true;
-            draft_opens = detail.as_ref().is_some_and(Detail::draft_opens);
-            let newer = if detail.is_none() { admin.new_draft(inventory).await } else { None };
-            draft_status(inventory.licence(&entry.package), entry.state, detail.as_ref(), newer.as_ref().map(|(_, detail)| detail))
-        } else if is_shipped_app(&entry.package) {
-            installed_status(inventory.licence(&entry.package), entry.state, detail.as_ref(), Some(&[]))
+        let status = if let Some(app) = app_of(&entry.package) {
+            opens.push((app, detail.as_ref().is_some_and(Detail::app_opens)));
+            let newer = if detail.is_none() { admin.new_version(app, inventory).await } else { None };
+            app_status(inventory.licence(&entry.package), entry.state, detail.as_ref(), newer.as_ref().map(|(_, detail)| detail))
         } else {
             let keys = admin.keys(&entry.package).await.ok();
             installed_status(inventory.activation, entry.state, detail.as_ref(), keys.as_deref())
@@ -993,13 +1078,15 @@ async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, 
     } else {
         first += &activation_controls(configured, Module::ExternalPlugins, true);
     }
-    if let Some(licence) = inventory.draft() {
-        first += &draft_notice(licence, draft_installed, draft_opens);
-        // Without a licence connection, the message for External Plugins is also true for Draft.
+    for app in AppPlugin::ALL {
+        let (Some(licence), Some(module)) = (inventory.app(app), app_module(app)) else { continue };
+        let installed = opens.iter().find(|(known, _)| *known == app).map(|(_, opens)| *opens);
+        first += &app_notice(app, licence, installed.is_some(), installed.unwrap_or(false));
+        // Without a licence connection, the message for External Plugins is also true for an app.
         if configured {
             let open = licence != Activation::Active;
             let place = if open { &mut first } else { &mut last };
-            *place += &activation_controls(true, Module::Draft, open);
+            *place += &activation_controls(true, module, open);
         }
     }
     Ok(admin.respond(
@@ -1012,20 +1099,37 @@ async fn installed_page(admin: &Admin, inventory: &Inventory, configured: bool, 
     ))
 }
 
+/// `None`: this version of Linchpin does not have the app, so the plugin service does not list it.
+fn app_module(app: AppPlugin) -> Option<Module> {
+    match app {
+        AppPlugin::Draft => Some(Module::Draft),
+        AppPlugin::Finance => Some(Module::Finance),
+        AppPlugin::Assistant => Some(Module::Chat),
+    }
+}
+
+/// The app of a licence. `None`: External Plugins.
+fn module_app(module: Module) -> Option<AppPlugin> {
+    AppPlugin::ALL.into_iter().find(|app| app_module(*app) == Some(module))
+}
+
+fn module_name(module: Module) -> &'static str {
+    module_app(module).map_or("External Plugins", |app| words(app).name)
+}
+
 // Both controls stay available in every activation state, including active.
 // `open`: the licence needs a code now. If not, the form stays closed until a person asks for it.
 fn activation_controls(configured: bool, module: Module, open: bool) -> String {
-    let (name, prefix, action) = match module {
-        Module::ExternalPlugins => ("External Plugins", "", HOME.to_owned()),
-        Module::Draft => ("Draft", "draft-", format!("{HOME}/draft")),
-    };
+    let name = module_name(module);
+    let (prefix, action) =
+        module_app(module).map_or((String::new(), HOME.to_owned()), |app| (format!("{}-", app.name()), format!("{HOME}/{}", app.name())));
     if !configured {
         return Message::info("The person who installed Linchpin must connect the licence before you can activate or renew a plugin.").to_string();
     }
-    // The page can have both forms, and a page has one main button.
-    let (about, look): (_, fn(&str) -> Button) = match module {
-        Module::ExternalPlugins => ("", Button::main),
-        Module::Draft => ("<p>Draft has its own licence. It does not need External Plugins.</p>", Button::soft),
+    // The page can have a form for each licence, and a page has one main button.
+    let (about, look): (_, fn(&str) -> Button) = match module_app(module) {
+        None => (String::new(), Button::main),
+        Some(_) => (format!("<p>{name} has its own licence. It does not need External Plugins.</p>"), Button::soft),
     };
     let form = format!(
         "{about}<form id=\"{prefix}receipt-form\" method=\"post\" action=\"{action}/receipt\"></form>\
@@ -1070,6 +1174,22 @@ async fn fetch_draft(State(s): State<AppState>, headers: HeaderMap, form: Submit
     module_action(s, headers, form, Module::Draft, true).await
 }
 
+async fn activate_finance(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Finance, false).await
+}
+
+async fn fetch_finance(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Finance, true).await
+}
+
+async fn activate_assistant(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Chat, false).await
+}
+
+async fn fetch_assistant(State(s): State<AppState>, headers: HeaderMap, form: Submitted<Vec<(String, String)>>) -> Page {
+    module_action(s, headers, form, Module::Chat, true).await
+}
+
 async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec<(String, String)>>, module: Module, fetch: bool) -> Page {
     let admin = Admin::open(&s, headers, "Manage plugins", true).await?;
     let Some(licence) = s.licence.as_ref() else {
@@ -1088,15 +1208,14 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
         return Err(admin.stop(StatusCode::BAD_REQUEST, "Enter a valid activation code."));
     }
     let inventory = admin.or_stop(admin.inventory().await)?;
-    if module == Module::Draft && inventory.draft().is_none() {
-        return Err(admin.stop(StatusCode::NOT_FOUND, "Draft is not set up on this server. Nothing was changed."));
+    let app = module_app(module);
+    let name = module_name(module);
+    if app.is_some_and(|app| inventory.app(app).is_none()) {
+        return Err(admin.stop(StatusCode::NOT_FOUND, &format!("{name} is not set up on this server. Nothing was changed.")));
     }
-    let path = match module {
-        Module::ExternalPlugins => RECEIPT,
-        Module::Draft => DRAFT_RECEIPT,
-    };
+    let path = app.map_or(RECEIPT.to_owned(), |app| format!("{APPS}{}/receipt", app.name()));
     // The service must accept this administrator for the install itself before a code is spent.
-    admin.or_stop(admin.send(Op::Read, Method::Get, path.to_owned(), vec![]).await)?;
+    admin.or_stop(admin.send(Op::Read, Method::Get, path.clone(), vec![]).await)?;
     let authority = licence.authority.clone();
     let result = tokio::task::spawn_blocking(move || match code {
         Some(code) => authority.activate_module(module, &code),
@@ -1105,7 +1224,7 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
     .await
     .unwrap_or(Err(LicenceError::Unavailable));
     let (status, message) = match result {
-        Ok(receipt) => install_receipt(&admin, module, path, &receipt.receipt, fetch).await,
+        Ok(receipt) => install_receipt(&admin, module, &path, &receipt.receipt, fetch).await,
         Err(error) => licence_refused(error, fetch),
     };
     let current = admin.inventory().await.unwrap_or_else(|_| Inventory {
@@ -1113,12 +1232,15 @@ async fn module_action(s: AppState, headers: HeaderMap, submitted: Submitted<Vec
         packages: inventory.packages,
         apps: inventory.apps.into_iter().map(|app| App { activation: Activation::Unavailable, ..app }).collect(),
     });
-    let notice = Message::info(&html_escape(message)).focused().to_string();
+    let mut notice = Message::info(&html_escape(&message)).focused().to_string();
+    if let Some(app) = app.filter(|app| status == StatusCode::OK && current.lacks(*app)) {
+        notice += &apps::link(app, false);
+    }
     installed_page(&admin, &current, true, status, &notice).await
 }
 
 /// Sends the receipt to the plugin service. The result is the status and the message for the administrator.
-async fn install_receipt(admin: &Admin, module: Module, path: &str, receipt: &str, fetch: bool) -> (StatusCode, &'static str) {
+async fn install_receipt(admin: &Admin, module: Module, path: &str, receipt: &str, fetch: bool) -> (StatusCode, Cow<'static, str>) {
     let request = json_request(Method::Put, path, json!({"receipt": receipt}).to_string().into_bytes());
     let installed = deliver(&admin.exchange, &admin.plugins.forward, &admin.session, request).await;
     if module == Module::ExternalPlugins {
@@ -1126,11 +1248,7 @@ async fn install_receipt(admin: &Admin, module: Module, path: &str, receipt: &st
     }
     match installed {
         Ok(Reply { status: 204, ref body }) if body.is_empty() => {
-            let message = match module {
-                Module::ExternalPlugins => "The current receipt was installed. External Plugins is active.",
-                Module::Draft => "The current receipt was installed. Draft is active.",
-            };
-            (StatusCode::OK, message)
+            (StatusCode::OK, format!("The current receipt was installed. {} is active.", module_name(module)).into())
         }
         // A definite refusal repeats until the operator corrects the configuration.
         Ok(Reply { status: 400 | 409, ref body }) if matches!(error_code(body).as_deref(), Some("invalid_input" | "rejected")) => (
@@ -1139,7 +1257,8 @@ async fn install_receipt(admin: &Admin, module: Module, path: &str, receipt: &st
                 "The plugin service refused the receipt. The installed receipt was not changed. Ask the person who installed Linchpin to check the deployment ID and the receipt keys."
             } else {
                 "The licensing service accepted the code, but the plugin service refused the receipt. The installed receipt was not changed. Ask the person who installed Linchpin to check the deployment ID and the receipt keys. Do not use a new code. Use Get the current receipt after the correction."
-            },
+            }
+            .into(),
         ),
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1147,14 +1266,15 @@ async fn install_receipt(admin: &Admin, module: Module, path: &str, receipt: &st
                 "The licensing service returned a receipt. Its install is not confirmed. Use Get the current receipt to try the install again."
             } else {
                 "The licensing service accepted the code and returned a receipt. Its install is not confirmed. Use Get the current receipt to finish."
-            },
+            }
+            .into(),
         ),
     }
 }
 
 /// The status and the message when the licensing service gave no receipt.
-fn licence_refused(error: LicenceError, fetch: bool) -> (StatusCode, &'static str) {
-    match error {
+fn licence_refused(error: LicenceError, fetch: bool) -> (StatusCode, Cow<'static, str>) {
+    let (status, message) = match error {
         LicenceError::CodeRefused => (
             StatusCode::FORBIDDEN,
             "The activation code or the deployment credential was refused. Check the code, or ask the person who installed Linchpin to check the linked credential.",
@@ -1175,7 +1295,8 @@ fn licence_refused(error: LicenceError, fetch: bool) -> (StatusCode, &'static st
                 "The licensing service did not return a usable answer. The code may already be used. Use Get the current receipt before you try a new code."
             },
         ),
-    }
+    };
+    (status, message.into())
 }
 
 /// The audit list as a file. It stays available without an active module.
@@ -1234,64 +1355,46 @@ fn catalogue_section(catalogue: Option<&Result<Arc<Index>, Unavailable>>, invent
     format!("<section class=\"card\" aria-labelledby=\"h-catalogue\"><h2 id=\"h-catalogue\">Linchpin catalogue</h2>{content}</section>")
 }
 
-/// Draft comes with Linchpin, so it is not an upload or a catalogue entry.
-async fn draft_section(admin: &Admin, inventory: &Inventory) -> String {
-    let Some(licence) = inventory.draft() else { return String::new() };
-    let package = AppPlugin::Draft.package_id();
+/// An app comes with Linchpin or is a separate download, so it is not an upload or a catalogue entry.
+async fn app_section(admin: &Admin, inventory: &Inventory, app: AppPlugin) -> String {
+    let Some(licence) = inventory.app(app) else { return String::new() };
+    let (id, package, Words { name, purpose, .. }) = (app.name(), app.package_id(), words(app));
     let installed = inventory.installed(package);
-    let content = match (admin.new_draft(inventory).await, installed) {
+    let content = match (admin.new_version(app, inventory).await, installed) {
         (Some((digest, detail)), _) => table(
-            "h-draft",
+            &format!("h-{id}"),
             &[Column::Name("Version"), Column::State("Status")],
             [vec![
                 plugin_name(Some(&format!("{PACKAGES}/{package}/versions/{digest}")), detail.manifest.label(), detail.manifest.version()),
                 state_label(if installed.is_some() { "New version" } else { detail.state.label() }),
             ]],
         ),
-        (None, Some(_)) => format!("<p>Draft is installed. <a href=\"{PACKAGES}/{package}\">Open Draft</a></p>"),
+        _ if inventory.lacks(app) && licence == Activation::Active => apps::link(app, false),
+        _ if inventory.lacks(app) => String::new(),
+        (None, Some(_)) => format!("<p>{name} is installed. <a href=\"{PACKAGES}/{package}\">Open {name}</a></p>"),
         (None, None) => {
-            Message::info("Draft cannot be installed now. Ask the person who installed Linchpin to check Draft on the server.").to_string()
+            Message::info(&format!("{name} cannot be installed now. Ask the person who installed Linchpin to check {name} on the server."))
+                .to_string()
         }
     };
-    let notice = if installed.is_some() { String::new() } else { draft_notice(licence, false, false) };
+    let notice = if installed.is_some() { String::new() } else { app_notice(app, licence, false, false) };
+    let (origin, update) = if apps::is_separate(app) {
+        let update = if inventory.lacks(app) || licence != Activation::Active { String::new() } else { apps::link(app, true) };
+        ("is a separate download for a firm with a licence", update)
+    } else {
+        ("comes with Linchpin", String::new())
+    };
     format!(
-        "<section class=\"card\" aria-labelledby=\"h-draft\"><h2 id=\"h-draft\">Draft</h2>\
-         <p>Draft comes with Linchpin. Staff use it to prepare court documents.</p>{notice}{content}</section>"
+        "<section class=\"card\" aria-labelledby=\"h-{id}\"><h2 id=\"h-{id}\">{name}</h2>\
+         <p>{name} {origin}. Staff use it to {purpose}.</p>{notice}{content}{update}</section>"
     )
-}
-
-fn assistant_section(inventory: &Inventory) -> String {
-    let package = AppPlugin::Assistant.package_id();
-    if !inventory.apps.iter().any(|app| app.package == package) {
-        return String::new();
-    }
-    let mut rows: Vec<_> = inventory
-        .packages
-        .iter()
-        .filter(|entry| entry.package == package && !entry.state.installed())
-        .map(|entry| {
-            vec![
-                format!(
-                    "<a href=\"{PACKAGES}/{package}/versions/{}\">Review Assistant</a><div>Digest starts with <code>{}</code></div>",
-                    entry.digest,
-                    &entry.digest[..12]
-                ),
-                state_label(entry.state.label()),
-            ]
-        })
-        .collect();
-    if let Some(entry) = inventory.installed(package) {
-        rows.push(vec![format!("<a href=\"{PACKAGES}/{package}\">Manage Assistant</a>"), state_label(entry.state.label())]);
-    }
-    let versions = table("h-assistant", &[Column::Name("Version"), Column::State("Status")], rows);
-    format!("<section class=\"card\" aria-labelledby=\"h-assistant\"><h2 id=\"h-assistant\">Assistant</h2>{versions}</section>")
 }
 
 async fn available(State(s): State<AppState>, headers: HeaderMap) -> Page {
     let admin = Admin::open(&s, headers, "Available plugins", false).await?;
     let inventory = admin.or_stop(admin.inventory().await)?;
     let mut rows = vec![];
-    for entry in inventory.packages.iter().filter(|entry| !entry.state.installed() && !is_shipped_app(&entry.package)) {
+    for entry in inventory.packages.iter().filter(|entry| !entry.state.installed() && app_of(&entry.package).is_none()) {
         let (package, digest) = (&entry.package, &entry.digest);
         let detail = admin.detail(package, digest).await.ok();
         let (label, version) = detail.as_ref().map_or((package.as_str(), "not available"), |d| (d.manifest.label(), d.manifest.version()));
@@ -1305,12 +1408,14 @@ async fn available(State(s): State<AppState>, headers: HeaderMap) -> Page {
         table("h-available", &[Column::Name("Plugin"), Column::State("Status")], rows)
     };
     let upload = if inventory.activation == Activation::Active { format!("<p><a href=\"{UPLOAD}\">Upload a plugin</a></p>") } else { String::new() };
+    let mut apps = String::new();
+    for app in AppPlugin::ALL {
+        apps.push_str(&app_section(&admin, &inventory, app).await);
+    }
     Ok(admin.show(&format!(
-        "{}{}{}{}\
+        "{}{apps}{}\
          <section class=\"card\" aria-labelledby=\"h-available\"><h2 id=\"h-available\">Uploaded versions</h2>{list}{upload}</section>",
         inventory.activation.notice(),
-        draft_section(&admin, &inventory).await,
-        assistant_section(&inventory),
         catalogue_section(admin.catalogue().await.as_ref(), &inventory)
     )))
 }
@@ -1397,6 +1502,7 @@ async fn catalogue_add(State(s): State<AppState>, headers: HeaderMap, form: Subm
 // ── review and install ──────────────────────────────────────────────
 
 struct Review {
+    app: Option<AppPlugin>,
     activation: Activation,
     /// The service accepts an approval and an enable.
     can_change: bool,
@@ -1406,25 +1512,26 @@ struct Review {
 
 async fn read_review(admin: &Admin, package: &str, digest: &str) -> Result<Review, Stop> {
     let inventory = admin.or_stop(admin.inventory().await)?;
-    admin.require(!is_draft(package) || inventory.draft().is_some())?;
+    admin.require(inventory.knows(package))?;
     let detail = admin.or_stop(admin.detail(package, digest).await)?;
     let activation = inventory.licence(package);
     let installed = inventory.installed(package);
-    // Staff need the new version to open their drafts, so an enabled Draft can be updated without a current licence.
-    let can_change = activation == Activation::Active || (is_draft(package) && installed.is_some_and(|entry| entry.state == InstallState::Ready));
-    Ok(Review { activation, can_change, installed: installed.map(|entry| entry.digest.clone()), detail })
+    // Staff need the new version to open their work, so an enabled app can be updated without a current licence.
+    let can_change =
+        activation == Activation::Active || (app_of(package).is_some() && installed.is_some_and(|entry| entry.state == InstallState::Ready));
+    let app = app_of(package);
+    Ok(Review { app, activation, can_change, installed: installed.map(|entry| entry.digest.clone()), detail })
 }
 
 impl Review {
     fn notice(&self) -> String {
-        match self.detail.manifest {
-            Shown::Plugin(_) => self.activation.notice(),
-            Shown::App(ref app) if is_draft(&app.id) => draft_notice(self.activation, self.installed.is_some(), self.detail.draft_opens()),
-            Shown::App(_) => String::new(),
+        match self.app {
+            None => self.activation.notice(),
+            Some(app) => app_notice(app, self.activation, self.installed.is_some(), self.detail.app_opens()),
         }
     }
 
-    /// The destination that an approval can name, or why there is none. Draft has no destination.
+    /// The destination that an approval can name, or why there is none. An app has no destination.
     fn approvable(&self) -> Result<&str, &'static str> {
         let Shown::Plugin(manifest) = &self.detail.manifest else { return Ok("") };
         if matches!(manifest.backend(), Backend::Container { .. }) {
@@ -1450,24 +1557,18 @@ async fn install_form(admin: &Admin, package: &str, digest: &str, review: &Revie
         return alert("The install cannot start now. Load this page again.");
     };
     let replaces = review.installed.as_deref().filter(|current| *current != digest).map_or(String::new(), |current| {
-        let kept = if is_draft(package) {
-            "Drafts and staff access"
-        } else if is_shipped_app(package) {
-            "Staff access"
-        } else {
-            "Saved keys and staff access"
-        };
-        format!("<p>Another version is installed, digest <code>{current}</code>. This version replaces it. {kept} are kept.</p>")
+        let kept = app_of(package).map_or("Saved keys", |app| words(app).kept);
+        format!("<p>Another version is installed, digest <code>{current}</code>. This version replaces it. {kept} and staff access are kept.</p>")
     });
     // Keys and access are kept in an update, so the form asks only for what is new.
     let (saved, access) = if review.installed.is_some() {
-        let saved = if is_shipped_app(package) { Some(vec![]) } else { admin.keys(package).await.ok() };
+        let saved = if app_of(package).is_some() { Some(vec![]) } else { admin.keys(package).await.ok() };
         (saved, admin.staff_with_access(package).await.ok())
     } else {
         (Some(vec![]), Some(vec![]))
     };
     let choices = match (saved, access) {
-        // Draft can be updated without a current licence, but new access needs one.
+        // An app can be updated without a current licence, but new access needs one.
         _ if review.activation != Activation::Active => String::new(),
         (Some(saved), Some(access)) => {
             format!("{}{}", key_fields(&review.detail, &saved), staff_fields(admin.member_list().await.as_deref(), &access))
@@ -1533,11 +1634,12 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
 
 /// Where this exact version comes from.
 async fn source(admin: &Admin, package: &str, digest: &str) -> &'static str {
-    if is_draft(package) {
-        return "Source: made and signed by Linchpin. It comes with your version of Linchpin. This is not an approval.";
-    }
-    if is_shipped_app(package) {
-        return "Source: signed by Linchpin.";
+    match app_of(package) {
+        Some(app) if apps::is_separate(app) => {
+            return "Source: made and signed by Linchpin. It is a separate download for your licence. This is not an approval.";
+        }
+        Some(_) => return "Source: made and signed by Linchpin. It comes with your version of Linchpin. This is not an approval.",
+        None => {}
     }
     match admin.catalogue().await {
         Some(Ok(index)) if index.find(digest).is_some() => "Source: signed Linchpin catalogue. This is not an approval.",
@@ -1546,9 +1648,11 @@ async fn source(admin: &Admin, package: &str, digest: &str) -> &'static str {
     }
 }
 
-/// As `plugin_about`, without keys, a destination or actions: Draft has none.
-const DRAFT_ABOUT: &str = "</dl><h3>What Draft does</h3><p>Staff use Draft to prepare court documents in the browser. Drafts are saved on your firm's Linchpin server.</p>\
-     <h3>Who can use Draft</h3><p>No staff have access by default. You choose the staff who can use it.</p>";
+/// As `plugin_about`, without keys, a destination or actions: an app has none.
+fn app_about(app: AppPlugin) -> String {
+    let Words { name, about, .. } = words(app);
+    format!("</dl>{about}<h3>Who can use {name}</h3><p>No staff have access by default. You choose the staff who can use it.</p>")
+}
 
 /// The last facts of the list on the review page, and then what an approval of this plugin allows.
 fn plugin_about(detail: &Detail, manifest: &Manifest) -> String {
@@ -1586,8 +1690,8 @@ fn plugin_about(detail: &Detail, manifest: &Manifest) -> String {
 async fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review, source: &str) -> String {
     let detail = &review.detail;
     let approval = match (detail.approval_current, detail.state) {
-        (true, _) if is_shipped_app(package) => "Approved.",
-        (false, _) if is_shipped_app(package) => "Not approved.",
+        (true, _) if review.app.is_some() => "Approved.",
+        (false, _) if review.app.is_some() => "Not approved.",
         (true, _) => "Approved for the destination on this page.",
         (false, InstallState::Uploaded) => "Not approved.",
         (false, _) => "Not approved for the current configuration.",
@@ -1602,8 +1706,7 @@ async fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review
     };
     let about = match &detail.manifest {
         Shown::Plugin(manifest) => plugin_about(detail, manifest),
-        Shown::App(app) if is_draft(&app.id) => DRAFT_ABOUT.to_owned(),
-        Shown::App(_) => "</dl><h3>What Assistant does</h3><p>Staff ask questions about synthetic samples in the right panel. Choose which staff can use it. An active Chat licence is checked when staff open Assistant.</p>".to_owned(),
+        Shown::App(_) => review.app.map_or(String::new(), app_about),
     };
     let next = if detail.uninstall_pending {
         format!("{message}{}", installed_link(package), message = Message::info(UNINSTALL_PENDING))
@@ -1766,12 +1869,10 @@ async fn enable(State(s): State<AppState>, headers: HeaderMap, Path((package, di
     let admin = Admin::open(&s, headers, "Enable a plugin", true).await?;
     admin.require(valid_id(&package) && valid_digest(&digest))?;
     admin.or_stop(admin.send(Op::Enable, Method::Post, format!("{SERVICE}/{package}/{digest}/enable"), vec![]).await)?;
-    let message = match AppPlugin::from_package_id(&package) {
-        Some(AppPlugin::Draft) => "Enabled. Choose the staff who can use Draft.",
-        Some(AppPlugin::Assistant) => "Enabled. Choose the staff who can use Assistant.",
-        None => "Enabled. Check the keys and the staff access.",
-    };
-    Ok(done(&admin, &package, message).await)
+    let message = app_of(&package).map_or("Enabled. Check the keys and the staff access.".to_owned(), |app| {
+        format!("Enabled. Choose the staff who can use {}.", words(app).name)
+    });
+    Ok(done(&admin, &package, &message).await)
 }
 
 async fn done(admin: &Admin, package: &str, message: &str) -> Response {
@@ -1797,21 +1898,23 @@ async fn package_page(State(s): State<AppState>, headers: HeaderMap, Path(packag
 }
 
 async fn package_view(admin: &Admin, package: &str, inventory: &Inventory, status: StatusCode, result: &str) -> Response {
-    let known = !is_draft(package) || inventory.draft().is_some();
-    let Some(entry) = inventory.installed(package).filter(|_| known) else {
+    let Some(entry) = inventory.installed(package).filter(|_| inventory.knows(package)) else {
         let body = format!("{}<p><a href=\"{AVAILABLE}\">See the uploaded versions</a></p>", alert("That package is not installed."));
         return admin.respond(StatusCode::NOT_FOUND, admin.title, &body);
     };
     let digest = &entry.digest;
-    let draft = is_draft(package);
+    let app = app_of(package);
     let licence = inventory.licence(package);
     let detail = admin.detail(package, digest).await.ok();
-    let new_version = if draft && detail.is_none() { admin.new_draft(inventory).await } else { None };
+    let new_version = match app {
+        Some(app) if detail.is_none() => admin.new_version(app, inventory).await,
+        _ => None,
+    };
     let newer = new_version.as_ref().map(|(_, detail)| detail);
     let pending = detail.as_ref().or(newer).is_some_and(|detail| detail.uninstall_pending);
     // Only a repeated uninstall can finish an uninstall, so nothing new is offered.
     let active = licence == Activation::Active && !pending;
-    let keys = if is_shipped_app(package) { None } else { admin.keys(package).await.ok() };
+    let keys = if app.is_some() { None } else { admin.keys(package).await.ok() };
     let access = admin.staff_with_access(package).await.ok();
     let members = admin.member_list().await;
 
@@ -1848,17 +1951,15 @@ struct Package<'a> {
 fn package_body(shown: &Package<'_>) -> String {
     let Package { entry, licence, detail, new_version, pending, active, keys, access, members } = *shown;
     let Entry { package, digest, state } = entry;
-    let draft = is_draft(package);
-    let (notice, status) = if draft {
+    let app = app_of(package);
+    let (notice, status) = if let Some(app) = app {
         let newer = new_version.map(|(_, detail)| detail);
-        (draft_notice(licence, true, detail.is_some_and(Detail::draft_opens)), draft_status(licence, *state, detail, newer))
-    } else if is_shipped_app(package) {
-        (String::new(), installed_status(licence, *state, detail, Some(&[])))
+        (app_notice(app, licence, true, detail.is_some_and(Detail::app_opens)), app_status(licence, *state, detail, newer))
     } else {
         (licence.notice(), installed_status(licence, *state, detail, keys))
     };
     let facts = detail.map_or(String::new(), |detail| {
-        let destination = if is_shipped_app(package) {
+        let destination = if app.is_some() {
             String::new()
         } else {
             format!("<dt>Destination</dt><dd>{}</dd>", detail.destination.as_deref().map_or("not configured".to_owned(), html_escape))
@@ -1867,7 +1968,7 @@ fn package_body(shown: &Package<'_>) -> String {
     });
     let about = if detail.is_none() && !pending { new_version_notice(package, new_version) } else { String::new() };
     let actions = package_actions(entry, licence, detail, pending);
-    let keys_card = if is_shipped_app(package) {
+    let keys_card = if app.is_some() {
         String::new()
     } else {
         let content = if pending {
@@ -1891,11 +1992,11 @@ fn package_body(shown: &Package<'_>) -> String {
 
 /// Why the page cannot show the installed version.
 fn new_version_notice(package: &str, new_version: Option<&(String, Detail)>) -> String {
-    match new_version {
-        Some((new, detail)) => format!(
+    match new_version.zip(app_of(package).map(words)) {
+        Some(((new, detail), Words { name, work, kept, .. })) => format!(
             "{}<p><a href=\"{PACKAGES}/{package}/versions/{new}\">Review the new version</a></p>",
             Message::info(&format!(
-                "Linchpin was updated and has a new version of Draft. Staff cannot open drafts until you approve and enable version {}. Drafts and staff access are kept.",
+                "Linchpin was updated and has a new version of {name}. Staff cannot open {work} until you approve and enable version {}. {kept} and staff access are kept.",
                 html_escape(detail.manifest.version())
             ))
         ),
@@ -1914,10 +2015,11 @@ fn package_actions(entry: &Entry, licence: Activation, detail: Option<&Detail>, 
     if detail.is_some() && !current {
         notes.push_str("<p>This version is not approved for the current configuration. Staff cannot use it. Review this version again.</p>");
     }
-    if is_draft(package) && licence != Activation::Active && detail.is_some_and(Detail::draft_opens) {
-        notes.push_str(
-            "<p>If you disable or uninstall Draft now, staff cannot open their drafts. You need a current licence to enable or install Draft again.</p>",
-        );
+    if let Some(app) = app_of(package).filter(|_| licence != Activation::Active && detail.is_some_and(Detail::app_opens)) {
+        let Words { name, own, .. } = words(app);
+        notes.push_str(&format!(
+            "<p>If you disable or uninstall {name} now, staff cannot open {own}. You need a current licence to enable or install {name} again.</p>"
+        ));
     }
     let change = |path: &str, button| button_form(&format!("{PACKAGES}/{package}/{path}"), "", button);
     let mut actions = String::new();
@@ -1931,7 +2033,7 @@ fn package_actions(entry: &Entry, licence: Activation, detail: Option<&Detail>, 
         actions += &change(&format!("versions/{digest}/revoke"), Button::soft("Revoke approval"));
     }
     actions += &change("uninstall", Button::danger("Uninstall"));
-    if !is_draft(package) || detail.is_some() {
+    if app_of(package).is_none() || detail.is_some() {
         actions += &format!("<a href=\"{PACKAGES}/{package}/versions/{digest}\">Review this version</a>");
     }
     notes + &action_line(&actions)
@@ -2072,12 +2174,11 @@ async fn disable(State(s): State<AppState>, headers: HeaderMap, Path(package): P
     let admin = Admin::open(&s, headers, "Disable a plugin", true).await?;
     admin.require(valid_id(&package))?;
     admin.or_stop(admin.send(Op::Disable, Method::Post, format!("{SERVICE}/{package}/disable"), vec![]).await)?;
-    let message = if is_draft(&package) {
-        "Disabled. Staff cannot open Draft now. Drafts, approval and staff access are kept."
-    } else {
-        "Disabled. Keys, approval and staff access are kept."
-    };
-    Ok(done(&admin, &package, message).await)
+    let message =
+        app_of(&package).map(words).map_or("Disabled. Keys, approval and staff access are kept.".to_owned(), |Words { name, kept, .. }| {
+            format!("Disabled. Staff cannot open {name} now. {kept}, approval and staff access are kept.")
+        });
+    Ok(done(&admin, &package, &message).await)
 }
 
 /// The page between a request to delete something and the change itself.
@@ -2097,20 +2198,22 @@ struct ConfirmForm {
 async fn uninstall_confirm(State(s): State<AppState>, headers: HeaderMap, Path(package): Path<String>) -> Page {
     let admin = Admin::open(&s, headers, "Uninstall a plugin", true).await?;
     admin.require(valid_id(&package))?;
-    let (question, button) = if is_draft(&package) {
+    let (question, button) = if let Some(app) = app_of(&package) {
+        let Words { name, own, stays, .. } = words(app);
         (
-            "Uninstall Draft? This removes all staff access, so staff cannot open their drafts. The drafts stay saved on your server. \
-             To open them again, install Draft and give staff access again. You need a current Draft licence to do this."
-                .to_owned(),
-            "Uninstall Draft",
+            format!(
+                "Uninstall {name}? This removes all staff access, so staff cannot open {own}. {stays} saved on your server. \
+                 To open them again, install {name} and give staff access again. You need a current {name} licence to do this."
+            ),
+            format!("Uninstall {name}"),
         )
     } else {
         (
             format!("Uninstall {package}? This deletes its saved keys and removes all staff access. You cannot get the keys back."),
-            "Uninstall and delete saved keys",
+            "Uninstall and delete saved keys".to_owned(),
         )
     };
-    confirm_page(&admin, "plugin-uninstall", &package, &question, &format!("{PACKAGES}/{package}/uninstall/confirm"), button, &package)
+    confirm_page(&admin, "plugin-uninstall", &package, &question, &format!("{PACKAGES}/{package}/uninstall/confirm"), &button, &package)
 }
 
 async fn uninstall(State(s): State<AppState>, headers: HeaderMap, Path(package): Path<String>, form: Submitted<ConfirmForm>) -> Page {
@@ -2118,10 +2221,9 @@ async fn uninstall(State(s): State<AppState>, headers: HeaderMap, Path(package):
     admin.require(valid_id(&package))?;
     admin.spend(admin.form(form)?.confirm.as_deref(), "plugin-uninstall", &package)?;
     admin.or_stop(admin.send(Op::Uninstall, Method::Post, format!("{SERVICE}/{package}/uninstall"), vec![]).await)?;
-    let message = if is_draft(&package) {
-        "Uninstalled Draft. All staff access was removed. The drafts stay saved on your server.".to_owned()
-    } else {
-        format!("Uninstalled {package}. Its saved keys and staff access were deleted.")
+    let message = match app_of(&package).map(words) {
+        Some(Words { name, stays, .. }) => format!("Uninstalled {name}. All staff access was removed. {stays} saved on your server."),
+        None => format!("Uninstalled {package}. Its saved keys and staff access were deleted."),
     };
     Ok(admin.show(&format!("{message_2}<p><a href=\"{HOME}\">See the installed plugins</a></p>", message_2 = Message::info(&message))))
 }
@@ -2244,14 +2346,18 @@ mod tests {
     }
 
     #[test]
-    fn an_app_manifest_must_be_exactly_the_draft_app() {
+    fn an_app_manifest_must_be_exactly_a_known_app() {
         let good = json!({"schema": 2, "type": "app", "id": "linchpin.draft", "version": "1.0.0", "label": "Draft", "app": "draft"});
         assert!(AppInfo::read(good.clone()).is_some());
+        let finance = json!({"schema": 2, "type": "app", "id": "linchpin.finance", "version": "1.0.0", "label": "Finance", "app": "finance"});
+        assert!(AppInfo::read(finance).is_some());
         for (field, value) in [
             ("schema", json!(1)),
             ("type", json!("plugin")),
             ("id", json!("firm.demo")),
             ("app", json!("other")),
+            // The ID of one app, and the name of another.
+            ("app", json!("finance")),
             ("label", json!(" ")),
             ("version", json!("")),
             ("actions", json!([])),

@@ -24,9 +24,8 @@ use crate::share::{ForwardError, Method, Upstream};
 use axum::{
     Form, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
-    middleware::Next,
     response::Response,
     routing::{get, post},
 };
@@ -37,7 +36,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-const HOME: &str = "/app/draft";
+pub(super) const HOME: &str = "/app/draft";
 /// Forms with IDs only.
 const SMALL: usize = 4096;
 const RETENTION_DAYS: i64 = 30;
@@ -63,34 +62,14 @@ pub fn routes() -> Router<AppState> {
         .route("/app/draft/api/{call}", post(editor::api).layer(DefaultBodyLimit::max(MAX_DOCUMENT_REQUEST)))
 }
 
-// ── menu ─────────────────────────────────────────────────────────────────────
-
-tokio::task_local! {
-    /// Whether the menu of this page shows Draft.
-    static IN_MENU: bool;
-}
-
-/// Set by [`menu`] for each page. Without it, the menu does not show Draft.
-pub(super) fn in_menu() -> bool {
-    IN_MENU.try_with(|shown| *shown).unwrap_or(false)
-}
-
-/// Finds whether the person can use Draft, before a page draws the menu.
-pub(super) async fn menu(State(s): State<AppState>, request: Request, next: Next) -> Response {
-    let shown = shown_in_menu(&s, request.uri().path(), request.headers()).await;
-    IN_MENU.scope(shown, next.run(request)).await
-}
-
-async fn shown_in_menu(s: &AppState, path: &str, headers: &HeaderMap) -> bool {
+/// Whether the menu shows Draft to this person.
+pub(super) async fn shown_in_menu(s: &AppState, headers: &HeaderMap) -> bool {
     /// A slow Draft service must not hold the other pages.
     const WAIT: Duration = Duration::from_secs(2);
-    // Files, API answers and the Draft pages do not need the menu check. A dot marks a file, but not in the ID of a plugin.
-    let plugin = path.starts_with("/app/plugins/") || path.starts_with("/app/admin/plugins/");
-    let is_page = path.starts_with("/app") && (plugin || !path.contains('.')) && !path.contains("/api/") && !path.starts_with(HOME);
-    let Some(draft) = s.draft.as_ref().filter(|_| is_page && host_ok(headers, &s.expected_hostname)) else { return false };
+    let Some(draft) = s.draft.as_ref() else { return false };
     let Some(session) = session_cookie(headers) else { return false };
     let tag = session_tag(&session);
-    if let Some(shown) = draft.in_menu(&tag) {
+    if let Some(shown) = draft.menu.get(&tag) {
         return shown;
     }
     let check = async {
@@ -102,7 +81,7 @@ async fn shown_in_menu(s: &AppState, path: &str, headers: &HeaderMap) -> bool {
         }
     };
     let shown = tokio::time::timeout(WAIT, check).await.unwrap_or(None);
-    draft.set_menu(&tag, shown);
+    draft.menu.set(&tag, shown);
     shown.unwrap_or(false)
 }
 
@@ -323,12 +302,12 @@ impl Staff {
         let access = match access(&draft, &token, &person).await {
             Ok(access) => access,
             Err(fail) => {
-                draft.set_menu(&tag, fail.is("not_authorized").then_some(false));
+                draft.menu.set(&tag, fail.is("not_authorized").then_some(false));
                 let (status, words) = fail.explain(&draft, None);
                 return Err(refuse(&shell, status, &words));
             }
         };
-        draft.set_menu(&tag, Some(true));
+        draft.menu.set(&tag, Some(true));
         shell.draft = true;
         let plugins = Client::new(s, session.clone());
         Ok(Self {

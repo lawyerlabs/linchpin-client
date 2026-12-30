@@ -26,14 +26,21 @@ const FIRM: &str = "lpa_12345678123412341234123456789abc";
 const PANEL: &str = "/app/assistant/panel";
 const ANSWER: &str = "The notice is 30 days [1]";
 
-struct Admission(AtomicBool);
+struct Admission(AtomicBool, AtomicBool);
 impl PluginForward for Admission {
     fn forward(&self, request: Upstream) -> Result<Reply, ForwardError> {
         assert_eq!(request.method, Method::Get);
         assert_eq!(request.bearer, plugins::DELEGATED);
         match request.path.as_str() {
             "/staff/v1/plugins" => Ok(Reply { status: 503, body: br#"{"error":{"code":"module_not_activated"}}"#.to_vec() }),
-            "/staff/v1/apps/assistant" => Ok(Reply { status: if self.0.load(Ordering::SeqCst) { 204 } else { 403 }, body: vec![] }),
+            "/staff/v1/apps/assistant" => {
+                let status = match (self.0.load(Ordering::SeqCst), self.1.load(Ordering::SeqCst)) {
+                    (_, false) => 503,
+                    (false, true) => 403,
+                    (true, true) => 204,
+                };
+                Ok(Reply { status, body: vec![] })
+            }
             path => panic!("unexpected plugin route {path}"),
         }
     }
@@ -93,7 +100,7 @@ fn submit(page: &str, source: &str, question: &str, action: &str) -> String {
 
 #[tokio::test]
 async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_access_at_disclosure() {
-    let admission = Arc::new(Admission(AtomicBool::new(false)));
+    let admission = Arc::new(Admission(AtomicBool::new(false), AtomicBool::new(true)));
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let model = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model_origin = format!("http://{}", model.local_addr().unwrap());
@@ -198,7 +205,7 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     let origin = format!("https://{HOST}");
     let desk = draft::Desk::new(true);
     let document = desk.sample().await;
-    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    let mut state = make_staff_state();
     let identity = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
     state.bridge = identity.clone();
     state.assistant = linchpin_app::assistant::AssistantState::loopback(&model_origin, "synthetic");
@@ -233,9 +240,10 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
         assert_eq!(ask(&app, path, "synthetic=1", &origin).await.0, 405);
     }
     admission.0.store(true, Ordering::SeqCst);
-    state.plan = Some(assistant::plan_stub_with_chat(false));
-    let unlicensed = routes_with_assistant_gateway(state, false, Some(gateway));
-    assert_eq!(ask(&unlicensed, PANEL, "", &origin).await.0, 403);
+    admission.1.store(false, Ordering::SeqCst);
+    assert_eq!(ask(&app, PANEL, "", &origin).await.0, 503);
+    assert!(!ask(&app, "/app/", "", &origin).await.1.contains(PANEL));
+    admission.1.store(true, Ordering::SeqCst);
     assert!(calls.lock().unwrap().is_empty());
 
     let (_, shell) = ask(&app, "/app/", "", &origin).await;

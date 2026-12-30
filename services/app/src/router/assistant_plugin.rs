@@ -1,7 +1,6 @@
 //! Staff gateway for the optional, first-party Assistant right panel.
 use super::{AppState, AppTool, Button, Shell, exact_origin, host_ok, html, html_escape, identity, plugins, session_tag};
 use crate::{
-    assistant::chat_grant,
     config::AssistantPluginConfig,
     share::{HttpForward, Method, ShareForward, Upstream, is_loopback_origin},
 };
@@ -173,9 +172,6 @@ pub(super) fn firm_id(value: &str) -> bool {
 async fn admit(state: &AppState, headers: &HeaderMap) -> Result<Staff, StatusCode> {
     let (token, actor, _) = identity(state, headers).await.map_err(|response| response.status())?;
     if !firm_id(&state.auth_installation_id) || actor.is_empty() {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    if chat_grant(state, Secret::from_string(token.clone())).await != Some(true) {
         return Err(StatusCode::FORBIDDEN);
     }
     package_active(state, &token).await?;

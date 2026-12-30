@@ -5,7 +5,7 @@ use super::{
     ui::{Button, Message},
 };
 use crate::{
-    assistant::{TestAccess, chat_grant},
+    assistant::TestAccess,
     share::{HttpForward, Method, ShareForward, Upstream, is_loopback_origin},
 };
 use linchpin_auth_client::{
@@ -233,11 +233,7 @@ async fn entitled(state: &AppState, token: &str) -> Result<(), StatusCode> {
     if !firm_id(&state.auth_installation_id) {
         return Err(StatusCode::FORBIDDEN);
     }
-    match chat_grant(state, Secret::from_string(token.to_owned())).await {
-        Some(true) => package_active(state, token).await,
-        Some(false) => Err(StatusCode::FORBIDDEN),
-        None => Err(StatusCode::SERVICE_UNAVAILABLE),
-    }
+    package_active(state, token).await
 }
 
 async fn current(state: &AppState, headers: &HeaderMap, token: &str, staff: &str) -> Result<(), StatusCode> {

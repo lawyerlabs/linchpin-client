@@ -158,6 +158,7 @@ fn world() -> World {
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     };
     World { app: routes(state), share, store, clock, _dir: dir }
 }

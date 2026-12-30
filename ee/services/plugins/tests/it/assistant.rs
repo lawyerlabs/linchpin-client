@@ -20,6 +20,8 @@ async fn assistant_requires_a_signed_enabled_version_and_current_individual_acce
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("plugins.sqlite");
     let flags = Arc::new(Flags::default());
+    flags.assistant_configured.store(true, SeqCst);
+    flags.assistant_licensed.store(true, SeqCst);
     let key = Ed25519KeyPair::from_seed_unchecked(&[97; 32]).unwrap();
     let public = key.public_key().as_ref().try_into().unwrap();
     let service = Service::open_with_app_keys(&db, Synthetic(Arc::clone(&flags)), vec![public]).unwrap();
@@ -41,16 +43,22 @@ async fn assistant_requires_a_signed_enabled_version_and_current_individual_acce
     *flags.assistant_shipped.lock().unwrap() = Some((raw.clone(), [0; 64]));
     assert_eq!(call(&app, "PUT", &approval, ADMIN, claim.clone()).await.0, 404);
 
-    // Sign the same bytes and restart to record the shipped version.
+    // The installer can publish the signed manifest without restarting the plugin service.
     let signed = [SIGNATURE_DOMAIN, raw.as_slice()].concat();
     *flags.assistant_shipped.lock().unwrap() = Some((raw, key.sign(&signed).as_ref().try_into().unwrap()));
-    let app = routes(Arc::new(Service::open_with_app_keys(&db, Synthetic(Arc::clone(&flags)), vec![public]).unwrap()));
     assert_eq!(call(&app, "GET", access, STAFF_TOKEN, vec![]).await.0, 404);
     assert_eq!(call(&app, "PUT", &approval, ADMIN, claim).await.0, 204);
     assert_eq!(call(&app, "POST", &enable, ADMIN, vec![]).await.0, 204);
     assert_eq!(call(&app, "GET", access, STAFF_TOKEN, vec![]).await.0, 403);
     assert_eq!(call(&app, "PUT", &individual, ADMIN, br#"{"allow":true}"#.to_vec()).await.0, 204);
     assert_eq!(call(&app, "GET", access, STAFF_TOKEN, vec![]).await, (204, vec![]));
+    *flags.before_disclosure.lock().unwrap() = Some(Box::new(|flags| {
+        flags.assistant_licensed.store(false, SeqCst);
+        Ok(())
+    }));
+    assert_eq!(call(&app, "GET", access, STAFF_TOKEN, vec![]).await.0, 503);
+    assert_eq!(call(&app, "GET", access, STAFF_TOKEN, vec![]).await.0, 503);
+    flags.assistant_licensed.store(true, SeqCst);
     assert_eq!(call(&app, "GET", access, OTHER_TOKEN, vec![]).await.0, 403);
     assert_eq!(call(&app, "PUT", &individual, ADMIN, br#"{"allow":false}"#.to_vec()).await.0, 204);
     assert_eq!(call(&app, "GET", access, STAFF_TOKEN, vec![]).await.0, 403);

@@ -38,8 +38,14 @@ DRAFT = Path("/instance/draft")
 # A plugin backend reads the folder with its name, and its proxy the folder with "-tls". Both are parts of the
 # plugin configuration, so a backup has them. LegalX is optional: compose.legalx.yaml adds it to the stack.
 CANLII, LEGALX = "canlii", "legalx"
+# The settings and the data of the apps that a firm downloads separately, and their signed manifests.
+# Setup always prepares them. linchpin-stack adds an app later, and changes no setting of Linchpin.
+APPS, APP_PACKAGES = Path("/instance/apps"), Path("/instance/app-packages")
+# The staff app downloads an app to the first folder. The installer on this computer answers in the second one.
+APP_DOWNLOADS, APP_STATUS = Path("/instance/app-downloads"), Path("/instance/app-status")
 # The services write to these. Setup only makes them private.
-SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
+SERVICE_FOLDERS = (*(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package")),
+                   APPS, APP_PACKAGES, APP_DOWNLOADS, APP_STATUS)
 # The signed Draft package of this image, and the folder where the plugin service reads it.
 SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
@@ -560,7 +566,7 @@ def identifiers():
     """This deployment's own identifiers. They never change after the first setup."""
     path = SETUP / "deployment.json"
     current = json.loads(path.read_text()) if path.is_file() else {}
-    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft")}
+    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft", "finance", "ai")}
     # A stack from an earlier release does not have each product.
     wanted = {"deployment_id": str(uuid.uuid4()), **products, **current}
     if wanted != current:
@@ -703,8 +709,95 @@ def configure_legalx(wanted):
         wanted["backends"], wanted["key_mounts"] = backends, mounts
 
 
+def shared_credential(name, *folders):
+    """A credential that only the services with these folders know. Auth does not. A second run keeps it."""
+    if not (folders[0] / name).is_file():
+        write(folders[0] / name, os.urandom(32).hex().encode())
+    for folder in folders[1:]:
+        write(folder / name, (folders[0] / name).read_bytes())
+    return f"/instance/config/{name}"
+
+
+def configure_apps(connection, plugins_origin):
+    """Prepare Finance and the Register, which a firm downloads separately. Return the entry of Finance in plugins.json.
+
+    Each app has its own network. A gate brings each service that it calls to the address here, so the
+    settings are the same as for a program in the network of Linchpin."""
+    finance, register = (APPS / name / "config" for name in ("finance", "register"))
+    for name in ("finance", "register"):
+        for folder in ("config", "state"):
+            (APPS / name / folder).mkdir(parents=True, exist_ok=True)
+    installation, audience = identifiers()["finance_installation_id"], "linchpin:finance:staff"
+    finance_origin, register_origin = f"http://{LOOPBACK}:8786", f"http://{LOOPBACK}:8787"
+    write(finance / "ca.pem", (APP / "ca.pem").read_bytes())
+    access = shared_credential("finance-access.credential", PLUGINS, finance)
+    # Finance sends the first one to the Register. The Register sends the second one to Finance.
+    own, question = (shared_credential(name, register, finance) for name in ("finance-register.credential", "register-finance.credential"))
+    write_json(register / "register.json", {
+        "listen": register_origin.removeprefix("http://"),
+        "products": {"finance": {"credential_file": own, "origin": finance_origin, "question_credential_file": question}}})
+    write_json(finance / "finance.json", {
+        **connection,
+        "listen": finance_origin.removeprefix("http://"),
+        "origin": f"https://{json.loads(app_settings().read_text())['expected_hostname']}",
+        "product_installation_id": installation,
+        "auth_credential_file": credential(finance / "auth.credential", audience, installation),
+        "plugins_origin": plugins_origin,
+        "plugins_credential_file": access,
+        "register_origin": register_origin,
+        "register_credential_file": own,
+        "register_question_credential_file": question,
+    })
+    update_app(finance={"origin": finance_origin,
+                        "credential_file": credential(APP / "finance-staff.credential", audience, connection["auth_installation_id"])})
+    update_app(installer={"downloads_dir": str(APP_DOWNLOADS), "status_dir": str(APP_STATUS)})
+    (PLUGINS_STATE / "finance-receipt").mkdir(exist_ok=True)
+    return {"receipt_file": "/instance/state/finance-receipt/module.lm1",
+            "manifest_file": f"{APP_PACKAGES}/finance/manifest.json",
+            "signature_file": f"{APP_PACKAGES}/finance/manifest.sig",
+            "access_credential_file": access}
+
+
+def configure_assistant(auth):
+    """Prepare the optional Assistant and Glimmer packages without starting either service."""
+    for name in ("assistant", "glimmer"):
+        for folder in ("config", "state"):
+            (APPS / name / folder).mkdir(parents=True, exist_ok=True)
+    assistant = APPS / "assistant" / "config"
+    origin = f"http://{LOOPBACK}:8788"
+    runtime_path = assistant / "assistant.json"
+    runtime = json.loads(runtime_path.read_text()) if runtime_path.is_file() else {}
+    credential_file = shared_credential("assistant.credential", APP, assistant)
+    admin_file = shared_credential("assistant-admin.credential", APP, assistant)
+    ai_installation = identifiers()["ai_installation_id"]
+    ai_credential = credential(APP / "ai-management.credential", "linchpin:ai:management", ai_installation)
+    write_json(runtime_path, {
+        **runtime,
+        "listen": f"{LOOPBACK}:8788",
+        "firm": auth,
+        "credential_file": credential_file,
+        "model_origin": f"http://{LOOPBACK}:8789",
+        "model": "glimmer-multi",
+        "admin": {**runtime.get("admin", {}), "credential_file": admin_file},
+    })
+    update_app(assistant_plugin={
+        "origin": origin,
+        "credential_file": credential_file,
+        "admin": {
+            "credential_file": admin_file,
+            "management": {"credential_file": ai_credential, "installation_id": ai_installation},
+        },
+    })
+    (PLUGINS_STATE / "chat-receipt").mkdir(exist_ok=True)
+    return {
+        "receipt_file": "/instance/state/chat-receipt/module.lm1",
+        "manifest_file": f"{APP_PACKAGES}/assistant/manifest.json",
+        "signature_file": f"{APP_PACKAGES}/assistant/manifest.sig",
+    }
+
+
 def configure_plugins():
-    """Set up External Plugins and Draft. They do nothing until an administrator activates them."""
+    """Set up External Plugins, Draft and the separate apps. They do nothing until an administrator activates them."""
     keys = licence_keys()
     ids = identifiers()
     plugins, draft = ids["plugins_installation_id"], ids["draft_installation_id"]
@@ -717,11 +810,7 @@ def configure_plugins():
     for name in ("manifest.json", "manifest.sig"):
         if (SHIPPED_PACKAGE / name).is_file():
             write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
-    # Only these two services know this credential. Auth does not.
-    access = PLUGINS / "draft-access.credential"
-    if not access.is_file():
-        write(access, os.urandom(32).hex().encode())
-    write(DRAFT / access.name, access.read_bytes())
+    access = shared_credential("draft-access.credential", PLUGINS, DRAFT)
     connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
     management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
     canlii = prepare_backend(CANLII)
@@ -744,7 +833,9 @@ def configure_plugins():
         "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
                   "manifest_file": "/instance/draft-package/manifest.json",
                   "signature_file": "/instance/draft-package/manifest.sig",
-                  "access_credential_file": f"/instance/config/{access.name}"},
+                  "access_credential_file": access},
+        "finance": configure_apps(connection, plugins_origin),
+        "assistant": configure_assistant(auth),
         **current,
     }
     if keys:
@@ -762,7 +853,7 @@ def configure_plugins():
         "product_installation_id": draft,
         "auth_credential_file": credential(DRAFT / "staff.credential", draft_staff, draft),
         "plugins_origin": plugins_origin,
-        "plugins_credential_file": f"/instance/config/{access.name}",
+        "plugins_credential_file": access,
         **current_draft,
     }
     # The app asks Auth about its own installation, not about the product.

@@ -13,10 +13,11 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use linchpin_app_package::{Package, PackageId};
     use linchpin_firm_setup::{
         prepare::docker::DockerEngine,
         release::VerifiedRelease,
-        stack::{self, Error, Recovered, Stack, Updated},
+        stack::{self, Error, Recovered, Stack, Updated, apps, installer},
     };
     use std::{path::Path, process::ExitCode};
 
@@ -25,7 +26,16 @@ mod linux {
   linchpin-stack prepare STACK_FOLDER RELEASE.json --approve RELEASE_NAME
   linchpin-stack install STACK_FOLDER RELEASE.json --approve RELEASE_NAME
   linchpin-stack update  STACK_FOLDER RELEASE.json --approve RELEASE_NAME
-  linchpin-stack check|start|stop|recover STACK_FOLDER";
+  linchpin-stack check|start|stop|recover STACK_FOLDER
+Apps (finance or register):
+  linchpin-stack app-download STACK_FOLDER DOWNLOAD_FOLDER APP
+  linchpin-stack app-show     DOWNLOAD_FOLDER APP
+  linchpin-stack app-install  STACK_FOLDER DOWNLOAD_FOLDER --approve \"PACKAGE VERSION\"
+  linchpin-stack app-remove   STACK_FOLDER APP
+  linchpin-stack app-list     STACK_FOLDER
+Installer, for the Install button in Linchpin:
+  linchpin-stack serve          STACK_FOLDER
+  linchpin-stack installer-unit STACK_FOLDER";
 
     pub fn main() -> ExitCode {
         let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -56,6 +66,21 @@ mod linux {
                     ("No release is installed. The data from before the installation is in place. Run install again.".into(), true)
                 }
             }),
+            ["app-download", folder, downloads, app] => app_named(app)
+                .and_then(|app| apps::download(Path::new(folder), Path::new(downloads), app))
+                .map(|package| (describe_app(&package), true)),
+            ["app-show", downloads, app] => {
+                app_named(app).and_then(|app| apps::preview(Path::new(downloads), app)).map(|package| (describe_app(&package), true))
+            }
+            ["app-install", folder, downloads, "--approve", name] => open(folder)
+                .and_then(|stack| stack.install_app(Path::new(downloads), app_approved(name)?, apps::Approved::Title(name)))
+                .map(|()| ("The app is installed and healthy. An administrator can now approve it in Linchpin.".into(), true)),
+            ["app-remove", folder, app] => {
+                app_named(app).and_then(|app| open(folder)?.remove_app(app).map(|()| app)).map(|app| (removed(folder, app), true))
+            }
+            ["app-list", folder] => open(folder).and_then(|stack| stack.apps()).map(|apps| (list(&apps), true)),
+            ["serve", folder] => installer::serve(Path::new(folder)).map(|never| match never {}),
+            ["installer-unit", folder] => installer::unit(Path::new(folder)).map(|unit| (unit, true)),
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
@@ -79,6 +104,30 @@ mod linux {
 
     fn open(folder: &str) -> Result<Stack, Error> {
         Stack::open(Path::new(folder))
+    }
+
+    fn app_named(name: &str) -> Result<PackageId, Error> {
+        PackageId::ALL.into_iter().find(|app| app.name() == name).ok_or(Error::Package("there is no app with this name"))
+    }
+
+    /// The app in an approved title.
+    fn app_approved(title: &str) -> Result<PackageId, Error> {
+        title.split(' ').next().and_then(PackageId::parse).ok_or(Error::NotApproved)
+    }
+
+    fn describe_app(package: &Package) -> String {
+        format!("{} (revision {})\nTo approve it, use exactly: --approve \"{}\"", package.title(), package.revision, package.title())
+    }
+
+    fn removed(folder: &str, app: PackageId) -> String {
+        format!("The app is removed. Its data stays in {folder}/data/apps/{}.", app.name())
+    }
+
+    fn list(apps: &[Package]) -> String {
+        if apps.is_empty() {
+            return "No apps are installed.".into();
+        }
+        apps.iter().map(|package| format!("{} (revision {})", package.title(), package.revision)).collect::<Vec<_>>().join("\n")
     }
 
     fn updated(result: Updated) -> (String, bool) {

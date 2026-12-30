@@ -2,7 +2,8 @@
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_app::licence::Module;
-use linchpin_plugins_service::receipt::{ReceiptFile, ReceiptState};
+use linchpin_plugin_contract::app::AppPlugin;
+use linchpin_plugins_service::{AppState as ServiceApp, receipt::ReceiptFile};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +32,10 @@ fn draft_manifest(version: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({"schema": 2, "type": "app", "id": "linchpin.draft", "version": version, "label": "Draft <i>", "app": "draft"}))
         .unwrap()
 }
+fn finance_manifest() -> Vec<u8> {
+    serde_json::to_vec(&json!({"schema": 2, "type": "app", "id": "linchpin.finance", "version": "1.0.0", "label": "Finance", "app": "finance"}))
+        .unwrap()
+}
 fn digest(version: &str) -> String {
     sha256_hex(&draft_manifest(version))
 }
@@ -43,6 +48,17 @@ struct DraftFirm {
     draft: ReceiptFile,
     /// The version in this release; `None` when this server does not have Draft.
     shipped: Option<&'static str>,
+    /// `None` when this server does not have Finance.
+    finance: Option<ReceiptFile>,
+}
+impl DraftFirm {
+    fn receipts(&self, module: ModuleId) -> &ReceiptFile {
+        match module {
+            ModuleId::Draft => &self.draft,
+            ModuleId::Finance => self.finance.as_ref().unwrap(),
+            _ => &self.external,
+        }
+    }
 }
 impl Boundary for DraftFirm {
     fn authenticate(&self, bearer: &str, operation: PluginOperation, _: Phase) -> Outcome<String> {
@@ -53,10 +69,10 @@ impl Boundary for DraftFirm {
         }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
-        if module == ModuleId::Draft { self.draft.require_active() } else { self.external.require_active() }
+        self.receipts(module).require_active()
     }
     fn install_receipt(&self, module: ModuleId, raw: &str) -> Outcome<()> {
-        if module == ModuleId::Draft { self.draft.install(raw) } else { self.external.install(raw) }
+        self.receipts(module).install(raw)
     }
     fn destination(&self, package: &str) -> Option<&str> {
         (package == PACKAGE).then_some(DESTINATION)
@@ -67,19 +83,15 @@ impl Boundary for DraftFirm {
     fn post(&self, _: &str, _: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         panic!("no plugin call in these tests")
     }
-    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
-        let raw = draft_manifest(self.shipped?);
+    fn app(&self, app: AppPlugin) -> Option<ServiceApp> {
+        let (raw, file) = match app {
+            AppPlugin::Draft => (draft_manifest(self.shipped?), &self.draft),
+            AppPlugin::Finance => (finance_manifest(), self.finance.as_ref()?),
+            AppPlugin::Assistant => return None,
+        };
         let signature = key().sign(&[b"linchpin-app-plugin-v1\0", raw.as_slice()].concat()).as_ref().try_into().unwrap();
-        Some((raw, signature))
-    }
-    fn draft_configured(&self) -> bool {
-        self.shipped.is_some()
-    }
-    fn draft_available(&self) -> bool {
-        self.shipped.is_some()
-    }
-    fn draft_receipt_state(&self) -> ReceiptState {
-        self.draft.state()
+        let (receipt, expires_at) = file.state_and_expiry();
+        Some(ServiceApp { shipped: Some((raw, signature)), available: true, receipt, expires_at, credential: None })
     }
 }
 
@@ -136,11 +148,23 @@ impl Office {
     fn new(shipped: Option<&'static str>) -> Self {
         Self::open(tempfile::tempdir().unwrap(), shipped, false)
     }
+    /// A server with Finance and without Draft.
+    fn finance() -> Self {
+        Self::with(tempfile::tempdir().unwrap(), None, true, false)
+    }
     /// Starts the service on this folder, as a release update does.
     fn open(dir: tempfile::TempDir, shipped: Option<&'static str>, old_service: bool) -> Self {
+        Self::with(dir, shipped, false, old_service)
+    }
+    fn with(dir: tempfile::TempDir, shipped: Option<&'static str>, finance: bool, old_service: bool) -> Self {
         let file =
             |name: &str, module| ReceiptFile::with_module(dir.path().join(name), DEPLOYMENT.into(), [("lm1-test".into(), public())].into(), module);
-        let firm = DraftFirm { external: file("external", ModuleId::ExternalPlugins), draft: file("draft", ModuleId::Draft), shipped };
+        let firm = DraftFirm {
+            external: file("external", ModuleId::ExternalPlugins),
+            draft: file("draft", ModuleId::Draft),
+            shipped,
+            finance: finance.then(|| file("finance", ModuleId::Finance)),
+        };
         let service = linchpin_plugins_service::Service::open_with_app_keys(&dir.path().join("plugins.sqlite"), firm, vec![public()]).unwrap();
         let service = InProcess(linchpin_plugins_service::routes(Arc::new(service)), tokio::runtime::Handle::current());
         let line = Arc::new(Line { service, old_service, calls: Mutex::default() });
@@ -154,7 +178,7 @@ impl Office {
             forward: line.clone(),
         }));
         state.members = Some(Arc::new(Directory));
-        state.licence = Some(Arc::new(LicenceState { authority: licensing.clone(), fingerprint: "synthetic".into() }));
+        state.licence = Some(Arc::new(LicenceState { authority: licensing.clone(), fingerprint: "synthetic".into(), installer: None }));
         Self { dir, state, line, licensing }
     }
     /// An active Draft that Ada can use, without External Plugins.
@@ -542,4 +566,59 @@ async fn an_older_service_or_a_firm_without_draft_has_no_draft_part() {
         contains_all(main(&f.get(AVAILABLE).await), &["firm.demo", "Needs approval"]);
         assert!(f.plugins_shown().await);
     }
+}
+
+/// Finance has the same pages as Draft, with its own licence and its own words.
+#[tokio::test]
+async fn finance_is_activated_approved_and_given_to_staff_like_draft() {
+    let f = Office::finance();
+    let package = "/app/admin/plugins/packages/linchpin.finance";
+    let version = format!("{package}/versions/{}", sha256_hex(&finance_manifest()));
+    let home = f.get(HOME).await;
+    contains_all(main(&home), &["Finance is not activated.", "Activate or renew Finance", "Finance has its own licence."]);
+    contains_none(main(&home), &["Draft"]);
+    contains_all(
+        main(&f.get(AVAILABLE).await),
+        &["Finance is a separate download for a firm with a licence. Staff use it to keep the books of the firm.", &version],
+    );
+
+    // The service refuses the receipt of another module.
+    *f.licensing.1.lock().unwrap() = Ok(receipt("draft", 1, 300));
+    contains_all(main(&f.post(&format!("{HOME}/finance/receipt"), "").await), &["The plugin service refused the receipt."]);
+    *f.licensing.1.lock().unwrap() = Ok(receipt("finance", 1, 300));
+    let active = f.ok(&format!("{HOME}/finance/activate"), &format!("code={CODE}")).await;
+    contains_all(main(&active), &["The current receipt was installed. Finance is active."]);
+    assert_eq!(*f.licensing.0.lock().unwrap(), [(Module::Finance, false), (Module::Finance, true)]);
+    assert!(f.receipt_path("finance").exists() && !f.receipt_path("draft").exists());
+
+    let review = f.get(&version).await;
+    contains_all(main(&review), &["Staff use Finance to keep the books of the firm in the browser.", "made and signed by Linchpin"]);
+    let installed = f.ok(&format!("{version}/install"), &approve_form(&review.body)).await;
+    contains_all(main(&installed), &["Finance is installed.", "</svg>Ready</span></dd>"]);
+    f.ok(&format!("{package}/access"), &format!("staff={ADA}&allow=true")).await;
+    contains_all(main(&f.get(package).await), &["</svg>Ready</span></dd>", "Remove access for Ada"]);
+
+    // After the last day of the licence, staff can still read the books.
+    f.licence("finance", 2, -1);
+    let page = f.get(package).await;
+    contains_all(
+        main(&page),
+        &[
+            "The Finance licence has expired. Staff with access can still view and print the books. They cannot change them.",
+            "If you disable or uninstall Finance now, staff cannot open the books.",
+        ],
+    );
+    contains_none(main(&page), &["raft"]);
+    contains_all(main(&f.ok(&format!("{package}/disable"), "").await), &["The books, approval and staff access are kept."]);
+    let refused = f.post(&format!("{version}/enable"), "").await;
+    contains_all(main(&refused), &["Finance has no current licence. Nothing was changed."]);
+    let question = f.ok(&format!("{package}/uninstall"), "").await;
+    contains_all(main(&question), &["so staff cannot open the books. The books stay saved on your server.", "Uninstall Finance"]);
+    let done = f.ok(&format!("{package}/uninstall/confirm"), &format!("confirm={}", hidden(&question.body, "confirm"))).await;
+    contains_all(main(&done), &["Uninstalled Finance. All staff access was removed. The books stay saved on your server."]);
+
+    // A server without Finance does not know it.
+    let none = Office::new(None);
+    assert_eq!(none.post(&format!("{HOME}/finance/activate"), &format!("code={CODE}")).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(none.get(package).await.status, StatusCode::NOT_FOUND);
 }

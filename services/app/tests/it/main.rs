@@ -14,12 +14,14 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 mod ai;
+mod app_install;
 mod assistant;
 mod assistant_plugin;
 mod capture;
 mod chat;
 mod convert;
 mod draft;
+mod finance;
 mod firm_details;
 mod plugin_pages;
 mod plugins;
@@ -77,6 +79,7 @@ fn make_staff_state() -> AppState {
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     }
 }
 
@@ -102,6 +105,7 @@ fn make_staff_state_with_plan(plan: Arc<dyn PlanExchange>) -> AppState {
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     }
 }
 
@@ -127,6 +131,7 @@ fn make_state(accept: bool) -> AppState {
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     }
 }
 
@@ -152,6 +157,7 @@ fn make_state_with_plan(accept: bool, plan: Arc<dyn PlanExchange>) -> AppState {
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     }
 }
 
@@ -963,6 +969,7 @@ fn counting_state(is_admin: bool, tls_calls: Arc<std::sync::atomic::AtomicUsize>
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     }
 }
 
@@ -1002,6 +1009,7 @@ fn counting_identity_state(is_admin: bool, calls: Arc<std::sync::atomic::AtomicU
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     }
 }
 #[tokio::test]
@@ -1255,6 +1263,7 @@ fn share_state(auth: Option<AuthError>, answer: Result<Reply, ForwardError>, wit
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     };
     (state, up)
 }
@@ -1827,7 +1836,7 @@ impl PlanExchange for StubPlanLicence {
 }
 
 fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> AppState {
-    let licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into() }));
+    let licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into(), installer: None }));
     AppState {
         bridge: Arc::new(Stub(true)),
         expected_hostname: Arc::from(HOST),
@@ -1849,6 +1858,7 @@ fn lic_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> App
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
     }
 }
 
@@ -2066,6 +2076,7 @@ mod firm_name {
             plugins: None,
             draft: None,
             convert: None,
+            finance: None,
         }
     }
 
@@ -2557,6 +2568,7 @@ mod sign_relay {
             plugins: None,
             draft: None,
             convert: None,
+            finance: None,
         };
         (app, auth, firm)
     }
@@ -2850,7 +2862,7 @@ mod sign_relay {
         let dir = sign_drafts::Dir::new();
         let (mut app, _, firm) = mount(Err(FirmError::NotSent), &dir);
         let authority = Arc::new(Authority(answer, Mutex::new(0)));
-        app.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: "test".into() }));
+        app.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: "test".into(), installer: None }));
         let package = serde_json::json!({"signing_order": order, "recipients": [{"email": "a@example.invalid"}, {"email": "b@example.invalid"}]});
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
@@ -3174,6 +3186,7 @@ mod destination_shell {
             plugins: None,
             draft: None,
             convert: None,
+            finance: None,
         }
     }
 
@@ -4826,7 +4839,7 @@ mod people {
 fn hosted_plan_state(lic: Arc<dyn LicenceAuthority>, plan: Arc<dyn PlanExchange>) -> AppState {
     let (mut app, _, _) = sign_relay::state(Err(linchpin_app::firm_sign::FirmError::NotSent));
     app.plan = Some(plan);
-    app.licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into() }));
+    app.licence = Some(Arc::new(LicenceState { authority: lic, fingerprint: "aabbccdd11223344".into(), installer: None }));
     app
 }
 
