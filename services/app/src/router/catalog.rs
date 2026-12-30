@@ -322,9 +322,10 @@ fn shell() -> Shell {
     shell
 }
 
+mod applications;
 mod chat;
 
-const SCREENS: [(&str, &str); 13] = [
+const SCREENS: [(&str, &str); 15] = [
     ("parts", "All parts"),
     ("chat", "Chat walkthrough"),
     ("chat-draft", "Assistant in Draft"),
@@ -335,6 +336,8 @@ const SCREENS: [(&str, &str); 13] = [
     ("convert-problem", "Convert: no text"),
     ("convert-pdf", "Convert: PDF result"),
     ("convert-word", "Convert: Word result"),
+    ("application-assistant", "Assistant settings"),
+    ("application-research", "Research settings"),
     ("plugin", "Manage a plugin"),
     ("personal-ai", "My AI connections"),
     ("firm-ai", "Firm AI"),
@@ -364,6 +367,8 @@ fn screen(name: &str) -> Option<Response> {
         "chat" | "chat-first" | "chat-cited" | "chat-draft" | "chat-wait" | "chat-stop" | "chat-blocked" | "chat-preview" => {
             ("chat", chat::example(name))
         }
+        "application-assistant" => ("/app/admin/plugins", applications::assistant()),
+        "application-research" => ("/app/admin/plugins", applications::research()),
         "plugin" => ("/app/admin/plugins", super::plugins::example()),
         "personal-ai" => ("settings", super::assistant_plugin::personal_example()),
         "firm-ai" => ("/app/admin/ai", super::assistant_admin::catalogue_example()),
@@ -393,7 +398,7 @@ async fn view(Path((scheme, name)): Path<(String, String)>) -> Response {
     let body = String::from_utf8_lossy(&body).replace("href=\"/app/shell.css\"", &format!("href=\"/view/{scheme}/shell.css\""));
     // The overview shows the pages in frames. The app forbids that.
     head.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"));
-    if matches!(name.as_str(), "personal-ai" | "firm-ai") {
+    if matches!(name.as_str(), "personal-ai" | "firm-ai" | "application-assistant" | "plugin") {
         head.headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("form-action 'none'"));
     }
     head.headers.remove(header::CONTENT_LENGTH);
@@ -468,7 +473,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK);
             assert!(body.contains("class=\"app-rail\"") && body.contains("href=\"/view/dark/shell.css\""), "{name}");
         }
-        for name in ["personal-ai", "firm-ai"] {
+        for name in ["personal-ai", "firm-ai", "application-assistant", "application-research"] {
             let (_, body) = get(&format!("/view/light/{name}")).await;
             let body = body.split_once("<main ").unwrap().1.split_once("</main>").unwrap().0;
             assert!(body.contains(r#"class="list-table"#), "{name}");

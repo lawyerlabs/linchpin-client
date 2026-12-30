@@ -2195,6 +2195,25 @@ fn access_section(package: &str, active: bool, access: Option<&AccessList>, memb
     format!("{note}{list}")
 }
 
+#[cfg(any(test, feature = "catalog"))]
+fn example_members() -> [Member; 2] {
+    let member = |id: &str, name: &str, email: &str| Member {
+        id: id.repeat(32),
+        email: email.to_owned(),
+        display_name: name.to_owned(),
+        is_admin: false,
+        active: true,
+        created_at: 0,
+    };
+
+    [member("a", "Harper Bell", "harper@example.com"), member("b", "Alexandra Montgomery-Whitfield", "alexandra.montgomery@example.com")]
+}
+
+#[cfg(any(test, feature = "catalog"))]
+pub(super) fn assistant_access_example() -> String {
+    access_section(AppPlugin::Assistant.package_id(), true, Some(&AccessList { staff: vec![], publishers: None }), Some(&example_members()))
+}
+
 /// The page of an installed plugin with synthetic data, for the catalog.
 #[cfg(any(test, feature = "catalog"))]
 pub(super) fn example() -> String {
@@ -2211,16 +2230,7 @@ pub(super) fn example() -> String {
         uninstall_pending: false,
     };
     let keys: Vec<Key> = detail.secrets().iter().map(|secret| Key { id: secret.id.clone(), status: KeyStatus::Configured }).collect();
-    let member = |id: &str, name: &str, email: &str| Member {
-        id: id.repeat(32),
-        email: email.to_owned(),
-        display_name: name.to_owned(),
-        is_admin: false,
-        active: true,
-        created_at: 0,
-    };
-    let members =
-        [member("a", "Harper Bell", "harper@example.com"), member("b", "Alexandra Montgomery-Whitfield", "alexandra.montgomery@example.com")];
+    let members = example_members();
     let body = package_body(&Package {
         entry: &Entry { package, digest: "0".repeat(64), state: InstallState::Ready },
         licence: Activation::Active,
