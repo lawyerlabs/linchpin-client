@@ -1,0 +1,93 @@
+"""Run against the synthetic ASSISTANT_BROWSER_PORT fixture with the real service."""
+import argparse
+import runpy
+import tempfile
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+draft = runpy.run_path(str(Path(__file__).with_name("test-draft-browser.py")))
+origin = draft["ORIGIN"]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("port", type=int)
+parser.add_argument("evidence", type=Path)
+parser.add_argument("--chromium")
+parser.add_argument("--document", required=True, help="Synthetic Draft ID from the fixture")
+args = parser.parse_args()
+args.evidence.mkdir(parents=True, exist_ok=True)
+
+
+def open_panel(page):
+    tool = page.locator(".tool-strip").get_by_role("button", name="Assistant", exact=True)
+    if not page.locator("#tool-assistant").is_visible():
+        if tool.is_visible():
+            tool.click()
+        else:
+            page.get_by_role("button", name="More", exact=True).click()
+            page.get_by_role("button", name="Assistant", exact=True).filter(visible=True).first.click()
+    expect(page.locator("#tool-assistant")).to_be_visible()
+    expect(page.locator('a[href="/app/chat"]')).to_have_count(0)
+    panel = page.frame_locator('iframe[title="Assistant chat"]')
+    expect(panel.get_by_role("textbox", name="Question")).to_be_visible()
+    return panel
+
+
+def check(page, width):
+    page.goto(origin + "/app/")
+    panel = open_panel(page)
+    panel.get_by_role("button", name="Start new chat", exact=True).click()
+    question = panel.get_by_role("textbox", name="Question")
+    question.fill("How many days of notice?")
+    question.press("Tab")
+    send = panel.get_by_role("button", name="Send", exact=True)
+    expect(send).to_be_focused()
+    send.press("Enter")
+    expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_be_visible()
+    if width == 1550:
+        page.evaluate("""id => {
+            const form = document.createElement("form");
+            form.action = "/app/draft/open";
+            form.method = "post";
+            const field = document.createElement("input");
+            field.name = "id";
+            field.value = id;
+            form.append(field);
+            document.body.append(form);
+            form.submit();
+        }""", args.document)
+        page.wait_for_url(origin + "/app/draft/open")
+        expect(page.locator("#draft-editor")).to_have_count(1)
+        expect(page.locator("#tool-assistant")).to_have_count(1)
+        panel = open_panel(page)
+        expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_be_visible()
+    panel.get_by_text("Review sample excerpts", exact=True).click()
+    expect(panel.get_by_text("Clause 12 requires 30 days’ written notice.", exact=True)).to_be_visible()
+    frame = page.locator('iframe[title="Assistant chat"]').element_handle().content_frame()
+    for view in [page, frame]:
+        assert view.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    snapshot = page.locator("body").aria_snapshot() + "\n" + frame.locator("body").aria_snapshot()
+    assert "Question" in snapshot and "30 days" in snapshot
+    (args.evidence / f"assistant-{width}.txt").write_text(snapshot)
+    page.screenshot(path=args.evidence / f"assistant-{width}.png", full_page=True)
+    panel.get_by_role("button", name="Start new chat", exact=True).click()
+    expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_have_count(0)
+
+
+with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
+    port = draft["free_port"]()
+    key = draft["serve_tls"](port, args.port, Path(folder), lambda _: None)
+    host = draft["HOST"]
+    browser = playwright.chromium.launch(executable_path=args.chromium, args=[
+        f"--ignore-certificate-errors-spki-list={key}",
+        f"--host-resolver-rules=MAP {host}:443 127.0.0.1:{port}, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        "--no-proxy-server",
+    ])
+    for width in [1550, 900, 390]:
+        context = browser.new_context(viewport={"width": width, "height": 920}, service_workers="block")
+        context.add_cookies([{"name": "__Host-auth-session", "value": draft["SESSION"], "url": origin + "/", "secure": True}])
+        page = context.new_page()
+        page.set_default_timeout(10000)
+        check(page, width)
+        print(f"Verified {width}px", flush=True)
+        context.close()
+    browser.close()
