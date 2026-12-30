@@ -6,6 +6,7 @@ use super::{super::tests::Fixture, *};
 use crate::stack::{Recovered, Updated};
 
 const KEY_ID: &str = "synthetic-app-test";
+const FINANCE_INSTALL: [PackageId; 2] = [PackageId::Register, PackageId::Finance];
 const FINANCE: &str = "linchpin.finance 1.0.0";
 
 fn signer() -> SigningKey {
@@ -28,20 +29,13 @@ fn description(app: PackageId, revision: u64) -> Value {
         PackageId::Assistant => json!(["/opt/linchpin/bin/linchpin-assistant-service", "/instance/config/assistant.json"]),
         _ => json!([format!("/opt/linchpin/bin/linchpin-{}", app.name()), "run"]),
     };
-    let connections = match app {
-        PackageId::Finance => json!(["auth", "plugins", "register"]),
-        _ => json!([]),
-    };
-    let requires = match app {
-        PackageId::Finance => json!([{"id": "linchpin.register", "revision": revision}]),
-        _ => json!([]),
-    };
+    let uses_register = matches!(app, PackageId::Finance | PackageId::Time);
     json!({
         "schema": 1, "id": app.id(), "version": format!("{revision}.0.0"), "revision": revision, "state": "active", "host_contract": 1,
         "module": app.module(),
         "app": app.module().map(|_| json!({"manifest": format!("manifest {revision}"), "signature": "A".repeat(86)})),
-        "requires": requires,
-        "connections": connections,
+        "requires": if uses_register { json!([{"id": "linchpin.register", "revision": revision}]) } else { json!([]) },
+        "connections": if uses_register { json!(["auth", "plugins", "register"]) } else { json!([]) },
         "service": {"image": image_of(app, revision), "archive": {"sha256": sha256_hex(archive.as_bytes()), "bytes": archive.len()},
             "command": command, "folders": ["companies", "snapshots"], "memory_mb": 512},
     })
@@ -54,34 +48,25 @@ impl Fixture {
         self.write(&format!("downloads/{}.json", app.name()), &format!(r#"{{"key_id":"{KEY_ID}","package":{raw},"signature":"{signature}"}}"#));
     }
 
-    /// Put one revision of both packages in the download folder.
-    pub(in super::super) fn download(&self, revision: u64) {
-        // The guided setup makes the other folders.
-        for name in [
-            "downloads",
-            "data/apps/finance/config",
-            "data/apps/finance/state",
-            "data/apps/register/config",
-            "data/apps/register/state",
-            "data/app-packages",
-        ] {
-            fs::create_dir_all(self.path(name)).unwrap();
+    fn download_package(&self, app: PackageId, revision: u64) {
+        for folder in ["downloads", "data/app-packages"] {
+            fs::create_dir_all(self.path(folder)).unwrap();
         }
-        for app in [PackageId::Register, PackageId::Finance] {
-            let archive = format!("{}\n", image_of(app, revision));
-            self.write(&format!("downloads/{}.tar", sha256_hex(archive.as_bytes())), &archive);
-            self.put(app, &description(app, revision));
+        for folder in ["config", "state"] {
+            fs::create_dir_all(self.path(&format!("data/apps/{}/{folder}", app.name()))).unwrap();
         }
-    }
-
-    fn download_assistant(&self, revision: u64) {
-        for name in ["downloads", "data/apps/assistant/config", "data/apps/assistant/state", "data/app-packages"] {
-            fs::create_dir_all(self.path(name)).unwrap();
+        if app == PackageId::Register {
+            fs::create_dir_all(self.path("data/apps/register/config-v1")).unwrap();
         }
-        let app = PackageId::Assistant;
         let archive = format!("{}\n", image_of(app, revision));
         self.write(&format!("downloads/{}.tar", sha256_hex(archive.as_bytes())), &archive);
         self.put(app, &description(app, revision));
+    }
+
+    pub(in super::super) fn download(&self, revision: u64) {
+        for app in [PackageId::Register, PackageId::Finance, PackageId::Time] {
+            self.download_package(app, revision);
+        }
     }
 
     fn install_assistant(&self) -> Result<(), Error> {
@@ -97,7 +82,7 @@ impl Fixture {
         let fixture = Self::installed();
         fixture.download(1);
         assert_eq!(fixture.install_finance(1), Ok(()));
-        for app in [PackageId::Register, PackageId::Finance] {
+        for app in FINANCE_INSTALL {
             fixture.write(&format!("data/apps/{}/state/books", app.name()), "good");
         }
         fixture.write("fake.log", "");
@@ -106,7 +91,7 @@ impl Fixture {
 
     pub(in super::super) fn assert_apps(&self, revision: u64) {
         assert_eq!(self.stack.check().map(drop), Ok(()));
-        for app in [PackageId::Register, PackageId::Finance] {
+        for app in FINANCE_INSTALL {
             assert_eq!(self.read(&format!("fake.app-{}", app.name())).trim(), image_of(app, revision));
         }
         assert_eq!(self.read("data/app-packages/finance/manifest.json"), format!("manifest {revision}"));
@@ -115,22 +100,23 @@ impl Fixture {
     }
 
     fn books(&self) -> [String; 2] {
-        [PackageId::Register, PackageId::Finance].map(|app| self.read(&format!("data/apps/{}/state/books", app.name())))
+        FINANCE_INSTALL.map(|app| self.read(&format!("data/apps/{}/state/books", app.name())))
     }
 }
 
 #[test]
 fn assistant_installs_standalone_with_only_the_staff_relay() {
     let fixture = Fixture::installed();
-    fixture.download_assistant(1);
+    fixture.download_package(PackageId::Assistant, 1);
     assert_eq!(fixture.install_assistant(), Ok(()));
     let log = fixture.read("fake.log");
     assert!(log.contains("assistant up"));
     assert!(!log.contains("glimmer"));
     let assistant = fixture.read(".release/apps/assistant/gate.conf");
-    assert!(assistant.contains("listen 10.197.7.29:8788; allow 10.197.7.26; deny all; proxy_pass 127.0.0.2:8788;"));
+    assert!(assistant.contains("listen 10.197.7.53:8788; allow 10.197.7.50; deny all; proxy_pass 127.0.0.2:8788;"));
     assert_eq!(assistant.matches("proxy_pass").count(), 1);
     assert!(!fixture.path("data/apps/glimmer").exists());
+    assert!(!fixture.path("data/apps/register").exists());
     assert_eq!(fixture.stack.remove_app(PackageId::Assistant), Ok(()));
     assert!(fixture.stack.apps().unwrap().is_empty());
     assert!(fixture.path("data/apps/assistant/state").is_dir());
@@ -139,7 +125,7 @@ fn assistant_installs_standalone_with_only_the_staff_relay() {
 #[test]
 fn assistant_egress_is_opt_in_and_stays_in_its_own_relay() {
     let fixture = Fixture::installed();
-    fixture.download_assistant(1);
+    fixture.download_package(PackageId::Assistant, 1);
     assert_eq!(fixture.install_assistant(), Ok(()));
     let project = ".release/apps/assistant/compose.json";
     assert!(!fixture.read(project).contains("provider-relay"));
@@ -148,19 +134,19 @@ fn assistant_egress_is_opt_in_and_stays_in_its_own_relay() {
     assert_eq!(fixture.stack.start_installed(), Ok(()));
     let compose: Value = serde_json::from_str(&fixture.read(project)).unwrap();
     let services = &compose["services"];
-    assert_eq!(services["net"]["networks"], json!({"linchpin": {"ipv4_address": "10.197.7.29"}}));
+    assert_eq!(services["net"]["networks"], json!({"linchpin": {"ipv4_address": "10.197.7.53"}}));
     assert_eq!(services["app"]["network_mode"], "service:net");
-    assert_eq!(services["provider-relay"]["networks"], json!({"linchpin": {"ipv4_address": "10.197.7.30"}, "provider": {}}));
+    assert_eq!(services["provider-relay"]["networks"], json!({"linchpin": {"ipv4_address": "10.197.7.54"}, "provider": {}}));
     assert!(services["provider-relay"].get("ports").is_none());
     let gate = fixture.read(".release/apps/assistant/egress.conf");
-    assert!(gate.contains("allow 10.197.7.29;"));
+    assert!(gate.contains("allow 10.197.7.53;"));
     assert!(gate.contains("deny all;"));
     assert!(gate.contains("openrouter.ai 8.8.8.8:443;"));
     assert!(gate.contains("model.synthetic.ts.net 100.100.120.3:443;"));
     assert!(gate.contains("ssl_preread on;"));
     let hosts = fixture.read(".release/apps/assistant/egress-hosts");
-    assert!(hosts.contains("10.197.7.30 openrouter.ai"));
-    assert!(hosts.contains("10.197.7.30 model.synthetic.ts.net"));
+    assert!(hosts.contains("10.197.7.54 openrouter.ai"));
+    assert!(hosts.contains("10.197.7.54 model.synthetic.ts.net"));
 
     fs::remove_file(fixture.path(egress::SETTINGS)).unwrap();
     assert_eq!(fixture.stack.start_installed(), Ok(()));
@@ -187,7 +173,7 @@ fn assistant_egress_refuses_unapproved_private_and_malformed_destinations() {
 #[test]
 fn assistant_waits_for_a_release_with_the_staff_relay() {
     let fixture = Fixture::installed();
-    fixture.download_assistant(1);
+    fixture.download_package(PackageId::Assistant, 1);
     let project = fixture.read("fake.project.json");
     for (from, to) in [("ASSISTANT_ADDRESS", "OLD_ADDRESS"), (r#""isolated""#, r#""nat""#)] {
         fixture.write("fake.project.json", &project.replace(from, to));
@@ -202,19 +188,19 @@ fn assistant_waits_for_a_release_with_the_staff_relay() {
 #[test]
 fn assistant_refuses_a_signed_package_that_adds_a_dependency_or_connection_or_changes_its_entry_point() {
     let fixture = Fixture::installed();
-    fixture.download_assistant(1);
+    fixture.download_package(PackageId::Assistant, 1);
     let mut assistant = description(PackageId::Assistant, 1);
     assistant["requires"] = json!([{"id": "linchpin.glimmer", "revision": 1}]);
     fixture.put(PackageId::Assistant, &assistant);
-    assert!(preview(&fixture.path("downloads"), PackageId::Assistant).is_err());
+    assert!(read_package(&fixture.path("downloads/assistant.json"), verify).is_err());
     assistant = description(PackageId::Assistant, 1);
     assistant["connections"] = json!(["glimmer"]);
     fixture.put(PackageId::Assistant, &assistant);
-    assert!(preview(&fixture.path("downloads"), PackageId::Assistant).is_err());
+    assert!(read_package(&fixture.path("downloads/assistant.json"), verify).is_err());
     assistant = description(PackageId::Assistant, 1);
     assistant["service"]["command"] = json!(["/bin/bash", "run"]);
     fixture.put(PackageId::Assistant, &assistant);
-    assert!(preview(&fixture.path("downloads"), PackageId::Assistant).is_err());
+    assert!(read_package(&fixture.path("downloads/assistant.json"), verify).is_err());
 }
 
 #[test]
@@ -238,7 +224,9 @@ fn an_installation_adds_the_register_first_and_changes_nothing_in_linchpin() {
 
 #[test]
 fn an_app_gets_only_fixed_rights_and_its_own_connections() {
-    let fixture = Fixture::with_finance();
+    let fixture = Fixture::installed();
+    fixture.download(2);
+    assert_eq!(fixture.install_finance(2), Ok(()));
     let project: Value = serde_json::from_str(&fixture.read(".release/apps/finance/compose.json")).unwrap();
     assert_eq!(project["networks"], json!({"linchpin": {"external": true, "name": "test-stack_finance"}}));
     let services = project["services"].as_object().unwrap();
@@ -264,18 +252,19 @@ fn an_app_gets_only_fixed_rights_and_its_own_connections() {
     assert_eq!(
         servers("finance"),
         [
-            "server { listen 127.0.0.2:8443; proxy_pass 10.197.7.26:8443; }",
-            "server { listen 127.0.0.2:8784; proxy_pass 10.197.7.26:8784; }",
-            "server { listen 127.0.0.2:8787; proxy_pass 10.197.7.28:8787; }",
-            "server { listen 10.197.7.27:8786; allow 10.197.7.26; allow 10.197.7.28; deny all; proxy_pass 127.0.0.2:8786; }",
+            "server { listen 127.0.0.2:8443; proxy_pass 10.197.7.50:8443; }",
+            "server { listen 127.0.0.2:8784; proxy_pass 10.197.7.50:8784; }",
+            "server { listen 127.0.0.2:8787; proxy_pass 10.197.7.52:8787; }",
+            "server { listen 10.197.7.51:8786; allow 10.197.7.50; allow 10.197.7.52; deny all; proxy_pass 127.0.0.2:8786; }",
         ]
     );
-    // The Register answers only Finance, and Linchpin itself cannot reach it.
+    // The Register answers only Finance and Time, and Linchpin itself cannot reach it.
     assert_eq!(
         servers("register"),
         [
-            "server { listen 127.0.0.2:8786; proxy_pass 10.197.7.27:8786; }",
-            "server { listen 10.197.7.28:8787; allow 10.197.7.27; deny all; proxy_pass 127.0.0.2:8787; }",
+            "server { listen 127.0.0.2:8786; proxy_pass 10.197.7.51:8786; }",
+            "server { listen 127.0.0.2:8790; proxy_pass 10.197.7.55:8790; }",
+            "server { listen 10.197.7.52:8787; allow 10.197.7.51; allow 10.197.7.55; deny all; proxy_pass 127.0.0.2:8787; }",
         ]
     );
 }
@@ -292,7 +281,7 @@ fn an_update_replaces_both_apps_and_deletes_the_old_images() {
     let at = |step: &str| log.find(step).unwrap();
     assert!(at("finance stop") < at("register down") && at("register down") < at("copy save") && at("copy save") < at("register up"));
     let images = fixture.read("fake.images");
-    assert!([PackageId::Register, PackageId::Finance].iter().all(|app| images.contains(&image_of(*app, 2)) && !images.contains(&image_of(*app, 1))));
+    assert!(FINANCE_INSTALL.iter().all(|app| images.contains(&image_of(*app, 2)) && !images.contains(&image_of(*app, 1))));
 
     // Never back to an older version, also after a removal.
     fixture.download(1);
@@ -304,7 +293,7 @@ fn an_update_replaces_both_apps_and_deletes_the_old_images() {
 
 #[test]
 fn a_failed_update_of_one_app_restores_the_data_of_both() {
-    for bad in [PackageId::Register, PackageId::Finance] {
+    for bad in FINANCE_INSTALL {
         let fixture = Fixture::with_finance();
         fixture.download(2);
         fixture.write("fake.bad-apps", &format!("{}\n", image_of(bad, 2)));
@@ -322,7 +311,7 @@ fn a_failed_update_of_one_app_restores_the_data_of_both() {
 
 #[test]
 fn a_failed_first_installation_leaves_no_app() {
-    for bad in [PackageId::Register, PackageId::Finance] {
+    for bad in FINANCE_INSTALL {
         let fixture = Fixture::installed();
         fixture.download(1);
         fixture.write("fake.bad-apps", &format!("{}\n", image_of(bad, 1)));
@@ -528,4 +517,114 @@ fn a_preview_shows_only_a_signed_package() {
     // A normal build does not trust the test key.
     assert!(preview(&fixture.path("downloads"), PackageId::Finance).is_err());
     assert_eq!(read_package(&fixture.path("downloads/finance.json"), verify).unwrap().1.title(), FINANCE);
+}
+
+#[test]
+fn both_apps_share_the_register_until_the_last_removal() {
+    let fixture = Fixture::installed();
+    fixture.download(1);
+    assert!(read_package(&fixture.path("downloads/time.json"), verify).is_err());
+    fixture.download(2);
+    let install = || fixture.stack.install_app(&fixture.path("downloads"), PackageId::Time, Approved::Title("linchpin.time 2.0.0"));
+    assert_eq!(install(), Ok(()));
+    assert_eq!(fixture.stack.remove_app(PackageId::Register), Err(Error::Package("another installed app needs this app")));
+    let project: Value = serde_json::from_str(&fixture.read(".release/apps/register/compose.json")).unwrap();
+    assert!(
+        project["services"]["app"]["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|volume| volume["target"] == "/instance/app-packages" && volume["read_only"] == true)
+    );
+    let gate = fixture.read(".release/apps/time/gate.conf");
+    assert!(gate.contains("listen 10.197.7.55:8790; allow 10.197.7.50; allow 10.197.7.52; deny all;"));
+    assert!(!gate.contains("10.197.7.51"));
+    fixture.write("data/apps/time/state/records", "saved");
+    assert_eq!(fixture.install_finance(2), Ok(()));
+    fixture.write("fake.fail", "time down\n");
+    assert_eq!(fixture.stack.remove_app(PackageId::Time), Err(Error::Stack("Docker could not stop an app")));
+    assert!(!fixture.path("data/app-packages/time/manifest.json").exists());
+    assert!(fixture.path("data/app-packages/time/manifest.sig").is_file());
+    assert!(fixture.path("fake.app-time").is_file());
+    fixture.write("fake.fail", "");
+    assert_eq!(fixture.stack.remove_app(PackageId::Time), Ok(()));
+    assert!(!fixture.path("data/app-packages/time/manifest.sig").exists());
+    fixture.assert_apps(2);
+    assert_eq!(install(), Ok(()));
+    assert_eq!(fixture.read("data/apps/time/state/records"), "saved");
+    assert_eq!(fixture.stack.remove_app(PackageId::Finance), Ok(()));
+    assert_eq!(fixture.stack.apps().unwrap().iter().map(|app| app.id).collect::<Vec<_>>(), [PackageId::Register, PackageId::Time]);
+    assert_eq!(fixture.stack.remove_app(PackageId::Time), Ok(()));
+    assert!(fixture.stack.apps().unwrap().is_empty());
+}
+
+#[test]
+fn upgrading_the_register_for_time_preserves_finance_and_leaves_assistant_alone() {
+    let fixture = Fixture::with_finance();
+    fixture.download_package(PackageId::Assistant, 1);
+    assert_eq!(fixture.install_assistant(), Ok(()));
+    fixture.write("data/apps/assistant/state/history", "private");
+    fixture.write("fake.log", "");
+    fixture.download(2);
+    let install = || fixture.stack.install_app(&fixture.path("downloads"), PackageId::Time, Approved::Title("linchpin.time 2.0.0"));
+    let apps = || fixture.stack.apps().unwrap().into_iter().map(|p| (p.id, p.revision)).collect::<Vec<_>>();
+    use PackageId::{Assistant, Finance, Register, Time};
+
+    fn assert_register_config(fixture: &Fixture, directory: &str, time: bool) {
+        let project: Value = serde_json::from_str(&fixture.read(".release/apps/register/compose.json")).unwrap();
+        let mount = &project["services"]["app"]["volumes"][0];
+        assert_eq!(mount["target"], "/instance/config");
+        assert_eq!(mount["read_only"], true);
+        assert!(mount["source"].as_str().unwrap().ends_with(directory));
+        assert_eq!(fixture.read(".release/apps/register/gate.conf").contains("8790"), time);
+    }
+    assert_register_config(&fixture, "/register/config-v1", false);
+    fixture.write("fake.bad-apps", &format!("{}\n", image_of(Register, 2)));
+    assert_eq!(install(), Err(Error::App));
+    assert_eq!(apps(), [(Register, 1), (Finance, 1), (Assistant, 1)]);
+    assert_register_config(&fixture, "/register/config-v1", false);
+    assert_eq!(fixture.books(), ["good", "good"]);
+    fixture.write("fake.bad-apps", "");
+    assert_eq!(install(), Ok(()));
+    assert_eq!(apps(), [(Register, 2), (Finance, 1), (Time, 2), (Assistant, 1)]);
+    assert_register_config(&fixture, "/register/config", true);
+    assert_eq!(fixture.books(), ["good", "good"]);
+    assert_eq!(fixture.stack.remove_app(Register), Err(Error::Package("another installed app needs this app")));
+    fixture.write("data/apps/time/state/records", "work");
+    assert_eq!(fixture.stack.remove_app(Finance), Ok(()));
+    assert_eq!(apps(), [(Register, 2), (Time, 2), (Assistant, 1)]);
+    assert_eq!(fixture.read("data/apps/time/state/records"), "work");
+    assert_eq!(fixture.install_finance(2), Ok(()));
+    assert_eq!(fixture.stack.remove_app(Time), Ok(()));
+    assert_eq!(apps(), [(Register, 2), (Finance, 2), (Assistant, 1)]);
+    assert_eq!(fixture.books(), ["good", "good"]);
+    assert_eq!(fixture.stack.remove_app(Finance), Ok(()));
+    assert_eq!(apps(), [(Assistant, 1)]);
+    assert_eq!(fixture.read("data/apps/assistant/state/history"), "private");
+    assert!(!fixture.read("fake.log").contains("assistant stop"));
+    assert_eq!(fixture.stack.check().map(drop), Ok(()));
+}
+
+#[test]
+fn the_legacy_app_network_serves_finance_but_cannot_expose_time() {
+    let fixture = Fixture::installed();
+    fixture.download(2);
+    let project = fixture.read("fake.project.json");
+    fixture.write("fake.project.json", &project.replace("10.197.7.48/28", "10.197.7.40/29"));
+    assert_eq!(fixture.install_finance(2), Ok(()));
+    assert!(!fixture.read(".release/apps/register/gate.conf").contains("8790"));
+    let install = || fixture.stack.install_app(&fixture.path("downloads"), PackageId::Time, Approved::Title("linchpin.time 2.0.0"));
+    assert!(matches!(install(), Err(Error::Package(_))));
+    fixture.assert_apps(2);
+    fixture.write("fake.log", "");
+    fixture.write("data/apps/finance/state/books", "legacy");
+    assert_eq!(fixture.stack.stop(), Ok(()));
+    assert!(fixture.read("fake.log").contains("finance down"));
+    assert!(fixture.read("fake.log").contains("register down"));
+    fixture.write("fake.project.json", &project);
+    assert_eq!(fixture.stack.start_installed(), Ok(()));
+    assert_eq!(fixture.read("data/apps/finance/state/books"), "legacy");
+    assert!(fixture.read(".release/apps/register/gate.conf").contains("10.197.7.55:8790"));
+    assert!(fixture.read(".release/apps/finance/gate.conf").contains("10.197.7.51:8786"));
+    assert_eq!(install(), Ok(()));
 }

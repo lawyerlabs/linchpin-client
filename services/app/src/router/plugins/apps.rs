@@ -149,7 +149,7 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
             PackageId::Register => {
                 format!("<dt>Also installs</dt><dd>The Register {}. It keeps the companies, contacts and matters.</dd>", html_escape(&other.version))
             }
-            PackageId::Finance | PackageId::Assistant => String::new(),
+            PackageId::Finance | PackageId::Assistant | PackageId::Time => String::new(),
         })
         .collect();
     let network = network_facts(package.id, &package.connections);
@@ -181,7 +181,7 @@ fn network_facts(id: PackageId, connections: &[Connection]) -> String {
 fn only_assistant_discloses_the_optional_provider_relay() {
     let assistant = network_facts(PackageId::Assistant, &[]);
     assert!(assistant.contains("Off by default") && assistant.contains("approved providers over HTTPS") && !assistant.contains("No access"));
-    for app in [PackageId::Finance, PackageId::Register] {
+    for app in [PackageId::Finance, PackageId::Time, PackageId::Register] {
         let facts = network_facts(app, &[]);
         assert!(facts.contains("No access") && !facts.contains("relay"));
     }

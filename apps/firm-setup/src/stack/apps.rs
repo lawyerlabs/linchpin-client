@@ -70,14 +70,15 @@ fn place(app: PackageId) -> u32 {
         PackageId::Finance => 3,
         PackageId::Register => 4,
         PackageId::Assistant => 5,
+        PackageId::Time => 7,
     }
 }
 
 /// Apps that must stop and recover with a changed dependency.
 fn users(app: PackageId) -> &'static [PackageId] {
     match app {
-        PackageId::Register => &[PackageId::Finance],
-        PackageId::Finance | PackageId::Assistant => &[],
+        PackageId::Register => &[PackageId::Finance, PackageId::Time],
+        PackageId::Finance | PackageId::Time | PackageId::Assistant => &[],
     }
 }
 
@@ -91,6 +92,8 @@ struct Host {
     /// The pinned image of the network gates.
     gate: String,
     assistant_relay: bool,
+    time_relay: bool,
+    legacy_network: bool,
 }
 
 /// What a person approved.
@@ -169,10 +172,8 @@ impl Stack {
     pub fn install_app(&self, folder: &Path, app: PackageId, approved: Approved<'_>) -> Result<(), Error> {
         let _lock = self.lock()?;
         let (release, host) = self.app_host()?;
+        host.check_relay(app)?;
         if app == PackageId::Assistant {
-            if !host.assistant_relay {
-                return Err(Error::Package("the stack files have no Assistant relay. Run the guided setup with the new release first"));
-            }
             egress::Egress::read(&self.directory)?;
         }
         let (envelope, package) = self.accept(folder, app)?;
@@ -255,20 +256,30 @@ impl Stack {
 
     /// Start the installed apps, after Linchpin.
     pub(super) fn start_apps(&self, release: &VerifiedRelease) -> Result<(), Error> {
-        for package in self.apps()? {
-            if package.id == PackageId::Assistant {
-                let host = self.find_host(&self.project(release)?)?;
-                self.write_project(&host, &package)?;
-            }
+        let packages = self.apps()?;
+        if packages.is_empty() {
+            return Ok(());
+        }
+        // A new release may move the private network. Refresh every gate before restarting its app.
+        let host = self.find_host(&self.project(release)?)?;
+        for package in packages {
+            self.write_project(&host, &package)?;
             self.start_app(&package).map_err(|_| Error::AppUnhealthy)?;
         }
         Ok(())
     }
 
     /// Stop the installed apps, before Linchpin. An app stops before the app that it needs.
-    pub(super) fn stop_apps(&self) -> Result<(), Error> {
-        for package in self.apps()?.iter().rev() {
-            self.compose_app(package.id, &["stop"], START).map_err(|_| Error::Stack("Docker could not stop an app"))?;
+    pub(super) fn stop_apps(&self, release: &VerifiedRelease) -> Result<(), Error> {
+        let packages = self.apps()?;
+        if packages.is_empty() {
+            return Ok(());
+        }
+        // Detach the old app projects so Compose can replace the /29 network. Keep their images and data.
+        let host = self.find_host(&self.project(release)?)?;
+        let arguments: &[&str] = if host.legacy_network { &["down", "--remove-orphans"] } else { &["stop"] };
+        for package in packages.iter().rev() {
+            self.compose_app(package.id, arguments, START).map_err(|_| Error::Stack("Docker could not stop an app"))?;
         }
         Ok(())
     }
@@ -308,14 +319,35 @@ impl Stack {
         let network = project.fixed.pointer(&format!("/networks/{NETWORK}")).ok_or(absent)?;
         let text = |path: &str| network.pointer(path).and_then(Value::as_str);
         let host = || {
-            let first: Ipv4Addr = text("/ipam/config/0/subnet")?.strip_suffix("/29")?.parse().ok()?;
-            let address = Ipv4Addr::from(first.to_bits().checked_add(place(PackageId::Assistant))?).to_string();
-            let assistant_relay = text("/driver_opts/com.docker.network.bridge.gateway_mode_ipv4") == Some("isolated")
-                && project.fixed.pointer("/services/app-gate/environment/ASSISTANT_ADDRESS").and_then(Value::as_str) == Some(&address);
+            let (subnet, prefix) = text("/ipam/config/0/subnet")?.split_once('/')?;
+            let first: Ipv4Addr = subnet.parse().ok()?;
+            let size = match prefix {
+                "28" => 16,
+                "29" => 8, // Earlier releases have room for Finance and Assistant only.
+                _ => return None,
+            };
+            if !first.to_bits().is_multiple_of(size) {
+                return None;
+            }
+            let relay = |app, variable| {
+                let address = Ipv4Addr::from(first.to_bits() + place(app)).to_string();
+                text("/driver_opts/com.docker.network.bridge.gateway_mode_ipv4") == Some("isolated")
+                    && project.fixed.pointer(variable).and_then(Value::as_str) == Some(&address)
+            };
+            let assistant_relay = relay(PackageId::Assistant, "/services/app-gate/environment/ASSISTANT_ADDRESS");
+            let time_relay = size == 16 && relay(PackageId::Time, "/services/app-gate/environment/TIME_ADDRESS");
             let gate = project.services.get(MAIN_GATE)?.image.clone()?;
             // Without this, an app could reach the internet.
             let internal = network.get("internal")?.as_bool()?;
-            internal.then_some(Host { project: project.name.clone(), network: text("/name")?.to_owned(), first, gate, assistant_relay })
+            internal.then_some(Host {
+                project: project.name.clone(),
+                network: text("/name")?.to_owned(),
+                first,
+                gate,
+                assistant_relay,
+                time_relay,
+                legacy_network: size == 8,
+            })
         };
         host().ok_or(Error::Package("the network for apps in the stack files is not correct"))
     }
@@ -477,9 +509,11 @@ impl Stack {
     /// Remove an installed app. If this is interrupted, a second removal completes it.
     fn take_out(&self, host: &Host, app: PackageId) -> Result<(), Error> {
         let image = self.installed_app(app)?.map(|package| package.service.image);
-        // The staff app shows an app only with its manifest.
-        self.remove_manifest(app)?;
+        // Hide the app, but leave the signature so Register refuses closure until Docker confirms removal.
+        let manifests = self.directory.join(MANIFESTS).join(app.name());
+        remove(&manifests.join("manifest.json"))?;
         self.compose_app(app, &["down", "--remove-orphans"], START).map_err(|_| Error::Stack("Docker could not stop an app"))?;
+        remove(&manifests.join("manifest.sig"))?;
         let folder = self.app_folder(app);
         for name in [COMPOSE, GATE, EGRESS_GATE, EGRESS_HOSTS, INSTALLED] {
             remove(&folder.join(name))?;
@@ -545,6 +579,7 @@ impl Stack {
 
     /// Write the Compose project of an app. All that is not in the package is fixed here.
     fn write_project(&self, host: &Host, package: &Package) -> Result<(), Error> {
+        host.check_relay(package.id)?;
         let folder = self.app_folder(package.id);
         let program = json!({
             "user": format!("{0}:{1}", rustix::process::geteuid().as_raw(), rustix::process::getegid().as_raw()),
@@ -564,6 +599,13 @@ impl Stack {
             Ok::<_, Error>(json!({"type": "bind", "source": source, "target": target, "read_only": read_only, "bind": {"create_host_path": false}}))
         };
         let own = self.directory.join(FOLDERS).join(package.id.name());
+        // Register 1 asks every configured product on restore. Only Finance can be present.
+        let register_v1 = package.id == PackageId::Register && package.revision == 1;
+        let config = if register_v1 && !host.legacy_network { "config-v1" } else { "config" };
+        let mut volumes = vec![mount(own.join(config), "/instance/config", true)?, mount(own.join("state"), "/instance/state", false)?];
+        if package.id == PackageId::Register && !register_v1 {
+            volumes.push(mount(self.directory.join(MANIFESTS), "/instance/app-packages", true)?);
+        }
         let mut project = json!({
             "name": format!("{}-{}", host.project, package.id.name()),
             "services": {
@@ -580,7 +622,7 @@ impl Stack {
                     "image": package.service.image, "entrypoint": package.service.command, "command": [],
                     "mem_limit": format!("{}m", package.service.memory_mb), "network_mode": "service:net",
                     "environment": {"TZ": time_zone()},
-                    "volumes": [mount(own.join("config"), "/instance/config", true)?, mount(own.join("state"), "/instance/state", false)?],
+                    "volumes": volumes,
                     "healthcheck": {"interval": "5s", "timeout": "3s", "retries": 12,
                         "test": ["CMD", "/bin/bash", "-c", format!("</dev/tcp/{LOOPBACK}/{}", package.id.port())]},
                 })),
@@ -590,9 +632,6 @@ impl Stack {
         if package.id == PackageId::Assistant {
             let egress = egress::Egress::read(&self.directory)?;
             if egress.enabled() {
-                if !host.assistant_relay {
-                    return Err(Error::Package("Assistant egress needs the isolated Assistant network"));
-                }
                 let nginx = egress.nginx(host);
                 let hosts = egress.hosts(host);
                 let revision = linchpin_app_package::sha256_hex(nginx.as_bytes());
@@ -671,6 +710,18 @@ impl Stack {
 }
 
 impl Host {
+    fn check_relay(&self, app: PackageId) -> Result<(), Error> {
+        match app {
+            PackageId::Assistant if !self.assistant_relay => {
+                Err(Error::Package("the stack files have no Assistant relay. Run the guided setup with the new release first"))
+            }
+            PackageId::Time if !self.time_relay => {
+                Err(Error::Package("the stack files have no Time relay. Run the guided setup with the new release first"))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn address(&self, place: u32) -> Ipv4Addr {
         Ipv4Addr::from(self.first.to_bits() + place)
     }
@@ -689,16 +740,17 @@ impl Host {
                 Connection::Register => out(PackageId::Register.port(), self.address(place(PackageId::Register))),
             }
         }
-        // Only the Register calls its dependants back.
+        // A legacy /29 has no address for Time.
+        let peers = users(app).iter().copied().filter(|user| *user != PackageId::Time || (self.time_relay && package.revision >= 2));
         if app == PackageId::Register {
-            for user in users(app) {
-                out(user.port(), self.address(place(*user)));
+            for user in peers.clone() {
+                out(user.port(), self.address(place(user)));
             }
         }
         // The staff app calls each app that it shows. The other callers are apps.
         let staff = package.app.is_some().then(|| self.address(LINCHPIN));
         let needed = package.connections.contains(&Connection::Register).then(|| self.address(place(PackageId::Register)));
-        let callers = staff.into_iter().chain(needed).chain(users(app).iter().map(|user| self.address(place(*user))));
+        let callers = staff.into_iter().chain(needed).chain(peers.map(|user| self.address(place(user))));
         let allow: String = callers.map(|caller| format!("allow {caller}; ")).collect();
         let port = app.port();
         servers.push_str(&format!("    server {{ listen {own}:{port}; {allow}deny all; proxy_pass {LOOPBACK}:{port}; }}\n"));

@@ -27,12 +27,12 @@ One JSON object with exactly these members. None can be absent.
 | Member | Value |
 |---|---|
 | `schema` | `1` |
-| `id` | `linchpin.finance`, `linchpin.register` or `linchpin.assistant`. The list is closed |
+| `id` | `linchpin.finance`, `linchpin.time`, `linchpin.register` or `linchpin.assistant`. The list is closed |
 | `version` | Three numbers, for example `1.0.0` |
 | `revision` | An integer from 1 to 2^53-1. Each new package of the same ID has a higher one |
 | `state` | `active` or `withdrawn` |
 | `host_contract` | The host contract that the app needs. See below |
-| `module` | The licence module: `finance` for Finance, `chat` for Assistant and `null` for the Register |
+| `module` | The licence module: `finance` for Finance, `time` for Time, `chat` for Assistant and `null` for the Register |
 | `app` | `null`, or the app manifest that the administrator approves: `manifest` is its exact text, and `signature` is the base64url signature of the app plugin key |
 | `requires` | Other packages, each with `id` and its lowest `revision` |
 | `connections` | The services that the app calls: `auth`, `plugins`, `register` |
@@ -49,7 +49,7 @@ One JSON object with exactly these members. None can be absent.
 | `memory_mb` | The memory limit, from 64 to 4096 |
 
 - The lists `requires`, `connections` and `folders` are in order and have no repeats.
-- A package must name each connection that its ID has, because the gates pass all of them. Finance requires the Register. Assistant and the Register have no package dependencies.
+- A package must name each connection that its ID has, because the gates pass all of them. Finance and Time require the Register. Time requires revision 2 or later. Assistant and the Register have no package dependencies.
 - A package cannot name a host path, a port, a network, a user, a right or a secret. The installer sets these.
 
 ## Host contract 1
@@ -59,7 +59,8 @@ The host contract is what Linchpin gives to an app. A change that an installed a
 number while an app needs the old one.
 
 - The container has no root user, no capabilities, read-only files, a memory disk at `/tmp`, and `TZ`.
-- `/instance/config` is read-only. It has the settings of the app, such as `finance.json`, `register.json` and `assistant.json`.
+- `/instance/config` is read-only. It has the settings of the app, such as `finance.json`, `time.json`, `register.json` and `assistant.json`.
+- Register revision 1 receives a Finance-only configuration. Register revision 2 or later reads `/instance/config/installed-dir` to locate the read-only mount `/instance/app-packages`. The installer publishes each app’s manifest there after startup and removes the manifest before stopping the app. The signature stays until the containers are down so an interrupted removal blocks matter closure.
 - `/instance/state` is the only folder that the app can change. It stays after a removal.
 - The app has one network, with no route to the internet or to the computer itself. Only the services in `connections`, and the staff app, are
   on it. Relays bring each one to a loopback address, so each program continues to use only loopback addresses.
@@ -71,6 +72,7 @@ number while an app needs the old one.
 | `127.0.0.2:8786` | Finance |
 | `127.0.0.2:8787` | The Register |
 | `127.0.0.2:8788` | Assistant, reached from the staff namespace |
+| `127.0.0.2:8790` | Time |
 
 The Assistant entry point is `/opt/linchpin/bin/linchpin-assistant-service /instance/config/assistant.json`. The
 installer provides a dedicated credential to the staff gateway and the Assistant service. The package starts
@@ -91,7 +93,7 @@ The image must have `/bin/bash`, because the health check opens the port of the 
 
 The staff app and `linchpin-stack serve` of one computer speak through two folders. Each one writes only its own folder.
 
-- `app-downloads/request.json` has `id` (64 new random hexadecimal characters for each request), `app` (`finance`),
+- `app-downloads/request.json` has `id` (64 new random hexadecimal characters for each request), `app` (`finance` or `time`),
   `package` (the SHA-256 of the signed file that the administrator approved) and `needs` (the same for each package that
   the app needs). Another member is refused. The packages are beside it.
 - `app-status/status.json` has `seen` (seconds since 1970), `request` (the last `id`), `state` (`waiting`, `installing`,

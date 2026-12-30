@@ -47,20 +47,22 @@ pub const KEYS: &[Key] = &[(
 /// The packages that this Linchpin release knows. The list is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PackageId {
-    /// The contacts and matters of every product. It is first, because an app needs it to start.
+    /// The shared contacts and matters. It starts before Finance and Time.
     Register,
     Finance,
+    Time,
     Assistant,
 }
 
 impl PackageId {
-    pub const ALL: [Self; 3] = [Self::Register, Self::Finance, Self::Assistant];
+    pub const ALL: [Self; 4] = [Self::Register, Self::Finance, Self::Time, Self::Assistant];
 
     /// The ID in the signed file.
     pub fn id(self) -> &'static str {
         match self {
             Self::Register => "linchpin.register",
             Self::Finance => "linchpin.finance",
+            Self::Time => "linchpin.time",
             Self::Assistant => "linchpin.assistant",
         }
     }
@@ -70,6 +72,7 @@ impl PackageId {
         match self {
             Self::Register => "register",
             Self::Finance => "finance",
+            Self::Time => "time",
             Self::Assistant => "assistant",
         }
     }
@@ -84,6 +87,7 @@ impl PackageId {
             Self::Register => None,
             Self::Assistant => Some("chat"),
             Self::Finance => Some("finance"),
+            Self::Time => Some("time"),
         }
     }
 
@@ -91,14 +95,16 @@ impl PackageId {
     pub fn connections(self) -> &'static [Connection] {
         match self {
             Self::Register | Self::Assistant => &[],
-            Self::Finance => &[Connection::Auth, Connection::Plugins, Connection::Register],
+            Self::Finance | Self::Time => &[Connection::Auth, Connection::Plugins, Connection::Register],
         }
     }
 
-    fn dependencies(self) -> &'static [Self] {
+    fn dependencies(self) -> &'static [(Self, u64)] {
         match self {
             Self::Register | Self::Assistant => &[],
-            Self::Finance => &[Self::Register],
+            Self::Finance => &[(Self::Register, 1)],
+            // Earlier Register packages cannot distinguish absent apps from unreachable ones.
+            Self::Time => &[(Self::Register, 2)],
         }
     }
 
@@ -108,6 +114,7 @@ impl PackageId {
             Self::Finance => 8786,
             Self::Register => 8787,
             Self::Assistant => 8788,
+            Self::Time => 8790,
         }
     }
 }
@@ -286,7 +293,8 @@ impl Wire {
             && requires.iter().all(|(other, lowest)| *other != id && revision(*lowest))
             // The gates pass all connections of the ID, so the package must name all of them.
             && self.connections == id.connections()
-            && id.dependencies().iter().copied().eq(requires.iter().map(|(dependency, _)| *dependency))
+            && id.dependencies().len() == requires.len()
+            && id.dependencies().iter().zip(&requires).all(|((expected, minimum), (other, lowest))| expected == other && lowest >= minimum)
             && self.service.valid(id);
         good.then_some(Package {
             id,
