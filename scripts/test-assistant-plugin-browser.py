@@ -36,13 +36,24 @@ def open_panel(page):
 def check(page, width):
     page.goto(origin + "/app/")
     panel = open_panel(page)
-    panel.get_by_role("button", name="Start new chat", exact=True).click()
+
+    def navigation():
+        # The next form can have identical controls. Wait for this iframe's new document.
+        target = panel.owner.element_handle().content_frame()
+        return page.expect_event("framenavigated", predicate=lambda frame: frame == target)
+
+    def click(label):
+        with navigation():
+            panel.get_by_role("button", name=label, exact=True).click()
+
+    click("Start new chat")
     question = panel.get_by_role("textbox", name="Question")
     question.fill("How many days of notice?")
     question.press("Tab")
     send = panel.get_by_role("button", name="Send", exact=True)
     expect(send).to_be_focused()
-    send.press("Enter")
+    with navigation():
+        send.press("Enter")
     expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_be_visible()
     if width == 1550:
         page.evaluate("""id => {
@@ -63,16 +74,13 @@ def check(page, width):
         expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_be_visible()
     panel.get_by_text("Review sample excerpts", exact=True).click()
     expect(panel.get_by_text("Clause 12 requires 30 days’ written notice.", exact=True)).to_be_visible()
-    frame = page.locator('iframe[title="Assistant chat"]').element_handle().content_frame()
+    frame = panel.owner.element_handle().content_frame()
     for view in [page, frame]:
         assert view.evaluate("document.documentElement.scrollWidth <= innerWidth")
     snapshot = page.locator("body").aria_snapshot() + "\n" + frame.locator("body").aria_snapshot()
     assert "Question" in snapshot and "30 days" in snapshot
     (args.evidence / f"assistant-{width}.txt").write_text(snapshot)
     page.screenshot(path=args.evidence / f"assistant-{width}.png", full_page=True)
-
-    def click(label):
-        panel.get_by_role("button", name=label, exact=True).click()
 
     def copies():
         panel.get_by_role("link", name="Saved conversations").click()
@@ -87,9 +95,11 @@ def check(page, width):
     click("Save private copy")
     expect(panel.get_by_text("Saved a private copy.")).to_be_visible()
     click("Start new chat")
-    panel.get_by_label("Sample source").select_option("time-v1-e4")
+    source = panel.get_by_label("Sample source")
+    source.select_option("time-v1-e4")
     question.fill("How long was the work?")
     click("Send")
+    expect(source).to_have_value("time-v1-e4")
     expect(panel.get_by_text("The notice is 30 days [1]", exact=True)).to_be_visible()
     click("Save private copy")
     click("Start new chat")
