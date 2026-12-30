@@ -17,6 +17,87 @@ desktop_setup = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(desktop_setup)
 
 
+class LegalxMigrationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        previous = Path.cwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(folder.name)
+        self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
+        self.env = Path(".env")
+        self.original = ("COMPOSE_PROJECT_NAME=pilot\nCOMPOSE_FILE=compose.yaml:compose.desktop.yaml:compose.legalx.yaml\n"
+                         "LINCHPIN_LEGALX_IMAGE=local/legalx@sha256:" + "a" * 64 + "\nKEEP=unchanged\n")
+        self.env.write_text(self.original)
+        overlay = Path("compose.legalx.yaml")
+        overlay.write_bytes(Path(desktop_setup.__file__).with_name(overlay.name).read_bytes())
+        self.path = Path("data/plugins-config/plugins.json")
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"backends": {"firm.legalx": desktop_setup.backend_settings("legalx")},
+                                         "key_mounts": {"firm.legalx": "/instance/legalx-key"}}))
+        self.ids = {name: str(i) * 64 for i, name in enumerate(("plugins", "net", "legalx", "legalx-proxy"))}
+        self.networks = {"legalx": ["legalx", "legalx-proxy"], "legalx-ingress": ["net", "legalx-proxy"], "legalx-egress": ["legalx-proxy"]}
+        self.owner = "pilot"
+        self.enterContext(mock.patch("subprocess.check_output", side_effect=self.inspect))
+        self.run_command = self.enterContext(mock.patch("subprocess.run"))
+
+    def inspect(self, args, text):
+        if args[1:3] == ["compose", "config"]:
+            return "legalx abc\nlegalx-proxy abc"
+        if args[1:3] == ["compose", "ps"]:
+            return self.ids[args[-1]]
+        if args[1] == "inspect":
+            service = next(k for k, v in self.ids.items() if v == args[-1])
+            return json.dumps({"com.docker.compose.project": self.owner, "com.docker.compose.service": service,
+                               "com.docker.compose.project.working_dir": str(Path.cwd()), "com.docker.compose.config-hash": "abc"})
+        self.assertEqual(args[1:3], ["network", "inspect"])
+        name = args[-1].removeprefix("pilot_")
+        return json.dumps([{"Id": name + "-id", "Containers": {self.ids[k]: {} for k in self.networks[name]},
+                            "Labels": {"com.docker.compose.project": "pilot", "com.docker.compose.network": name}}])
+
+    def test_only_the_verified_resources_are_removed_after_confirmation(self):
+        def migrated(command, check):
+            if command[-1] == "init":
+                self.path.write_text(json.dumps({"hosted_legalx": True, "backends": {}}))
+
+        self.run_command.side_effect = migrated
+        with mock.patch("builtins.input", return_value="MIGRATE"):
+            desktop_setup.migrate_legalx()
+        self.assertEqual(Path(".env.before-legalx").read_text(), self.original)
+        self.assertEqual(self.env.read_text(), "COMPOSE_PROJECT_NAME=pilot\nCOMPOSE_FILE=compose.yaml:compose.desktop.yaml\nKEEP=unchanged\n")
+        self.assertEqual([call.args[0] for call in self.run_command.call_args_list], [
+            ["docker", "stop", self.ids["plugins"], self.ids["legalx"], self.ids["legalx-proxy"]],
+            ["docker", "compose", "run", "--rm", "init"],
+            ["docker", "rm", self.ids["legalx"], self.ids["legalx-proxy"]],
+            ["docker", "compose", "up", "-d"],
+            ["docker", "network", "rm", "legalx-id", "legalx-ingress-id", "legalx-egress-id"]])
+
+    def test_refuse_custom_settings_wrong_project_extra_endpoints_and_cancellation(self):
+        def refused(answer="MIGRATE"):
+            with mock.patch("builtins.input", return_value=answer), self.assertRaises(SystemExit):
+                desktop_setup.migrate_legalx()
+            self.run_command.assert_not_called()
+            self.assertEqual(self.env.read_text(), self.original)
+            self.assertFalse(Path(".env.before-legalx").exists())
+
+        refused("")
+        self.owner = "another"
+        refused()
+        self.owner = "pilot"
+        self.networks["legalx"].append("net")
+        refused()
+        self.networks["legalx"].pop()
+        self.path.write_text(self.path.read_text().replace("legalx-proxy", "other"))
+        refused()
+
+    def test_init_failure_keeps_the_rollback_settings_and_containers(self):
+        self.run_command.side_effect = [None, subprocess.CalledProcessError(1, "init")]
+        with mock.patch("builtins.input", return_value="MIGRATE"), self.assertRaises(subprocess.CalledProcessError):
+            desktop_setup.migrate_legalx()
+        self.assertEqual(Path(".env.before-legalx").read_text(), self.original)
+        self.assertEqual(self.run_command.call_count, 2)
+
+
 class DesktopNetworkTests(unittest.TestCase):
     def test_optional_legalx_networks_fit_beside_the_desktop_networks(self):
         root = Path(__file__).resolve().parent.parent
@@ -606,11 +687,19 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertRegex((desktop_setup.PLUGINS / "canlii/token").read_text(), "^[0-9a-f]{64}$")
         desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "canlii-tls", "canlii", "canlii-proxy")
 
-    def test_legalx_is_in_the_settings_only_while_its_file_is_in_the_stack(self):
+    def test_an_earlier_stack_gets_hosted_legalx_on_the_next_setup(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        earlier = self.plugins()
+        self.assertTrue(earlier.pop("hosted_legalx"))
+        path.write_text(json.dumps(earlier))
+        self.assertEqual(self.plugins(), {**earlier, "hosted_legalx": True})
+
+    def test_legalx_switches_between_hosted_and_the_legacy_overlay(self):
         without = self.plugins()
         self.assertNotIn("firm.legalx", without["backends"])
         self.assertFalse((desktop_setup.PLUGINS / "legalx").exists())
         plugins = self.plugins(LINCHPIN_LEGALX="on")
+        self.assertNotIn("hosted_legalx", plugins)
         self.assertEqual(plugins["backends"], {**without["backends"], "firm.legalx": {
             "destination": "https://legalx-proxy:8443/v2/action",
             "credential_file": "/instance/config/legalx/token", "ca_file": "/instance/config/ca.pem"}})
@@ -623,13 +712,21 @@ class ShareAndSignTests(unittest.TestCase):
         # The plugin service does not start if a key folder is not in the stack.
         self.assertEqual(self.plugins(), {**without, "key_mounts": {}})
 
-    def test_setup_keeps_a_legalx_backend_of_the_operator(self):
+        self.assertEqual((desktop_setup.PLUGINS / "legalx/token").read_text(), token)
+
+    def test_setup_keeps_operator_legalx_settings_even_if_only_one_field_differs(self):
         path = desktop_setup.PLUGINS / "plugins.json"
+        default = self.plugins()
         own = {"firm.legalx": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
-        path.write_text(json.dumps({**self.plugins(), "backends": own, "key_mounts": {"firm.legalx": "/other"}}))
-        for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
-            plugins = self.plugins(**environment)
-            self.assertEqual((plugins["backends"]["firm.legalx"], plugins["key_mounts"]), (own["firm.legalx"], {"firm.legalx": "/other"}))
+        mount = {"firm.legalx": "/instance/legalx-key"}
+        for backend, mounts in ((own, mount), (own, {}), ({}, mount),
+                                ({"firm.legalx": desktop_setup.backend_settings("legalx")}, {"firm.legalx": "/other"})):
+            settings = {**default, "backends": {**default["backends"], **backend}, "key_mounts": mounts}
+            for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
+                path.write_text(json.dumps(settings))
+                plugins = self.plugins(**environment)
+                self.assertNotIn("hosted_legalx", plugins)
+                self.assertEqual((plugins["backends"], plugins["key_mounts"]), (settings["backends"], mounts))
 
     def test_a_later_run_keeps_the_draft_settings_of_the_operator(self):
         self.plugins()

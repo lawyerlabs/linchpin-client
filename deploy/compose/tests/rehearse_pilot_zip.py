@@ -401,7 +401,7 @@ def add_and_remove_legalx(stack):
     for text in (f"{added}\nLINCHPIN_LEGALX_IMAGE={image}\n", before):
         settings.write_text(text)
         in_terminal(stack, ["init"], [("[y/N]:", "")])
-        compose(stack, "up", "-d", "--remove-orphans")
+        compose(stack, "up", "-d")
         compose(stack, "restart", "plugins")
         compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
         probe_canlii(stack)
@@ -409,6 +409,21 @@ def add_and_remove_legalx(stack):
             probe_backend(stack, "legalx", for_legalx(CANLII_IN_PROBE), for_legalx(CANLII_OUT_PROBE))
             # The plugin service makes this file in each key folder, and the backend sees the same folder.
             compose(stack, "exec", "-T", "legalx", "test", "-f", "/run/plugin-keys/service.lock")
+            compose(stack, "stop", "plugins")
+            compose(stack, "rm", "-sf", "legalx", "legalx-proxy", "synthetic-legalx")
+    in_folder(stack, """python3 - <<'END'
+import json
+settings = json.load(open("/data/plugins-config/plugins.json"))
+assert settings["hosted_legalx"] is True
+assert "firm.legalx" not in settings["backends"]
+assert "firm.legalx" not in settings["key_mounts"]
+END""")
+    project = re.search(r"(?m)^COMPOSE_PROJECT_NAME=(.*)$", before)[1]
+    for network in ("legalx", "legalx-ingress", "legalx-egress"):
+        ids = subprocess.check_output(["docker", "network", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}",
+                                       "--filter", f"label=com.docker.compose.network={network}"], text=True).split()
+        if ids:
+            subprocess.run(["docker", "network", "rm", *ids], check=True)
 
 
 def token(text):

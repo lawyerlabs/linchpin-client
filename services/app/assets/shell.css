@@ -260,6 +260,21 @@ html:has(.product-taskbar) { scroll-padding-top: 7.5rem; }
 [data-tool-body] > :is(h2, h3) + * { margin-top: 4px; }
 [data-tool-body] > .section-head { margin-top: 24px; }
 [data-tool-status] time { font-variant-numeric: tabular-nums; }
+#tool-assistant:not([hidden]):has(.assistant-frame) { display: flex; flex-direction: column; }
+.assistant-frame { flex: 1; min-height: 0; border: 0; }
+main:has(> .assistant-conversation) { padding: 0; }
+.assistant-conversation { display: flex; flex-direction: column; height: 100dvh; overflow-wrap: anywhere; }
+.assistant-conversation > .assistant-transcript { flex: 1; overflow: auto; padding: 6px; }
+.assistant-conversation > .assistant-transcript:focus-visible { outline-offset: -3px; }
+.assistant-conversation > .assistant-compose { flex: none; max-height: 55dvh; overflow: auto; padding: 6px; }
+.assistant-conversation :is(p, blockquote) { margin: .5rem 0; }
+.assistant-conversation summary { min-height: var(--size-button); padding-block: .625rem; cursor: pointer; }
+.assistant-conversation :is(#assistant-latest, dt) { scroll-margin-block: 6px; }
+.assistant-compose [data-chat="composer"] textarea { display: block; min-height: 3rem; resize: vertical; }
+.assistant-message { margin-block: .75rem; overflow-wrap: anywhere; }
+.assistant-message [data-chat] { margin: 0; }
+.assistant-self { margin-inline-start: 1rem; padding: .5rem .75rem; background: var(--soft); border-radius: var(--radius-control); }
+.assistant-citation { display: flex; align-items: center; min-height: var(--size-button); overflow-wrap: anywhere; }
 .tool-panel [data-firm-notice] { white-space: pre-line; overflow-wrap: anywhere; }
 .app-rail .rail-tools { display: none; }
 .tool-panel [data-elapsed] { align-self: center; font-variant-numeric: tabular-nums; }
@@ -460,7 +475,10 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .list-table .cell-actions { width: 1%; text-align: end; }
 .list-table td.cell-actions { white-space: nowrap; }
 /* The state of each item stands at the right edge, so that there is one place to look. */
-.list-table .cell-state { text-align: end; }
+.list-table .cell-state, .list-table[aria-labelledby="usage"] :is(th:last-child, .cell-fact) { text-align: end; }
+.list-table[aria-labelledby="usage"] .cell-fact { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.list-filter label:has(input[name="limit"]) { flex: 1 1 12rem; min-width: 0; max-width: 20rem; margin-bottom: 0; }
+.list-filter input[name="limit"] { display: block; width: 100%; }
 .list-table .cell-state .state { text-align: start; }
 /* "Edit" opens the fields of the item in the row below. */
 .row-edit { display: inline-block; }
@@ -489,9 +507,12 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   .list-table :is(.narrow, .cell-fact, .cell-name > div) { font-size: var(--type-caption-size); }
   .list-table .cell-fact { color: var(--text-muted); }
   .list-table .row-editor > td { display: block; padding: 0 0 16px; }
-  .list-table tbody .cell-state { grid-area: 1 / 2; }
+  .list-table[aria-labelledby="usage"] tbody tr { grid-template-columns: 1fr minmax(0, 1fr); }
+  .list-table tbody .cell-state, .list-table[aria-labelledby="usage"] tbody .cell-fact { grid-area: 1 / 2; }
   .list-table tbody .cell-actions { grid-area: 1 / 2 / span 4; width: auto; }
   .list-table tr:has(> .cell-actions:not(:empty)) .cell-state { grid-area: auto / 1; }
+  /* A status below the model shares its leading edge regardless of the number of actions. */
+  .list-table[aria-labelledby="saved-connections"] tbody .cell-state { text-align: start; }
   /* A question about the item needs the full width. */
   .list-table tbody .cell-actions:has(> p) { grid-area: auto / 1 / auto / -1; }
   .list-table .action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

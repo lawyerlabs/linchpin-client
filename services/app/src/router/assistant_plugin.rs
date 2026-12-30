@@ -20,6 +20,8 @@ mod context;
 mod matter;
 pub(super) mod mcp;
 mod personal;
+#[cfg(any(test, feature = "catalog"))]
+pub(super) use personal::example as personal_example;
 mod proposal;
 pub(super) mod synthesis;
 use std::{
@@ -32,6 +34,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 const PANEL: &str = "/app/assistant/panel";
 const ACCESS: &str = "/staff/v1/apps/assistant";
+const ANSWER_READY: &str = "Answer ready. Check the source before relying on it.";
 const MAX_QUESTION: usize = 2048;
 const MAX_ANSWER: usize = 8192;
 const MAX_TURNS: usize = 8;
@@ -45,7 +48,7 @@ const TOOL: AppTool = AppTool {
     phone_bar: false,
     panel: r#"<section class="tool-panel" id="tool-assistant" data-tool="assistant" aria-label="Assistant" hidden>
 <div class="product-panel-heading"><h2 tabindex="-1">Assistant</h2></div>
-<iframe name="assistant-panel" title="Assistant chat" loading="lazy" width="100%" height="730" src="/app/assistant/panel"></iframe></section>"#,
+<iframe name="assistant-panel" title="Assistant chat" loading="lazy" width="100%" class="assistant-frame" src="/app/assistant/panel"></iframe></section>"#,
 };
 
 tokio::task_local! { static AVAILABLE: String; }
@@ -254,11 +257,12 @@ pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
     app.layer(DefaultBodyLimit::max(3 * 8192 + 1024)).layer(Extension(gateway))
 }
 
-pub(super) fn personal_settings_link(token: &str) -> &'static str {
+pub(super) fn personal_settings_link(token: &str) -> String {
     if PERSONAL_AVAILABLE.try_with(|value| *value).unwrap_or(false) && AVAILABLE.try_with(|tag| *tag == session_tag(token)).unwrap_or(false) {
-        "<section><h2>Assistant</h2><p><a href=\"/app/settings/ai\">AI connections</a></p></section>"
+        let list = super::settings_list(&[("/app/settings/ai", "My AI connections", "Models and spending")]);
+        format!(r#"<section class="card"><h2>My settings</h2>{list}</section>"#)
     } else {
-        ""
+        String::new()
     }
 }
 
@@ -290,11 +294,13 @@ pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<Assistant
             if !tokio::task::spawn_blocking(move || ready(&health)).await.ok()? {
                 return None;
             }
-            let personal = path == "/app/settings" && personal::available(&state, &gateway, headers, &staff).await;
-            Some((staff.shell_tag, personal))
+            Some(staff)
         };
-        if let Ok(Some((tag, personal))) = tokio::time::timeout(Duration::from_millis(750), availability).await {
-            return AVAILABLE.scope(tag, PERSONAL_AVAILABLE.scope(personal, next.run(request))).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(750);
+        if let Ok(Some(staff)) = tokio::time::timeout_at(deadline, availability).await {
+            let personal = matches!(path, "/app/settings" | "/app/admin")
+                && tokio::time::timeout_at(deadline, personal::available(&state, &gateway, headers, &staff)).await.unwrap_or(false);
+            return AVAILABLE.scope(staff.shell_tag, PERSONAL_AVAILABLE.scope(personal, next.run(request))).await;
         }
     }
     next.run(request).await
@@ -311,6 +317,7 @@ fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstre
 struct Thread {
     profile_id: Option<String>,
     profiles: Vec<personal::PanelProfile>,
+    personal_settings: bool,
     profiles_known: bool,
     profiles_unavailable_seen: bool,
     context: Option<Arc<context::DraftContext>>,
@@ -334,6 +341,7 @@ impl Thread {
         Ok(Self {
             profile_id: None,
             profiles: Vec::new(),
+            personal_settings: false,
             profiles_known: false,
             profiles_unavailable_seen: false,
             matter: None,
@@ -355,6 +363,7 @@ impl Thread {
     fn carry_profiles(&self, target: &mut Self) {
         target.profile_id.clone_from(&self.profile_id);
         target.profiles.clone_from(&self.profiles);
+        target.personal_settings = self.personal_settings;
         target.profiles_known = self.profiles_known;
         target.profiles_unavailable_seen = self.profiles_unavailable_seen;
     }
@@ -366,7 +375,7 @@ impl Thread {
         staff: &Staff,
     ) -> Result<bool, StatusCode> {
         match personal::panel_options(state, gateway, headers, staff).await {
-            Ok((profiles, active)) => {
+            Ok((profiles, active, personal_settings)) => {
                 let changed = (self.profiles_known || self.profiles_unavailable_seen) && self.profile_id != active;
                 if changed {
                     let matter = self.matter.take();
@@ -380,6 +389,7 @@ impl Thread {
                 }
                 self.profile_id = active;
                 self.profiles = profiles;
+                self.personal_settings = personal_settings;
                 self.profiles_known = true;
                 self.profiles_unavailable_seen = false;
                 Ok(changed)
@@ -569,11 +579,22 @@ async fn turn(
     thread.check_context(state, headers, staff).await?;
     let question = Question { source: form.source, question: form.question.trim().to_owned() };
     let valid_source = if thread.context.is_some() { question.source == context::SOURCE } else { sources().any(|(id, _)| id == question.source) };
-    if question.question.is_empty() || question.question.len() > MAX_QUESTION || !valid_source {
+    if !valid_source {
         return Err(StatusCode::BAD_REQUEST);
     }
     if thread.turns.len() >= MAX_TURNS {
         return Err(StatusCode::GONE);
+    }
+    if question.question.is_empty() {
+        return Ok("Enter a question before sending.");
+    }
+    if question.question.len() > MAX_QUESTION {
+        // HTML maxlength counts UTF-16 units. Keep a browser-sized draft for correction.
+        if question.question.encode_utf16().count() > MAX_QUESTION {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        thread.draft = Some(question.question);
+        return Ok("Shorten your question. Some characters take more than one byte of the 2,048-byte limit.");
     }
     if thread.pending.as_ref().is_some_and(|pending| pending != &question) {
         return Err(StatusCode::CONFLICT);
@@ -626,7 +647,7 @@ async fn turn(
                 && !answer.contains(&staff.session) =>
         {
             thread.turns.push((question.question, answer));
-            "Answer ready. Check the source before relying on it."
+            ANSWER_READY
         }
         (TurnStatus::Insufficient, None) if reply.revision == thread.revision => "The selected sample does not support an answer.",
         (TurnStatus::Invalid, None) if reply.revision == thread.revision => "Assistant could not verify the answer.",
@@ -663,9 +684,50 @@ fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::chat::sample_options()
 }
 
+pub(super) fn message(speaker: &str, text: &str) -> String {
+    let class = if speaker == "You" { "assistant-message assistant-self" } else { "assistant-message" };
+    format!(r#"<div class="{class}">{}</div>"#, utterance(speaker, text))
+}
+
+// Only the host's numbered excerpts can supply a link. Keep all model text inert.
+fn cited_answer(answer: &str, passages: &[(&str, &str)]) -> String {
+    let mut html = message("Assistant", answer);
+    for (index, (label, _)) in passages.iter().enumerate() {
+        let number = index + 1;
+        if answer.contains(&format!("[{number}]")) {
+            html.push_str(&format!(r##"<a class="assistant-citation" href="#assistant-source-{number}">[{number}] {}</a>"##, html_escape(label)));
+        }
+    }
+    html
+}
+
+#[test]
+fn citations_link_only_to_known_excerpts_once_per_answer() {
+    let html = cited_answer("<a href='/fake'>[2]</a> [2] [3]", &[("First", ""), ("Second & last", "")]);
+    assert_eq!(html.matches("<a ").count(), 1);
+    assert!(html.contains(r##"href="#assistant-source-2">[2] Second &amp; last</a>"##));
+    assert!(html.contains("&lt;a"));
+}
+
 fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response {
-    let turns: String = thread.turns.iter().map(|(question, answer)| utterance("You", question) + &utterance("Assistant", answer)).collect();
-    let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
+    let draft_passage = thread.context.as_ref().map(|field| [field.passage()]);
+    let passages = draft_passage
+        .as_ref()
+        .map(|passage| passage.as_slice())
+        .or_else(|| thread.source.as_deref().and_then(super::chat::sample_passages))
+        .unwrap_or_default();
+    let mut turns = String::new();
+    for (index, (question, answer)) in thread.turns.iter().enumerate() {
+        turns.push_str(&message("You", question));
+        let response = cited_answer(answer, passages);
+        if notice == ANSWER_READY && index + 1 == thread.turns.len() {
+            turns.push_str(&format!(r#"<div id="assistant-latest" tabindex="-1">{response}</div>"#));
+        } else {
+            turns.push_str(&response);
+        }
+    }
+    let target = if notice == ANSWER_READY { "" } else { r#" id="assistant-latest" tabindex="-1""# };
+    let notice = if notice.is_empty() { String::new() } else { format!(r#"<p role="status"{target}>{}</p>"#, html_escape(notice)) };
     let clear = Button::quiet("Start new chat").sends("action", "clear").attr("formnovalidate", "");
     let fields = format!(
         "<input type=\"hidden\" name=\"thread\" value=\"{}\"><input type=\"hidden\" name=\"request\" value=\"{}\">\
@@ -684,15 +746,10 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             })
             .collect();
         let draft = thread.pending.as_ref().map(|question| question.question.as_str()).or(thread.draft.as_deref()).unwrap_or("");
-        let input = composer("question", "Question", draft, MAX_QUESTION, 4);
-        let send = Button::main("Send").sends("action", "send");
-        if let Some(field) = &thread.context {
-            let (title, text) = field.passage();
-            format!(
-                r#"<p>{title} [1]</p><blockquote>{}</blockquote><input type="hidden" name="source" value="{}">{input}{send}{clear}"#,
-                html_escape(text),
-                context::SOURCE
-            )
+        let input = composer("question", "Question", draft, MAX_QUESTION, 2);
+        let send = Button::main("Send").sends("action", "send").attr("formaction", &format!("{PANEL}#assistant-latest"));
+        if thread.context.is_some() {
+            format!(r#"<input type="hidden" name="source" value="{}">{input}{send}{clear}"#, context::SOURCE)
         } else {
             format!(
                 "<label for=\"assistant-source\">Sample source</label><select id=\"assistant-source\" name=\"source\">{options}</select>\
@@ -700,8 +757,13 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             )
         }
     };
+    let connections = if thread.personal_settings {
+        r#"<a href="/app/settings/ai" target="_blank" rel="noopener" aria-label="My AI connections (opens in a new tab)">My AI connections</a>"#
+    } else {
+        ""
+    };
     let profile = if thread.profiles.is_empty() {
-        String::new()
+        connections.to_owned()
     } else {
         let mut choices = String::new();
         if thread.profile_id.is_none() {
@@ -717,19 +779,26 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             ));
         }
         format!(
-            "<form method=\"post\" action=\"{PANEL}\">{fields}<input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\"><label>Connection and model <select name=\"profile_id\" required>{choices}</select></label>{}</form>",
+            "<form method=\"post\" action=\"{PANEL}\">{fields}<input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\"><label>Connection and model <select name=\"profile_id\" required>{choices}</select></label><div class=\"product-actions\">{}{connections}</div></form>",
             Button::quiet("Use connection").sends("action", "select_profile")
         )
     };
     let form = format!("<form method=\"post\" action=\"{PANEL}\">{fields}{controls}</form>");
-    let excerpts = thread.source.as_deref().and_then(super::chat::sample_passages).map_or(String::new(), |passages| {
+    let excerpts = if let Some([(title, text)]) = draft_passage {
+        format!(r#"<p id="assistant-source-1" tabindex="-1">{title} [1]</p><blockquote>{}</blockquote>"#, html_escape(text))
+    } else if passages.is_empty() {
+        String::new()
+    } else {
         let rows: String = passages
             .iter()
             .enumerate()
-            .map(|(index, (label, text))| format!("<dt>[{}] {}</dt><dd>{}</dd>", index + 1, html_escape(label), html_escape(text)))
+            .map(|(index, (label, text))| {
+                let number = index + 1;
+                format!(r#"<dt id="assistant-source-{number}" tabindex="-1">[{number}] {}</dt><dd>{}</dd>"#, html_escape(label), html_escape(text))
+            })
             .collect();
         format!("<details><summary>Review sample excerpts</summary><dl>{rows}</dl></details>")
-    });
+    };
     let legacy = if gateway.research.is_some() { format!(r#"<a href="{}">Search Research</a>"#, mcp::SEARCH) } else { String::new() };
     let research = format!(
         r#"<div data-research-legacy>{legacy}</div>
@@ -749,7 +818,11 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     };
     frame(
         StatusCode::OK,
-        &format!("<p>Use invented text only. {expiry}</p>{profile}{matter}{turns}{notice}{excerpts}{form}{proposal}{copies}{research}"),
+        &format!(
+            r#"<div class="assistant-conversation">
+            <section class="assistant-transcript" aria-label="Conversation" tabindex="0"><p>Use invented text only. {expiry}</p>{profile}{matter}{turns}{notice}{excerpts}</section>
+            <div class="assistant-compose">{form}{proposal}{copies}{research}</div></div>"#
+        ),
     )
 }
 

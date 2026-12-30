@@ -266,6 +266,20 @@ async fn signed_admitted_assistant_right_panel_preserves_revision_and_checks_acc
     assert!(answered.contains("Review sample excerpts") && answered.contains("Clause 12 requires 30 days’ written notice."));
     assert!(!answered.contains(&addr.to_string()) && !answered.contains(SESSION) && !answered.contains(&"d".repeat(64)));
     assert_eq!(field(&answered, "revision"), "1");
+    let blank = submit(&answered, "agreement-v1-p2", "++++", "send");
+    let before = calls.lock().unwrap().len();
+    let (status, corrected) = ask(&app, PANEL, &blank, &origin).await;
+    assert_eq!(status, 200);
+    assert!(corrected.contains("Enter a question") && corrected.contains(ANSWER));
+    assert_eq!(field(&corrected, "thread"), field(&answered, "thread"));
+    assert_eq!(field(&corrected, "revision"), field(&answered, "revision"));
+    assert_eq!(calls.lock().unwrap().len(), before);
+    let long = "é".repeat(1100);
+    let oversized = submit(&corrected, "agreement-v1-p2", &long, "send");
+    let (status, answered) = ask(&app, PANEL, &oversized, &origin).await;
+    assert_eq!(status, 200);
+    assert!(answered.contains("Shorten your question") && answered.contains(&long) && answered.contains(ANSWER));
+    assert_eq!(calls.lock().unwrap().len(), before);
     *identity.0.lock().unwrap() = "22222222222222222222222222222222".into();
     let (status, other_staff) = ask(&app, PANEL, "", &origin).await;
     assert_eq!(status, 200);
@@ -483,7 +497,7 @@ async fn personal_ai_connections() {
                 if action == "options" && options_down.load(Ordering::SeqCst) { return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))); }
                 let current = { let a = active.lock().unwrap(); if a.is_null() { Value::Null } else { json!({"id":a["id"],"endpoint_id":a["endpoint_id"],"model":a["model"]}) } };
                 let answer = match action.as_str() {
-                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a"],"active":current,"profiles":profiles.lock().unwrap().clone()}),
+                    "options" => json!({"endpoints":[{"id":"firm_a","name":"Firm Local","models":["model-a"],"key_required":true},{"id":"firm_b","name":"Firm Shared","models":["model-b"],"key_required":false}],"openrouter_models":["vendor/model-a","vendor/model-b"],"active":current,"profiles":profiles.lock().unwrap().clone()}),
                     "connect_custom" => {
                         let id = if body["action"]["endpoint_id"] == "firm_a" { "1".repeat(32) } else { "2".repeat(32) };
                         let profile = json!({"id":id,"endpoint_id":body["action"]["endpoint_id"],"model":body["action"]["model"],"available":true});
@@ -498,6 +512,15 @@ async fn personal_ai_connections() {
                     "discover_models" => { let id = body["action"]["endpoint_id"].as_str().unwrap(); json!({"models":if bad_models.load(Ordering::SeqCst) { vec!["unapproved"] } else if id == "openrouter" { vec!["vendor/model-a"] } else if id == "firm_a" { vec!["model-a"] } else { vec!["model-b"] }}) },
                     "usage" => json!({"settled_nusd":1200000000_u64,"held_nusd":300000000_u64,"exposure_nusd":1500000000_u64,"run_count":2,"limit_nusd":personal_limit.lock().unwrap().clone(),"firm_limit_nusd":5000000000_u64}),
                     "set_limit" => { *personal_limit.lock().unwrap() = body["action"]["limit_nusd"].clone(); json!({"updated":true}) },
+                    "openrouter_start" if body["action"]["model"] == "vendor/model-b" && current["endpoint_id"] == "openrouter" => {
+                        let id = "4".repeat(32);
+                        let next = json!({"id":id,"endpoint_id":"openrouter","model":"vendor/model-b","available":true});
+                        let mut saved = profiles.lock().unwrap();
+                        let previous = saved.iter_mut().find(|p| p["id"] == current["id"]).unwrap();
+                        *previous = next.clone();
+                        *active.lock().unwrap() = next;
+                        json!({"updated":true,"profile_id":id})
+                    }
                     "openrouter_start" => {
                         *owner.lock().unwrap() = body["session"].as_str().unwrap().into();
                         json!({"url":format!("https://openrouter.ai/auth?state={state}&code_challenge={}&code_challenge_method=S256&callback_url=https%3A%2F%2F{HOST}%2Fapp%2Fsettings%2Fai%2Fopenrouter%2Fcallback", "x".repeat(43))})
@@ -542,10 +565,10 @@ async fn personal_ai_connections() {
     assert!(settings.contains("AI connections"));
     let (status, page) = ask(&app, "/app/settings/ai", "", &origin).await;
     assert_eq!(status, 200);
-    assert!(page.contains("<h1>AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
+    assert!(page.contains("<h1>My AI connections</h1>") && page.contains("OpenRouter") && page.contains("Custom endpoint"));
     assert!(page.find("OpenRouter").unwrap() < page.find("Custom endpoint").unwrap());
     assert_eq!(page.matches("type=\"password\"").count(), 1);
-    assert!(page.contains("Usage and spending") && page.contains("$1.200000000") && page.contains("Firm limit"));
+    assert!(page.contains("Usage and spending") && page.contains("USD 1.20") && !page.contains("1.200000000") && page.contains("Firm limit"));
     assert_eq!(ask(&app, "/app/settings/ai", "action=set_limit&limit=1.25", &origin).await.0, 303);
     assert_eq!(calls.lock().unwrap().iter().find(|v| v["action"]["kind"] == "set_limit").unwrap()["action"]["limit_nusd"], 1_250_000_000_u64);
     assert_eq!(ask(&app, "/app/settings/ai", "action=discover_models&endpoint_id=firm_a", &origin).await.0, 200);
@@ -554,6 +577,7 @@ async fn personal_ai_connections() {
     bad_models.store(false, Ordering::SeqCst);
     assert!(!page.contains("http://127.0.0.1") && !page.contains("d".repeat(64).as_str()));
     let (_, chat) = ask(&app, PANEL, "", &origin).await;
+    assert!(chat.contains("My AI connections"));
     let question = submit(&chat, "agreement-v1-p2", "synthetic+question", "send");
     assert!(ask(&app, PANEL, &question, &origin).await.1.contains("synthetic old answer [1]"));
     assert_eq!(
@@ -603,6 +627,11 @@ async fn personal_ai_connections() {
     assert_eq!(turns.lock().unwrap().last().unwrap()["profile_id"], "1".repeat(32));
     assert_eq!(ask(&app, "/app/assistant/panel/copies", "", &origin).await.0, 200);
     assert_eq!(calls.lock().unwrap().iter().rev().find(|v| v["action"]["kind"] == "browse").unwrap()["profile_id"], "1".repeat(32));
+    assert!(profiles_page.contains("cell-actions") && profiles_page.contains("review_remove_profile"));
+    let (status, review) = ask(&app, "/app/settings/ai", &format!("action=review_remove_profile&profile_id={}", "1".repeat(32)), &origin).await;
+    assert_eq!(status, 200);
+    assert!(review.contains("remove_profile") && review.contains("Cancel"));
+    assert!(!calls.lock().unwrap().iter().any(|v| v["action"]["kind"] == "remove_profile"));
     assert_eq!(ask(&app, "/app/settings/ai", &format!("action=remove_profile&profile_id={}", "1".repeat(32)), &origin).await.0, 303);
 
     async fn request(app: &Router, method: &str, path: &str, cookie: &str, body: &str, origin: &str) -> (StatusCode, HeaderMap, String) {
@@ -651,6 +680,14 @@ async fn personal_ai_connections() {
     assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &proper_cookie, "", &origin).await.0, StatusCode::SEE_OTHER);
     assert_eq!(request(&app, "POST", "/app/settings/ai/openrouter/finish", &proper_cookie, "", &origin).await.0, StatusCode::FORBIDDEN);
     assert_eq!(calls.lock().unwrap().iter().filter(|v| v["action"]["kind"] == "openrouter_commit").count(), 1);
+    let (status, headers, _) =
+        request(&app, "POST", "/app/settings/ai", &base_cookie, "action=openrouter_start&model=vendor%2Fmodel-b", &origin).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(headers[header::LOCATION], "/app/settings/ai");
+    assert!(!headers.contains_key(header::SET_COOKIE));
+    let (_, _, page) = request(&app, "GET", "/app/settings/ai", &base_cookie, "", &origin).await;
+    assert!(page.contains("Change model") && page.contains("vendor/model-b"));
+    assert!(!page.contains("Sign in with OpenRouter") && !page.contains(r#"<option value="vendor/model-b""#));
     // A package revoked during the provider exchange must prevent the commit.
     *actor.0.lock().unwrap() = "22222222222222222222222222222222".into();
     let (status, headers, _) =

@@ -205,60 +205,61 @@ Docker reports that a network range overlaps, see
 
 ### Use the LegalX plugin
 
-LegalX is optional. Its backend can reach only `mcp.legalx.ca`. The image is private,
-and a firm needs a paid LegalX plan. Linchpin gives you the image address, a registry
-account with read access, the plugin manifest and the LegalX key of the firm.
+LegalX requires a paid plan and a firm key. Guided setup enables the hosted
+destination. An administrator still has to approve it.
 
-Add the backend to the stack:
+1. [Activate External Plugins](#use-external-plugins-and-draft) and get your firm's
+   key from LegalX.
+2. In **Settings**, open **Manage plugins**, then **Available**. For LegalX,
+   select **Review and install**.
+3. Compare the destination with `https://plugins.linchpinpractice.com/legalx/v2/action`.
+   If it differs, stop and check the setup.
+4. Enter the key, choose who can use LegalX and select **Approve and install**.
 
-1. In `.env`, add `:compose.legalx.yaml` to the end of `COMPOSE_FILE`.
-2. In `.env`, set `LINCHPIN_LEGALX_IMAGE` to the image address. It must end with a
-   `sha256` digest.
-3. Download the image. Docker asks for the registry token. Do not write the token in
-   a command or in `.env`:
+**Warning:** A search sends the firm's key and the search words to the hosted
+LegalX service. Do not enter client information.
+
+### Move from the local LegalX backend
+
+An [update](#update-an-earlier-setup) keeps the local backend if
+`compose.legalx.yaml` is still in the stack. Setup leaves custom backend and
+key mount settings alone. These steps are for the original guided overlay only.
+
+1. Update the guided stack with the overlay still enabled and start it in its
+   usual folder. Back up the stack and plan a maintenance window. Keep the old
+   image for rollback. Do not uninstall LegalX or delete its key.
+2. In the stack folder, as its owner, run this command on the Docker host
+   with Python 3.11 or later. Use the local Docker context and a terminal
+   without Compose or Linchpin overrides. For a signed release, put
+   `linchpin-stack` on your command path.
 
    ```sh
-   docker login ghcr.io --username <registry account>
-   docker compose pull legalx
-   docker logout ghcr.io
+   python3 desktop-setup.py --migrate-legalx
    ```
 
-   **Warning:** Docker can keep the token as plain text in `~/.docker/config.json`
-   until you log out.
-4. Run setup, then start the stack:
+3. Check the project name, then type `MIGRATE` to continue. Any other answer
+   cancels. The command checks the overlay, backend settings, running services
+   and network membership. If any check fails, leave the local setup in place
+   and ask the operator to review it.
+4. The command saves `.env.before-legalx`, removes the overlay and image
+   setting from `.env`, stops plugins and the local backend and proxy, and runs
+   setup. Answer the usual setup questions. After setup switches to hosted
+   LegalX, the command removes the two local LegalX containers, starts the stack
+   and removes their three networks. It keeps the encrypted key and staff access.
+5. In **Manage plugins**, open LegalX and select **Review this version**.
+   Check the hosted destination above, approve it and verify staff access.
+   The old approval does not cover the new destination.
 
-   ```sh
-   docker compose run --rm init
-   docker compose up -d
-   docker compose restart plugins
-   ```
+If interrupted after the settings change, or to roll back, preserve any later
+changes to `.env`, then restore `.env.before-legalx` as `.env`. Run
+`docker compose run --rm init`, then `docker compose up -d` (for signed
+releases, `linchpin-stack start .`) and `docker compose restart plugins`.
+Review the local destination `https://legalx-proxy:8443/v2/action` again.
+The migration refuses to overwrite an existing rollback copy. Move it to a
+safe place before retrying.
 
-Then use the plugin:
-
-1. In **Settings**, open **Manage plugins** and upload the plugin manifest. The
-   review opens.
-2. Compare the destination with `https://legalx-proxy:8443/v2/action`.
-3. Enter the LegalX key, choose the staff who can use the plugin, and select
-   **Approve and install**.
-
-**Warning:** A search sends the words that staff type to LegalX. Do not type client
-information.
-
-To use a new image, set `LINCHPIN_LEGALX_IMAGE`, download the image, and run
-`docker compose up -d`.
-
-To remove the backend, uninstall the plugin in the app. Then remove
-`:compose.legalx.yaml` from `COMPOSE_FILE`, and run setup before you start the stack:
-
-```sh
-docker compose run --rm init
-docker compose up -d --remove-orphans
-docker compose restart plugins
-```
-
-**Warning:** The plugin service does not start if you remove the file and do not run
-setup. This also applies to a restore: add LegalX to the new stack before you start it,
-or run setup.
+After restoring a backup from a local installation, run setup with the
+intended stack files before restarting plugins.
 
 ## What setup does
 

@@ -13,8 +13,23 @@ use axum::{
     http::{Uri, header},
 };
 
+/// USD in billionths. Keep cents and any significant fractions of a cent.
+pub(super) fn dollars(value: u64) -> String {
+    let cents = value / 10_000_000;
+    let fraction = format!("{:07}", value % 10_000_000);
+    format!("{}.{:02}{}", cents / 100, cents % 100, fraction.trim_end_matches('0'))
+}
+
+fn unavailable() -> Response {
+    super::bare(
+        StatusCode::FORBIDDEN,
+        "Firm AI",
+        "<h1>Firm AI</h1><p>AI management is unavailable for this account. Check Assistant access and the firm plan.</p>",
+    )
+}
+
 pub(super) async fn settings(State(s): State<AppState>, private: Option<Extension<Integration>>, headers: HeaderMap) -> Response {
-    render(s, headers, private, Action::Summary).await
+    render(s, headers, private, Action::Summary { review_disconnect: false }).await
 }
 
 pub(super) async fn test(State(s): State<AppState>, private: Option<Extension<Integration>>, headers: HeaderMap, uri: Uri, body: Bytes) -> Response {
@@ -53,11 +68,11 @@ async fn render(s: AppState, headers: HeaderMap, private: Option<Extension<Integ
     if let Some(Extension(integration)) = private {
         let (code, body) = integration.content(&s, &headers, &token, &user, action).await;
         if code == StatusCode::FORBIDDEN {
-            return super::admin_only();
+            return unavailable();
         }
         let shell = Shell::read(&s).await.signed_in(&token);
-        let main = format!("<h1>AI</h1>{body}");
-        return navigation(page(code, "AI", "/app/admin/ai", &shell, &main), &headers, &session_tag(&token));
+        let main = format!("<h1>Firm AI</h1>{body}");
+        return navigation(page(code, "Firm AI", "/app/admin/ai", &shell, &main), &headers, &session_tag(&token));
     }
     let run = matches!(action, Action::LocalTest);
     let mut notice = String::new();
@@ -84,7 +99,7 @@ async fn render(s: AppState, headers: HeaderMap, private: Option<Extension<Integ
                         }
                         match chat_grant(&s, Secret::from_string(current)).await {
                             Some(true) => {}
-                            Some(false) => return super::admin_only(),
+                            Some(false) => return unavailable(),
                             None => {
                                 return super::bare(
                                     StatusCode::SERVICE_UNAVAILABLE,
@@ -114,11 +129,10 @@ async fn render(s: AppState, headers: HeaderMap, private: Option<Extension<Integ
         code = StatusCode::FORBIDDEN;
         notice = Message::bad("Test not allowed.").focused().to_string();
     }
-    let main = format!(
-        "<h1>AI</h1>{notice}<h2>Local model</h2>{status}<p>Cloud AI connections are not available in this app. No AI activity record is available.</p>"
-    );
+    let main =
+        format!("<h1>Firm AI</h1>{notice}<h2>Local model</h2>{status}<p>Cloud tests and usage records are unavailable for this configuration.</p>");
     let shell = Shell::read(&s).await.signed_in(&token);
-    navigation(page(code, "AI", "/app/admin/ai", &shell, &main), &headers, &session_tag(&token))
+    navigation(page(code, "Firm AI", "/app/admin/ai", &shell, &main), &headers, &session_tag(&token))
 }
 
 fn feedback(result: TestResult) -> (StatusCode, Message) {
