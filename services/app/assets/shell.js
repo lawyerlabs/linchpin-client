@@ -846,14 +846,18 @@
     overlay.className = 'activity-overlay';
     strip.append(overlay);
     new ResizeObserver(() => {
-      strip.closest('.staff-shell').style.setProperty('--activity-height', overlay.offsetHeight + 'px');
+      strip.closest('.staff-shell').style.setProperty('--activity-height', (overlay.offsetHeight ? overlay.getBoundingClientRect().bottom + 4 : 0) + 'px');
     }).observe(overlay);
     // Only the owning panel can submit an action. The rail never holds a task or recording name.
     function activity(panel, button) {
       const timer = panel.id === 'tool-time';
       if (!timer && panel.id !== 'tool-record') return;
       const name = panel.getAttribute('aria-label');
-      const trigger = makeButton('quiet-button', '⋯');
+      const trigger = makeButton('quiet-button');
+      const glyph = button.querySelector('svg').cloneNode(true);
+      glyph.classList.add('icon');
+      const label = document.createElement('span');
+      trigger.append(glyph, label);
       if (!timer) {
         const phoneLabel = document.createElement('span');
         phoneLabel.dataset.phoneLabel = '';
@@ -868,6 +872,8 @@
       pop.setAttribute('role', 'group');
       pop.setAttribute('aria-label', name + ' controls');
       const summary = document.createElement('p');
+      const started = document.createElement('p');
+      started.className = 'hint';
       const actions = document.createElement('div');
       actions.className = 'product-actions';
       const open = makeButton('quiet-button', 'Open ' + name);
@@ -876,7 +882,7 @@
         if (panel.hidden) button.click();
         else panel.querySelector('h2').focus();
       };
-      pop.append(summary, actions, open);
+      pop.append(summary, started, actions, open);
       panel.addEventListener('tool-removed', () => {
         observer.disconnect();
         trigger.remove();
@@ -895,15 +901,22 @@
         const text = stale ? 'Timer unavailable' : timer ?
           [status?.querySelector('span:not([data-tool-detail])')?.textContent, status?.querySelector('time')?.textContent].join(' ').trim() :
           button.querySelector('span').textContent;
-        const label = narrow.matches ? text : '⋯';
-        if (trigger.textContent !== label) trigger.textContent = label;
+        const compact = text.replace(/^(Running|Recording) (?=\d+:)/, '');
+        const display = narrow.matches ? compact : '⋯';
+        if (label.textContent !== display) label.textContent = display;
         railLabel(trigger, name + ' quick controls' + (narrow.matches && !trigger.hidden ? ', ' + text : ''));
         if (trigger.hidden && (pop.matches(':popover-open') || document.activeElement === trigger)) {
           pop.hidePopover();
           (button.getClientRects().length ? button : overlay.querySelector('.activity-button:not([hidden])') || document.querySelector('.rail-toggle')).focus();
         }
         if (!pop.matches(':popover-open')) return;
-        const description = stale ? 'Timer unavailable. Check Time before retrying.' : text;
+        const description = stale ? 'Timer unavailable. Check Time before retrying.' : name + ' · ' + text;
+        const start = timer ? status?.querySelector('time')?.dataset.started : button.dataset.started;
+        started.hidden = stale || !Number.isFinite(Date.parse(start));
+        if (!started.hidden && started.dataset.value !== start) {
+          started.dataset.value = start;
+          started.textContent = 'Started ' + new Date(start).toLocaleString([], {dateStyle:'medium', timeStyle:'short'});
+        }
         if (summary.textContent !== description) summary.textContent = description;
         const controls = stale || panel.hasAttribute('aria-busy') ? [] :
           Array.from(panel.querySelectorAll(timer ? '[data-timer-action]' : '[data-stop]')).filter(el => !el.disabled && !el.hidden);
@@ -921,7 +934,7 @@
         }
         const rect = trigger.getBoundingClientRect();
         const anchor = narrow.matches ? overlay.getBoundingClientRect() : rect;
-        pop.style.left = Math.max(4, (narrow.matches ? anchor.right - 8 : rect.left - 8) - pop.offsetWidth) + 'px';
+        pop.style.left = Math.max(4, (narrow.matches ? anchor.right : rect.left - 8) - pop.offsetWidth) + 'px';
         pop.style.top = Math.max(4, Math.min(narrow.matches ? anchor.bottom + 4 : rect.top, innerHeight - pop.offsetHeight - 4)) + 'px';
       }
       pop.ontoggle = render;

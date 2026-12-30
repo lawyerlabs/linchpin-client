@@ -144,6 +144,7 @@ record = """(async () => {
   const record = document.querySelector('.tool-strip [aria-controls=tool-record]');
   record.querySelector('span').textContent = 'Recording 04:21';
   record.dataset.recording = '';
+  record.dataset.started = '2026-01-04T15:15:00Z';
   document.body.dataset.captureBusy = 'true';
   stop.hidden = stop.disabled = false;
   let count = 0;
@@ -157,12 +158,13 @@ record = """(async () => {
   const box = trigger.getBoundingClientRect();
   const menu = pop.getBoundingClientRect();
   const anchored = !mobile || (box.height >= 44 && box.top < 20 && box.right >= innerWidth - 20 &&
-    trigger.textContent === 'Recording 04:21' && menu.top >= box.bottom && menu.right <= innerWidth);
+    trigger.textContent === '04:21' && trigger.querySelector('svg') && !trigger.textContent.includes('Started') && menu.top >= box.bottom && menu.right <= innerWidth);
   actions[0].click();
   const focus = document.activeElement === trigger;
   delete document.body.dataset.captureBusy;
   await wait();
-  return {idle, anchored, focus, exclusive:actions.length === 1, stopped:count === 1, independent:panel.hidden,
+  const metadata = pop.textContent.includes('Recording 04:21') && pop.textContent.includes('Started ');
+  return {idle, anchored, metadata, focus, exclusive:actions.length === 1, stopped:count === 1, independent:panel.hidden,
           cleared:trigger.hidden && !document.querySelector('.activity-overlay').offsetHeight};
 })()"""
 for width in (390, 1440):

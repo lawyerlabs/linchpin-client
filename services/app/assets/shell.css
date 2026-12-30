@@ -294,16 +294,20 @@ main:has(> .assistant-conversation) { padding: 0; }
  .tool-strip:not(:has(.strip-phone-tool)) { padding: 0; }
  .tool-strip [data-phone-label] { display: inline; }
  .tool-strip [aria-controls="tool-record"] span:not([data-phone-label]) { display: none; }
- .activity-overlay .activity-button[data-record] { color: var(--status-bad-fg); }
  .activity-overlay:has(.activity-button:not([hidden])) {
-   position: fixed; top: 0; right: env(safe-area-inset-right); max-width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
-   display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; padding: calc(4px + env(safe-area-inset-top)) 8px 4px;
+   position: fixed; top: calc(6px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right));
+   max-width: calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+   display: flex; flex-wrap: wrap; justify-content: flex-end; padding: 2px;
+   border: 1px solid var(--line-border); border-radius: var(--size-control-md); background: var(--surface-panel); box-shadow: var(--elevation-shadow);
  }
- .activity-overlay .activity-button {
-   width: auto; min-height: 44px; padding: 4px 10px; font-size: var(--type-label-size); font-variant-numeric: tabular-nums;
-   border: 1px solid var(--line-control-edge); border-radius: var(--radius-message); background: var(--surface-panel); box-shadow: var(--elevation-shadow);
+ .activity-overlay .activity-button:not([hidden]) {
+   display: inline-flex; align-items: center; gap: 6px; width: auto; min-width: 44px; min-height: 44px; padding: 4px 12px;
+   color: var(--text-normal); font-size: var(--type-label-size); font-variant-numeric: tabular-nums; border-radius: var(--size-control-md);
  }
+ .activity-overlay .activity-button .icon { display: block; }
+ .activity-overlay .activity-button[data-record] .icon { color: var(--status-bad-fg); }
  .activity-overlay .activity-button:hover { background: var(--state-hover); }
+ .activity-overlay .activity-button:has(+ :popover-open) { background: var(--state-selected); color: var(--text-on-selected); }
  .staff-shell { padding-top: var(--activity-height, 0px); }
  .staff-shell .product-taskbar { top: var(--activity-height, 0px); }
  .tool-panel { position: fixed; z-index: 3; inset: var(--activity-height, 0px) 0 4rem; height: auto; align-self: stretch; border: 0; }
@@ -845,6 +849,7 @@ select[data-combobox][hidden] { display: none; }
 .register-panel [role=alert]:empty { display: none; }
 .activity-overlay:not(:has(.activity-button:not([hidden]))), [data-phone-label] { display: none; }
 .activity-button { width: 100%; font-weight: 600; }
+.activity-button .icon { display: none; }
 .activity-controls { position: fixed; inset: auto; margin: 0; max-width: calc(100vw - 8px); padding: 12px; background: var(--surface-panel); color: var(--text-normal); border: 1px solid var(--line-control-edge); }
 .activity-controls p { margin: 0 0 8px; font-variant-numeric: tabular-nums; }
 .tool-strip .activity-controls button { width: auto; min-height: 44px; }
