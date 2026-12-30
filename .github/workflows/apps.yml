@@ -121,6 +121,9 @@ jobs:
       - name: Share browser modules
         if: steps.select.outputs.share == 'true'
         run: cargo check -p linchpin-share-workflow -p linchpin-share-viewer --target wasm32-unknown-unknown --locked
+      - name: Staff catalogue design rules
+        if: steps.select.outputs.linchpin-web == 'true'
+        run: cargo test --locked -p linchpin-app --lib --features catalog router::catalog::rules
       - name: Staff Share browser module
         if: steps.select.outputs.linchpin-web == 'true'
         env:
