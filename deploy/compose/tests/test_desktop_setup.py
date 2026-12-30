@@ -17,6 +17,87 @@ desktop_setup = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(desktop_setup)
 
 
+class LegalxMigrationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        previous = Path.cwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(folder.name)
+        self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
+        self.env = Path(".env")
+        self.original = ("COMPOSE_PROJECT_NAME=pilot\nCOMPOSE_FILE=compose.yaml:compose.desktop.yaml:compose.legalx.yaml\n"
+                         "LINCHPIN_LEGALX_IMAGE=local/legalx@sha256:" + "a" * 64 + "\nKEEP=unchanged\n")
+        self.env.write_text(self.original)
+        overlay = Path("compose.legalx.yaml")
+        overlay.write_bytes(Path(desktop_setup.__file__).with_name(overlay.name).read_bytes())
+        self.path = Path("data/plugins-config/plugins.json")
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"backends": {"firm.legalx": desktop_setup.backend_settings("legalx")},
+                                         "key_mounts": {"firm.legalx": "/instance/legalx-key"}}))
+        self.ids = {name: str(i) * 64 for i, name in enumerate(("plugins", "net", "legalx", "legalx-proxy"))}
+        self.networks = {"legalx": ["legalx", "legalx-proxy"], "legalx-ingress": ["net", "legalx-proxy"], "legalx-egress": ["legalx-proxy"]}
+        self.owner = "pilot"
+        self.enterContext(mock.patch("subprocess.check_output", side_effect=self.inspect))
+        self.run_command = self.enterContext(mock.patch("subprocess.run"))
+
+    def inspect(self, args, text):
+        if args[1:3] == ["compose", "config"]:
+            return "legalx abc\nlegalx-proxy abc"
+        if args[1:3] == ["compose", "ps"]:
+            return self.ids[args[-1]]
+        if args[1] == "inspect":
+            service = next(k for k, v in self.ids.items() if v == args[-1])
+            return json.dumps({"com.docker.compose.project": self.owner, "com.docker.compose.service": service,
+                               "com.docker.compose.project.working_dir": str(Path.cwd()), "com.docker.compose.config-hash": "abc"})
+        self.assertEqual(args[1:3], ["network", "inspect"])
+        name = args[-1].removeprefix("pilot_")
+        return json.dumps([{"Id": name + "-id", "Containers": {self.ids[k]: {} for k in self.networks[name]},
+                            "Labels": {"com.docker.compose.project": "pilot", "com.docker.compose.network": name}}])
+
+    def test_only_the_verified_resources_are_removed_after_confirmation(self):
+        def migrated(command, check):
+            if command[-1] == "init":
+                self.path.write_text(json.dumps({"hosted_legalx": True, "backends": {}}))
+
+        self.run_command.side_effect = migrated
+        with mock.patch("builtins.input", return_value="MIGRATE"):
+            desktop_setup.migrate_legalx()
+        self.assertEqual(Path(".env.before-legalx").read_text(), self.original)
+        self.assertEqual(self.env.read_text(), "COMPOSE_PROJECT_NAME=pilot\nCOMPOSE_FILE=compose.yaml:compose.desktop.yaml\nKEEP=unchanged\n")
+        self.assertEqual([call.args[0] for call in self.run_command.call_args_list], [
+            ["docker", "stop", self.ids["plugins"], self.ids["legalx"], self.ids["legalx-proxy"]],
+            ["docker", "compose", "run", "--rm", "init"],
+            ["docker", "rm", self.ids["legalx"], self.ids["legalx-proxy"]],
+            ["docker", "compose", "up", "-d"],
+            ["docker", "network", "rm", "legalx-id", "legalx-ingress-id", "legalx-egress-id"]])
+
+    def test_refuse_custom_settings_wrong_project_extra_endpoints_and_cancellation(self):
+        def refused(answer="MIGRATE"):
+            with mock.patch("builtins.input", return_value=answer), self.assertRaises(SystemExit):
+                desktop_setup.migrate_legalx()
+            self.run_command.assert_not_called()
+            self.assertEqual(self.env.read_text(), self.original)
+            self.assertFalse(Path(".env.before-legalx").exists())
+
+        refused("")
+        self.owner = "another"
+        refused()
+        self.owner = "pilot"
+        self.networks["legalx"].append("net")
+        refused()
+        self.networks["legalx"].pop()
+        self.path.write_text(self.path.read_text().replace("legalx-proxy", "other"))
+        refused()
+
+    def test_init_failure_keeps_the_rollback_settings_and_containers(self):
+        self.run_command.side_effect = [None, subprocess.CalledProcessError(1, "init")]
+        with mock.patch("builtins.input", return_value="MIGRATE"), self.assertRaises(subprocess.CalledProcessError):
+            desktop_setup.migrate_legalx()
+        self.assertEqual(Path(".env.before-legalx").read_text(), self.original)
+        self.assertEqual(self.run_command.call_count, 2)
+
+
 class DesktopNetworkTests(unittest.TestCase):
     def test_optional_legalx_networks_fit_beside_the_desktop_networks(self):
         root = Path(__file__).resolve().parent.parent
