@@ -76,3 +76,27 @@ for scheme in ("light", "dark"):
         if not checks or not all(checks.values()):
             raise SystemExit(f"{scheme} {width}px: {checks}")
         print(f"{scheme} {width}px passed")
+
+actions = """(() => {
+  const overflow = document.querySelector('[data-overflow]');
+  const summary = overflow.querySelector('summary');
+  summary.click();
+  const open = overflow.open;
+  overflow.querySelector('a').dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+  const centred = el => getComputedStyle(el).textAlign === 'center';
+  return {
+    menu: open && !overflow.open && document.activeElement === summary,
+    limit: overflow.parentNode.querySelectorAll(':scope > .row-action').length === 3,
+    headers: [...document.querySelectorAll('.data-table thead th,.list-table thead th')].every(centred),
+    values: [...document.querySelectorAll('.data-table td.data-number')].every(el => getComputedStyle(el).textAlign === 'end'),
+    labelled: [...overflow.parentNode.querySelectorAll('.row-action')].every(el => el.title && el.getAttribute('aria-label')),
+    fits: document.documentElement.scrollWidth <= innerWidth + 1,
+  };
+})()"""
+for scheme in ("light", "dark"):
+    for width in (390, 900, 1440):
+        url = f"{args.origin}/view/{scheme}/parts"
+        checks = json.loads(subprocess.check_output([args.blood, "eval", "--width", str(width), url, "--script", actions]))
+        if not checks or not all(checks.values()):
+            raise SystemExit(f"actions {scheme} {width}px: {checks}")
+        print(f"actions {scheme} {width}px passed")

@@ -101,7 +101,10 @@ fn list() -> String {
         let action = |which, words: &str, delete: &str| {
             format!("<a href=\"#\" class=\"row-action\"{delete} aria-label=\"{words} {name}\">{}</a>", action_label(which, words))
         };
-        let actions = action(Icon::Save, "Download", "") + &action(Icon::Bin, "Delete", " data-delete");
+        let actions = action(Icon::Draft, "Edit", "")
+            + &action(Icon::Save, "Download", "")
+            + &action(Icon::Clock, "History", "")
+            + &action(Icon::Bin, "Delete", " data-delete");
         vec![format!("<a href=\"#\">{name}</a><div>{below}</div>"), "Staff".to_owned(), state, detail.to_owned(), actions]
     };
     let rows = [

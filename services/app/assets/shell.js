@@ -15,6 +15,30 @@
   }
   enhanceChoices(document, makeButton);
   document.addEventListener('linchpin:row-added', event => enhanceChoices(event.target, makeButton));
+  function rowActions(root) {
+    root.querySelectorAll('td.cell-actions').forEach(cell => {
+      const actions = Array.from(cell.children).filter(el => el.matches('a, button, .row-edit, form:has(button:only-of-type)'));
+      cell.querySelectorAll('.row-action[aria-label]').forEach(el => { el.title = el.getAttribute('aria-label'); });
+      if (actions.length <= 3 || cell.querySelector('[data-overflow]')) return;
+      const more = document.createElement('details');
+      more.dataset.overflow = '';
+      const summary = document.createElement('summary');
+      summary.className = 'row-action';
+      summary.textContent = '⋯';
+      summary.title = 'More actions';
+      summary.setAttribute('aria-label', 'More actions for ' + cell.closest('tr').querySelector('th').firstChild.textContent.trim());
+      more.append(summary, ...actions.slice(3));
+      cell.append(more);
+      more.onkeydown = event => {
+        if (event.key === 'Escape' && more.open) {
+          event.stopPropagation();
+          more.open = false;
+          summary.focus();
+        }
+      };
+    });
+  }
+  rowActions(document);
   var dirty = new Set();
   var net = document.getElementById('net');
   var say = function (t) { net.textContent = t; };

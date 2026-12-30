@@ -397,7 +397,7 @@ button.row[aria-pressed="true"] { background: var(--state-selected); color: var(
 .link-settings input[type="checkbox"] { width: 1.25rem; height: 1.25rem; }
 .product-panel .section-name { margin: 24px 0 6px; color: var(--text-muted); font-size: .8125rem; font-weight: 600; }
 /* A status has an icon and words. The tint only repeats them. */
-.state { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 4px; background: var(--soft); font-size: var(--type-caption-size); font-weight: 600; line-height: 1.5; white-space: normal; }
+.state { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 6px; border-radius: 2rem; background: var(--soft); font-size: var(--type-caption-size); font-weight: 600; line-height: 1.5; white-space: normal; }
 .state .icon { width: .875rem; height: .875rem; stroke-width: 2; }
 .state[data-tone] { background: color-mix(in srgb, var(--tone) 12%, var(--surface-page)); color: var(--tone); }
 [data-tone="info"], .message { --tone: var(--status-info-fg); }
@@ -489,7 +489,7 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
 .data-table tbody th { z-index: 1; background: var(--surface-page); }
 .data-table thead th:first-child { z-index: 3; }
 .data-table tr > :not(:first-child) { white-space: nowrap; }
-.data-table .data-number { text-align: end; font-variant-numeric: tabular-nums; }
+.data-table td.data-number, .data-table tbody th.data-number, .data-table tfoot th.data-number { text-align: end; font-variant-numeric: tabular-nums; }
 .data-table .data-number input { text-align: inherit; font-variant-numeric: inherit; }
 .data-table td input { min-width: 9ch; }
 .data-scroll[data-more-left] tr > :first-child { box-shadow: 5px 0 6px -4px var(--line-control-edge); }
@@ -535,14 +535,14 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
    Below 50rem the details go under the name. Below 30rem each item is a block: the name, its facts, then its state,
    with the actions at the end as icons. */
 .table-scroll { container-type: inline-size; }
-.list-table .cell-actions { width: 1%; text-align: end; }
+.list-table .cell-actions { width: 1%; text-align: center; }
 .list-table td.cell-actions { white-space: nowrap; }
 /* The state of each item stands at the right edge, so that there is one place to look. */
-.list-table .cell-state, .compact-facts .list-table :is(th:last-child, .cell-fact) { text-align: end; }
+.compact-facts .list-table td.cell-fact { text-align: end; }
 .compact-facts .list-table .cell-fact { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .list-filter label:has(input[name="limit"]) { flex: 1 1 12rem; min-width: 0; max-width: 20rem; margin-bottom: 0; }
 .list-filter input[name="limit"] { display: block; width: 100%; }
-.list-table .cell-state .state { text-align: start; }
+
 /* "Edit" opens the fields of the item in the row below. */
 .row-edit { display: inline-block; }
 .row-edit > summary { cursor: pointer; list-style: none; }
@@ -578,7 +578,7 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   .list-table[aria-labelledby="saved-connections"] tbody .cell-state { text-align: start; }
   /* A question about the item needs the full width. */
   .list-table tbody .cell-actions:has(> p) { grid-area: auto / 1 / auto / -1; }
-  .list-table .action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
   .list-table .row-action:has(.action-label) { min-width: var(--size-button); justify-content: center; }
 }
 /* Facts: a name and its value, one below the other. */
@@ -807,3 +807,13 @@ select[data-combobox][hidden] { display: none; }
 [data-choices] > summary { display: flex; align-items: center; margin-inline-start: 0; }
 [data-selections]:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px; }
 [data-selections] .quiet-button { background: var(--soft); border-radius: 2rem; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+
+:is(.list-table, .data-table) thead th[scope], :is(.list-table, .data-table) thead th,
+:is(.list-table, .data-table) td:is(.cell-state, [data-date], :has(> time:only-child), :has(> input[type=checkbox]:only-child)) { text-align: center; }
+.cell-actions .row-action:has(.action-label) { min-width: var(--size-button); justify-content: center; }
+.cell-actions .action-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.cell-actions [data-overflow] { display: inline-block; vertical-align: middle; }
+[data-overflow] summary { list-style: none; cursor: pointer; }
+[data-overflow][open] { display: block; }
+[data-overflow] .action-label { position: static; width: auto; height: auto; clip-path: none; white-space: normal; }
+[data-overflow] > :not(summary) { display: flex; white-space: normal; }
