@@ -15,6 +15,7 @@ use tower::ServiceExt;
 
 mod ai;
 mod assistant;
+mod assistant_plugin;
 mod capture;
 mod chat;
 mod convert;

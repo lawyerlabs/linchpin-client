@@ -1,0 +1,450 @@
+//! Staff gateway for the optional, first-party Assistant right panel.
+use super::{AppState, AppTool, Button, Shell, exact_origin, host_ok, html, html_escape, identity, plugins, session_tag};
+use crate::{
+    assistant::chat_grant,
+    config::AssistantPluginConfig,
+    share::{HttpForward, Method, ShareForward, Upstream, is_loopback_origin},
+};
+use axum::{
+    Extension, Form, Router,
+    extract::{DefaultBodyLimit, Request, State, rejection::FormRejection},
+    http::{HeaderMap, HeaderValue, Method as HttpMethod, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use linchpin_auth_client::{Secret, entitlement::valid_installation_id};
+use linchpin_html::conversation::{composer, utterance};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::Mutex as AsyncMutex;
+
+const PANEL: &str = "/app/assistant/panel";
+const ACCESS: &str = "/staff/v1/apps/assistant";
+const MAX_QUESTION: usize = 2048;
+const MAX_ANSWER: usize = 8192;
+const MAX_TURNS: usize = 8;
+const MAX_SESSIONS: usize = 64;
+const TTL: Duration = Duration::from_secs(900);
+const TOOL: AppTool = AppTool {
+    id: "assistant",
+    label: "Assistant",
+    glyph: r#"<path d="M3 4h18v13H9l-6 4zM7 9h10M7 12h6"/>"#,
+    status: "",
+    phone_bar: false,
+    panel: r#"<section class="tool-panel" id="tool-assistant" data-tool="assistant" aria-label="Assistant" hidden>
+<div class="product-panel-heading"><h2 tabindex="-1">Assistant</h2></div>
+<iframe title="Assistant chat" loading="lazy" width="100%" height="730" src="/app/assistant/panel"></iframe></section>"#,
+};
+
+tokio::task_local! { static AVAILABLE: String; }
+
+type Sessions = Mutex<HashMap<String, (Instant, Arc<AsyncMutex<Thread>>)>>;
+
+pub struct AssistantGateway {
+    runtime: HttpForward,
+    credential_file: PathBuf,
+    sessions: Sessions,
+    workers: tokio::sync::Semaphore,
+}
+
+impl AssistantGateway {
+    pub fn configured(config: AssistantPluginConfig) -> Result<Arc<Self>, &'static str> {
+        if !is_loopback_origin(&config.origin) {
+            return Err("Assistant runtime origin must be loopback HTTP");
+        }
+        if !config.credential_file.is_absolute() || credential(&config.credential_file).is_none() {
+            return Err("Assistant gateway credential missing or invalid");
+        }
+        Ok(Arc::new(Self {
+            runtime: HttpForward::with_limit(&config.origin, (MAX_ANSWER * 6 + 1024) as u64),
+            credential_file: config.credential_file,
+            sessions: Mutex::default(),
+            workers: tokio::sync::Semaphore::new(4),
+        }))
+    }
+
+    fn thread(self: &Arc<Self>, session: &str, create: bool) -> Result<Arc<AsyncMutex<Thread>>, StatusCode> {
+        let mut sessions = self.sessions.lock().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let now = Instant::now();
+        sessions.retain(|_, (expiry, _)| *expiry > now);
+        if let Some((_, thread)) = sessions.get(session) {
+            return Ok(Arc::clone(thread));
+        }
+        if !create {
+            return Err(StatusCode::GONE);
+        }
+        if sessions.len() >= MAX_SESSIONS {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let thread = Arc::new(AsyncMutex::new(Thread::new(None)?));
+        let expires = now + TTL;
+        sessions.insert(session.to_owned(), (expires, Arc::clone(&thread)));
+        let gateway = Arc::downgrade(self);
+        let session = session.to_owned();
+        tokio::spawn(async move {
+            tokio::time::sleep_until(expires.into()).await;
+            if let Some(gateway) = gateway.upgrade()
+                && let Ok(mut sessions) = gateway.sessions.lock()
+                && sessions.get(&session).is_some_and(|(expiry, _)| *expiry == expires)
+            {
+                sessions.remove(&session);
+            }
+        });
+        Ok(thread)
+    }
+}
+
+fn credential(path: &Path) -> Option<Secret> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    let bytes = linchpin_sealed_store::read_capped(path, 65).ok()?;
+    let value = std::str::from_utf8(&bytes).ok()?;
+    let value = value.strip_suffix('\n').unwrap_or(value);
+    (value.len() == 64 && value.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))).then(|| Secret::from_string(value.into()))
+}
+
+fn opaque_id() -> Result<String, StatusCode> {
+    linchpin_sealed_store::new_id().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+#[derive(PartialEq, Eq)]
+struct Staff {
+    actor: String,
+    session: String,
+    shell_tag: String,
+}
+
+async fn admit(state: &AppState, headers: &HeaderMap) -> Result<Staff, StatusCode> {
+    let (token, actor, _) = identity(state, headers).await.map_err(|response| response.status())?;
+    if !valid_installation_id(&state.auth_installation_id) || actor.is_empty() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let plugins = state.plugins.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let staff = plugins.staff.as_ref().ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    if chat_grant(state, Secret::from_string(token.clone())).await != Some(true) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let request = Upstream {
+        method: Method::Get,
+        path: ACCESS.to_owned(),
+        content_type: "application/json",
+        bearer: String::new(),
+        headers: vec![],
+        body: Default::default(),
+    };
+    let reply = plugins::deliver(staff, &plugins.forward, &token, request).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    match reply.status {
+        204 if reply.body.is_empty() => {
+            let session = session_tag(&format!("assistant-gateway\0{}\0{actor}\0{token}", state.auth_installation_id));
+            Ok(Staff { actor, session, shell_tag: session_tag(&token) })
+        }
+        403 | 404 => Err(StatusCode::FORBIDDEN),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
+    Router::new().route(PANEL, get(open).post(send)).layer(DefaultBodyLimit::max(8192)).layer(Extension(gateway))
+}
+
+pub(super) fn placement(shell: &mut Shell, current: &str) {
+    let Ok(tag) = AVAILABLE.try_with(Clone::clone) else { return };
+    if shell.tag.as_ref() == Some(&tag) || current == "draft-item" && shell.tag.is_none() {
+        shell.tag = Some(tag);
+        shell.app_tools.push(TOOL);
+    }
+}
+
+pub(super) async fn menu(State((state, gateway)): State<(AppState, Arc<AssistantGateway>)>, request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if request.method() == HttpMethod::GET
+        && path.starts_with("/app/")
+        && !path.contains('.')
+        && !path.contains("/api/")
+        && path != PANEL
+        && host_ok(request.headers(), &state.expected_hostname)
+        && let Ok(Ok(staff)) = tokio::time::timeout(Duration::from_secs(2), admit(&state, request.headers())).await
+        && let Ok(Ok(true)) = tokio::time::timeout(Duration::from_secs(2), tokio::task::spawn_blocking(move || ready(&gateway))).await
+    {
+        return AVAILABLE.scope(staff.shell_tag, next.run(request)).await;
+    }
+    next.run(request).await
+}
+
+fn ready(gateway: &AssistantGateway) -> bool {
+    credential(&gateway.credential_file).is_some()
+        && gateway.runtime.forward(upstream(Method::Get, "/healthz", String::new(), vec![])).is_ok_and(|reply| reply.status == 204)
+}
+
+fn upstream(method: Method, path: &str, bearer: String, body: Vec<u8>) -> Upstream {
+    Upstream { method, path: path.to_owned(), content_type: "application/json", bearer, headers: vec![], body: body.into() }
+}
+
+struct Thread {
+    id: String,
+    request: String,
+    revision: u64,
+    turns: Vec<(String, String)>,
+    pending: Option<Question>,
+    source: Option<String>,
+}
+
+impl Thread {
+    fn new(source: Option<String>) -> Result<Self, StatusCode> {
+        Ok(Self { id: opaque_id()?, request: opaque_id()?, revision: 0, turns: Vec::new(), pending: None, source })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    thread: String,
+    request: String,
+    revision: u64,
+    source: String,
+    question: String,
+    action: Option<String>,
+}
+
+#[derive(PartialEq, Eq, Clone, Serialize)]
+struct Question {
+    source: String,
+    question: String,
+}
+
+#[derive(Serialize)]
+struct Run<'a> {
+    firm: &'a str,
+    staff: &'a str,
+    session: &'a str,
+    thread: &'a str,
+    request: &'a str,
+    revision: u64,
+    #[serde(flatten)]
+    question: &'a Question,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TurnReply {
+    revision: u64,
+    answer: Option<String>,
+    status: TurnStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TurnStatus {
+    Complete,
+    Insufficient,
+    Invalid,
+    Failed,
+}
+
+async fn open(State(state): State<AppState>, Extension(gateway): Extension<Arc<AssistantGateway>>, headers: HeaderMap) -> Response {
+    let result = async {
+        let staff = admit(&state, &headers).await?;
+        let thread = gateway.thread(&staff.session, true)?;
+        let thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
+        Ok(render(&thread, ""))
+    }
+    .await;
+    result.unwrap_or_else(refusal)
+}
+
+async fn send(
+    State(state): State<AppState>,
+    Extension(gateway): Extension<Arc<AssistantGateway>>,
+    headers: HeaderMap,
+    form: Result<Form<Submission>, FormRejection>,
+) -> Response {
+    let result = async {
+        if !exact_origin(&headers, &state.expected_hostname) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let staff = admit(&state, &headers).await?;
+        let Form(form) = form.map_err(|_| StatusCode::BAD_REQUEST)?;
+        let thread = gateway.thread(&staff.session, false)?;
+        let mut thread = thread.try_lock().map_err(|_| StatusCode::CONFLICT)?;
+        let notice = turn(&state, &gateway, &headers, &staff, &mut thread, form).await?;
+        Ok(render(&thread, notice))
+    }
+    .await;
+    result.unwrap_or_else(refusal)
+}
+
+async fn turn(
+    state: &AppState,
+    gateway: &Arc<AssistantGateway>,
+    headers: &HeaderMap,
+    staff: &Staff,
+    thread: &mut Thread,
+    form: Submission,
+) -> Result<&'static str, StatusCode> {
+    if form.thread != thread.id || form.request != thread.request || form.revision != thread.revision {
+        return Err(StatusCode::CONFLICT);
+    }
+    match form.action.as_deref() {
+        Some("clear") => {
+            *thread = Thread::new(None)?;
+            return Ok("Started a new temporary chat.");
+        }
+        Some("send") | None => {}
+        Some(_) => return Err(StatusCode::BAD_REQUEST),
+    }
+    let question = Question { source: form.source, question: form.question.trim().to_owned() };
+    if question.question.is_empty() || question.question.len() > MAX_QUESTION || !sources().any(|(id, _)| id == question.source) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    if thread.turns.len() >= MAX_TURNS {
+        return Err(StatusCode::GONE);
+    }
+    if thread.pending.as_ref().is_some_and(|pending| pending != &question) {
+        return Err(StatusCode::CONFLICT);
+    }
+    if thread.source.as_ref().is_some_and(|source| source != &question.source) {
+        *thread = Thread::new(Some(question.source.clone()))?;
+    } else {
+        thread.source = Some(question.source.clone());
+    }
+    let next_request = opaque_id()?;
+    let body = serde_json::to_vec(&Run {
+        firm: &state.auth_installation_id,
+        staff: &staff.actor,
+        session: &staff.session,
+        thread: &thread.id,
+        request: &thread.request,
+        revision: thread.revision,
+        question: &question,
+    })
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    thread.pending = Some(question.clone());
+    let remote = Arc::clone(gateway);
+    let reply = tokio::task::spawn_blocking(move || forward_turn(&remote, body)).await.unwrap_or(Err(StatusCode::SERVICE_UNAVAILABLE));
+    if admit(state, headers).await.as_ref() != Ok(staff) {
+        if let Ok(mut sessions) = gateway.sessions.lock() {
+            sessions.remove(&staff.session);
+        }
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(StatusCode::SERVICE_UNAVAILABLE) => return Ok("Assistant could not confirm the outcome. Try the same question again."),
+        Err(status) => return Err(status),
+    };
+    let notice = match (reply.status, reply.answer) {
+        (TurnStatus::Complete, Some(answer))
+            if Some(reply.revision) == thread.revision.checked_add(1)
+                && !answer.trim().is_empty()
+                && answer.len() <= MAX_ANSWER
+                && !answer.contains(&staff.session) =>
+        {
+            thread.turns.push((question.question, answer));
+            "Answer ready. Check the source before relying on it."
+        }
+        (TurnStatus::Insufficient, None) if reply.revision == thread.revision => "The selected sample does not support an answer.",
+        (TurnStatus::Invalid, None) if reply.revision == thread.revision => "Assistant could not verify the answer.",
+        (TurnStatus::Failed, None) if reply.revision == thread.revision => "Assistant could not complete the request.",
+        _ => return Err(StatusCode::BAD_GATEWAY),
+    };
+    thread.pending = None;
+    thread.request = next_request;
+    thread.revision = reply.revision;
+    Ok(notice)
+}
+
+fn forward_turn(gateway: &AssistantGateway, body: Vec<u8>) -> Result<TurnReply, StatusCode> {
+    let _worker = gateway.workers.try_acquire().map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let key = credential(&gateway.credential_file).ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let reply =
+        gateway.runtime.forward(upstream(Method::Post, "/v1/turn", key.expose().to_owned(), body)).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    match reply.status {
+        200 => {
+            let reply: TurnReply = serde_json::from_slice(&reply.body).map_err(|_| StatusCode::BAD_GATEWAY)?;
+            if reply.answer.as_ref().is_some_and(|answer| answer.contains(key.expose())) {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            Ok(reply)
+        }
+        403 => Err(StatusCode::FORBIDDEN),
+        409 => Err(StatusCode::CONFLICT),
+        _ => Err(StatusCode::SERVICE_UNAVAILABLE),
+    }
+}
+
+fn sources() -> impl Iterator<Item = (&'static str, &'static str)> {
+    super::chat::sample_options()
+}
+
+fn render(thread: &Thread, notice: &str) -> Response {
+    let turns: String = thread.turns.iter().map(|(question, answer)| utterance("You", question) + &utterance("Assistant", answer)).collect();
+    let notice = if notice.is_empty() { String::new() } else { format!("<p role=\"status\">{}</p>", html_escape(notice)) };
+    let clear = Button::quiet("Start new chat").sends("action", "clear").attr("formnovalidate", "");
+    let fields = format!(
+        "<input type=\"hidden\" name=\"thread\" value=\"{}\"><input type=\"hidden\" name=\"request\" value=\"{}\">\
+         <input type=\"hidden\" name=\"revision\" value=\"{}\">",
+        thread.id, thread.request, thread.revision
+    );
+    let controls = if thread.turns.len() == MAX_TURNS {
+        format!(
+            "<p>This temporary chat is full.</p><input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"
+        )
+    } else {
+        let selected = thread.source.as_deref();
+        let options: String = sources()
+            .map(|(id, label)| {
+                format!("<option value=\"{id}\"{}>{}</option>", if selected == Some(id) { " selected" } else { "" }, html_escape(label))
+            })
+            .collect();
+        let draft = thread.pending.as_ref().map_or("", |question| question.question.as_str());
+        let input = composer("question", "Question", draft, MAX_QUESTION, 4);
+        let send = Button::main("Send").sends("action", "send");
+        format!(
+            "<label for=\"assistant-source\">Sample source</label><select id=\"assistant-source\" name=\"source\">{options}</select>\
+             <p>Changing the sample starts a new chat.</p>{input}{send}{clear}"
+        )
+    };
+    let form = format!("<form method=\"post\" action=\"{PANEL}\">{fields}{controls}</form>");
+    frame(StatusCode::OK, &format!("<p>Use invented text only. This chat expires after 15 minutes.</p>{turns}{notice}{form}"))
+}
+
+fn refusal(status: StatusCode) -> Response {
+    let message = match status {
+        StatusCode::CONFLICT => "The chat changed or is busy. Reopen it before sending again.",
+        StatusCode::GONE => "The chat expired. Reopen Assistant to start again.",
+        StatusCode::BAD_REQUEST => "Choose a sample and enter a question.",
+        _ => "Check your session and Assistant access.",
+    };
+    frame(status, &format!("<h1>Assistant unavailable</h1><p>{message}</p><p><a href=\"{PANEL}\">Reopen Assistant</a></p>"))
+}
+
+fn frame(status: StatusCode, content: &str) -> Response {
+    let mut response = html(
+        status,
+        format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+             <title>Assistant</title><link rel=\"stylesheet\" href=\"/app/shell.css\"></head><body><main>{content}</main></body></html>"
+        ),
+    )
+    .into_response();
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'self'; script-src 'none'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"),
+    );
+    response
+}

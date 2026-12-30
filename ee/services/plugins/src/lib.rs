@@ -57,6 +57,7 @@ impl From<rusqlite::Error> for Failure {
 }
 
 pub const DRAFT_PACKAGE: &str = "linchpin.draft";
+pub const ASSISTANT_PACKAGE: &str = "linchpin.assistant";
 /// Trusted app-plugin public keys, compiled in. The operator key was created
 /// 2026-12-23; no signed manifest exists yet, so Draft stays unavailable
 /// until one ships and verifies against it.
@@ -77,6 +78,9 @@ pub trait Boundary: Send + Sync + 'static {
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)>;
     /// Shipped app manifest bytes and signature, if draft is configured.
     fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
+        None
+    }
+    fn assistant_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
         None
     }
     fn draft_configured(&self) -> bool {
@@ -165,36 +169,52 @@ impl Service {
             }
         }
         let service = Self { store, boundary: Box::new(boundary), vault, key_lock: std::sync::Mutex::new(()), app_keys };
-        if let Some((_, raw, digest)) = service.verified_draft_manifest() {
-            // Draft has no keys. Deleting on every start retries a delete that failed before.
-            let recorded = service.store.record_shipped(DRAFT_PACKAGE, &digest, &raw).and_then(|()| service.vault.delete_package(DRAFT_PACKAGE));
-            if let Err(error) = recorded {
-                eprintln!("record_shipped failed for {DRAFT_PACKAGE}: {error:?}");
+        for app in [AppPlugin::Draft, AppPlugin::Assistant] {
+            let package = app.package_id();
+            if let Some((_, raw, digest)) = service.verified_app_manifest(app) {
+                // Shipped apps have no plugin keys. Repeat cleanup after a failed start.
+                let recorded = service.store.record_shipped(package, &digest, &raw).and_then(|()| service.vault.delete_package(package));
+                if let Err(error) = recorded {
+                    eprintln!("record_shipped failed for {package}: {error:?}");
+                }
+            } else if app == AppPlugin::Draft && service.boundary.draft_shipped().is_some()
+                || app == AppPlugin::Assistant && service.boundary.assistant_shipped().is_some()
+            {
+                eprintln!("{package} unavailable: no trusted key verifies the manifest for this app");
             }
-        } else if service.boundary.draft_shipped().is_some() {
-            eprintln!("draft unavailable: no trusted key verifies the manifest");
         }
         Ok(service)
     }
 
-    fn is_draft(package: &str) -> bool {
+    fn is_shipped_app(package: &str) -> bool {
         AppPlugin::from_package_id(package).is_some()
     }
-    fn module_for(package: &str) -> ModuleId {
-        if Self::is_draft(package) { ModuleId::Draft } else { ModuleId::ExternalPlugins }
-    }
 
-    fn verified_draft_manifest(&self) -> Option<(AppManifest, Vec<u8>, String)> {
-        let (raw, signature) = self.boundary.draft_shipped()?;
+    fn verified_app_manifest(&self, app: AppPlugin) -> Option<(AppManifest, Vec<u8>, String)> {
+        let (raw, signature) = match app {
+            AppPlugin::Draft => self.boundary.draft_shipped(),
+            AppPlugin::Assistant => self.boundary.assistant_shipped(),
+        }?;
         let manifest = self.app_keys.iter().find_map(|key| AppManifest::verify(&raw, &signature, key).ok())?;
+        if manifest.app() != app {
+            return None;
+        }
         let digest = sha256_hex(&raw);
         Some((manifest, raw, digest))
+    }
+
+    fn app_install_gate(&self, app: AppPlugin) -> Outcome<()> {
+        match app {
+            AppPlugin::Draft => self.draft_receipt_gate(),
+            // The staff gateway verifies the existing Chat licence on use.
+            AppPlugin::Assistant => Ok(()),
+        }
     }
 
     /// Draft is usable only when configured, available, and a trusted key
     /// verifies the shipped manifest. Otherwise receipt routes stay refused.
     fn draft_usable(&self) -> bool {
-        self.boundary.draft_available() && self.verified_draft_manifest().is_some()
+        self.boundary.draft_available() && self.verified_app_manifest(AppPlugin::Draft).is_some()
     }
 
     fn manage(&self, bearer: &str, active: bool) -> Outcome<String> {
@@ -217,7 +237,8 @@ impl Service {
             Err(Failure::Inactive) => "expired",
             Err(_) => "unavailable",
         };
-        let apps = if self.boundary.draft_configured() {
+        let mut apps = Vec::new();
+        if self.boundary.draft_configured() {
             let activation = if !self.draft_usable() {
                 "unavailable"
             } else {
@@ -228,17 +249,18 @@ impl Service {
                     ReceiptState::Unverifiable => "unavailable",
                 }
             };
-            json!([{"package": DRAFT_PACKAGE, "activation": activation}])
-        } else {
-            json!([])
-        };
+            apps.push(json!({"package": DRAFT_PACKAGE, "activation": activation}));
+        }
+        if self.verified_app_manifest(AppPlugin::Assistant).is_some() {
+            apps.push(json!({"package": ASSISTANT_PACKAGE, "activation": "active"}));
+        }
         Ok(json!({"activation": activation, "packages": self.store.inventory()?, "apps": apps}))
     }
 
     fn package_detail(&self, bearer: &str, package: &str, digest: &str) -> Outcome<Value> {
         self.boundary.authenticate(bearer, PluginOperation::Inspect, Phase::Admission)?;
-        if Self::is_draft(package) {
-            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+        if let Some(app) = AppPlugin::from_package_id(package) {
+            let (manifest, raw, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
@@ -317,7 +339,7 @@ impl Service {
         };
         let mut access = false;
         if !self.store.changing(DRAFT_PACKAGE)?
-            && let Some((manifest, raw, shipped)) = self.verified_draft_manifest()
+            && let Some((manifest, raw, shipped)) = self.verified_app_manifest(AppPlugin::Draft)
         {
             match self.store.active(DRAFT_PACKAGE) {
                 Ok(install) if install.digest == shipped => match self.store.approval(DRAFT_PACKAGE, &install.digest) {
@@ -368,8 +390,11 @@ impl Service {
 
     fn upload(&self, bearer: &str, raw: &[u8]) -> Outcome<Value> {
         let actor = self.manage(bearer, true)?;
-        if serde_json::from_slice::<Value>(raw).ok().and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)).as_deref()
-            == Some(DRAFT_PACKAGE)
+        if serde_json::from_slice::<Value>(raw)
+            .ok()
+            .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
+            .as_deref()
+            .is_some_and(Self::is_shipped_app)
         {
             return Err(Failure::AppPluginNotAllowed);
         }
@@ -396,21 +421,21 @@ impl Service {
     }
 
     fn approve(&self, bearer: &str, package: &str, digest: &str, approval: &[u8]) -> Outcome<()> {
-        if Self::is_draft(package) {
+        if let Some(app) = AppPlugin::from_package_id(package) {
             let actor = self.manage(bearer, false)?;
             let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
             if actor != self.manage(bearer, false)? {
                 return Err(Failure::Denied);
             }
-            self.draft_receipt_gate()?;
-            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            self.app_install_gate(app)?;
+            let (manifest, raw, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
             check_app_approval(&manifest, &raw, approval).map_err(|_| Failure::NotReady)?;
             return self.store.approve(&actor, package, digest, approval);
         }
-        let actor = self.manage_module(bearer, Some(Self::module_for(package)))?;
+        let actor = self.manage(bearer, true)?;
         let manifest = self.store.manifest(package, digest)?;
         check_approval(&manifest, approval, self.boundary.destination(package)).map_err(|_| Failure::NotReady)?;
         self.store.approve(&actor, package, digest, approval)
@@ -419,12 +444,12 @@ impl Service {
     fn revoke(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
         // Allowed after licence expiry, like disable and uninstall.
         let actor = self.manage(bearer, false)?;
-        if Self::is_draft(package) {
+        if let Some(app) = AppPlugin::from_package_id(package) {
             let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
             if actor != self.manage(bearer, false)? {
                 return Err(Failure::Denied);
             }
-            let (_, _, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            let (_, _, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
@@ -436,16 +461,16 @@ impl Service {
     }
 
     fn enable(&self, bearer: &str, package: &str, digest: &str) -> Outcome<()> {
-        let actor = if Self::is_draft(package) { self.manage(bearer, false)? } else { self.manage_module(bearer, Some(Self::module_for(package)))? };
-        if Self::is_draft(package) {
+        let actor = self.manage(bearer, !Self::is_shipped_app(package))?;
+        if let Some(app) = AppPlugin::from_package_id(package) {
             let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
             if actor != self.manage(bearer, false)? {
                 return Err(Failure::Denied);
             }
             // Gate and install-state checks run under the lock, so a disable
             // or uninstall cannot slip in between them.
-            self.draft_receipt_gate()?;
-            let (manifest, raw, shipped) = self.verified_draft_manifest().ok_or(Failure::NotReady)?;
+            self.app_install_gate(app)?;
+            let (manifest, raw, shipped) = self.verified_app_manifest(app).ok_or(Failure::NotReady)?;
             if digest != shipped {
                 return Err(Failure::NotFound);
             }
@@ -471,7 +496,7 @@ impl Service {
     }
 
     fn stop(&self, bearer: &str, package: &str, remove: bool) -> Outcome<()> {
-        if !remove && !Self::is_draft(package) {
+        if !remove && !Self::is_shipped_app(package) {
             return self.store.stop(&self.manage(bearer, false)?, package, false);
         }
         let actor = self.manage(bearer, false)?;
@@ -493,7 +518,7 @@ impl Service {
 
     fn set_key(&self, bearer: &str, package: &str, secret: &str, value: &str) -> Outcome<()> {
         let actor = self.manage(bearer, true)?;
-        if Self::is_draft(package) {
+        if Self::is_shipped_app(package) {
             return Err(Failure::NotFound);
         }
         let _guard = self.key_lock.lock().map_err(|_| Failure::Unavailable)?;
@@ -553,7 +578,17 @@ impl Service {
     }
 
     fn grant(&self, bearer: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
-        let actor = if allow { self.manage_module(bearer, Some(Self::module_for(package)))? } else { self.manage(bearer, false)? };
+        let module = match AppPlugin::from_package_id(package) {
+            Some(AppPlugin::Draft) => Some(ModuleId::Draft),
+            Some(AppPlugin::Assistant) => None,
+            None => Some(ModuleId::ExternalPlugins),
+        };
+        let assistant = allow && package == ASSISTANT_PACKAGE;
+        let _guard = assistant.then(|| self.key_lock.lock().map_err(|_| Failure::Unavailable)).transpose()?;
+        let actor = self.manage_module(bearer, if allow { module } else { None })?;
+        if assistant {
+            self.active_assistant()?;
+        }
         if staff.len() != 32 || !staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }
@@ -564,6 +599,33 @@ impl Service {
         // Existing backends are supported before the host runner is integrated.
         let destination = self.boundary.destination(package).ok_or(Failure::NotReady)?;
         check_approval(raw, approval, Some(destination)).map_err(|_| Failure::NotReady)
+    }
+
+    /// Fixed admission for this first-party app. Form plugins never use it.
+    fn assistant_access(&self, bearer: &str) -> Outcome<()> {
+        let actor = self.boundary.authenticate(bearer, PluginOperation::List, Phase::Admission)?;
+        let epoch = self.assistant_grant(&actor)?;
+        self.recheck_staff(bearer, PluginOperation::List, &actor)?;
+        if self.assistant_grant(&actor)? != epoch {
+            return Err(Failure::Denied);
+        }
+        Ok(())
+    }
+
+    fn assistant_grant(&self, actor: &str) -> Outcome<i64> {
+        let epoch = self.active_assistant()?;
+        self.store.check_access(ASSISTANT_PACKAGE, actor, epoch)?;
+        Ok(epoch)
+    }
+
+    fn active_assistant(&self) -> Outcome<i64> {
+        let (manifest, raw, shipped) = self.verified_app_manifest(AppPlugin::Assistant).ok_or(Failure::NotReady)?;
+        let install = self.store.active(ASSISTANT_PACKAGE)?;
+        if self.store.changing(ASSISTANT_PACKAGE)? || install.digest != shipped || install.manifest != raw {
+            return Err(Failure::NotReady);
+        }
+        check_app_approval(&manifest, &raw, &install.approval).map_err(|_| Failure::NotReady)?;
+        Ok(install.epoch)
     }
 
     fn list(&self, bearer: &str) -> Outcome<Vec<Value>> {
@@ -583,7 +645,7 @@ impl Service {
         Ok(installs
             .into_iter()
             .filter_map(|(package, install)| {
-                if Self::is_draft(&package) {
+                if Self::is_shipped_app(&package) {
                     return None;
                 }
                 let manifest = self.approved(&package, &install.manifest, &install.approval).ok()?;
@@ -627,7 +689,7 @@ impl Service {
     }
 
     fn authorize_access(&self, package: &str, actor: &str) -> Outcome<(ActiveInstall, Manifest)> {
-        if Self::is_draft(package) {
+        if Self::is_shipped_app(package) {
             return Err(Failure::Denied);
         }
         self.boundary.require_active_module(ModuleId::ExternalPlugins)?;

@@ -49,6 +49,8 @@ pub struct Config {
     pub vault_key_file: Option<PathBuf>,
     #[serde(default)]
     pub draft: Option<DraftConfig>,
+    #[serde(default)]
+    assistant: Option<AssistantConfig>,
 }
 
 #[derive(Deserialize)]
@@ -58,6 +60,13 @@ pub struct DraftConfig {
     pub manifest_file: PathBuf,
     pub signature_file: PathBuf,
     pub access_credential_file: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantConfig {
+    manifest_file: PathBuf,
+    signature_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +84,7 @@ pub struct Runtime {
     receipt: crate::receipt::ReceiptFile,
     draft_receipt: Option<crate::receipt::ReceiptFile>,
     draft_shipped: Option<(Vec<u8>, [u8; 64])>,
+    assistant_shipped: Option<(Vec<u8>, [u8; 64])>,
     draft_credential: Option<[u8; 32]>,
     draft_available: bool,
     backends: BTreeMap<String, Backend>,
@@ -133,6 +143,7 @@ impl Runtime {
             Some(l) => (l.shipped.clone(), l.credential, l.available),
             None => (None, None, false),
         };
+        let assistant_shipped = config.assistant.as_ref().and_then(|assistant| load_shipped(&assistant.manifest_file, &assistant.signature_file));
         let trust = match config.auth_ca_file {
             Some(path) => Trust::private_roots(read_text(&path, WIRE_LIMIT)?.into_bytes()).map_err(|_| Failure::Invalid)?,
             None => Trust::Platform,
@@ -173,6 +184,7 @@ impl Runtime {
             receipt: crate::receipt::ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys),
             draft_receipt,
             draft_shipped,
+            assistant_shipped,
             draft_credential,
             draft_available,
             backends,
@@ -208,6 +220,9 @@ impl Boundary for Runtime {
 
     fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
         self.draft_shipped.clone()
+    }
+    fn assistant_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
+        self.assistant_shipped.clone()
     }
     fn draft_configured(&self) -> bool {
         self.draft_receipt.is_some()

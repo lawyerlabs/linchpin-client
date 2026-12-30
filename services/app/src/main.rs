@@ -329,6 +329,10 @@ fn serve() -> ExitCode {
         Ok(draft) => draft,
         Err(e) => return fail(&e),
     };
+    let assistant_gateway = match config.assistant_plugin.map(router::AssistantGateway::configured).transpose() {
+        Ok(gateway) => gateway,
+        Err(message) => return fail(message),
+    };
     let state = router::AppState {
         capture,
         bridge,
@@ -387,7 +391,7 @@ fn serve() -> ExitCode {
                 }
             });
         }
-        let app = router::routes_with_chat_pilot(state, std::env::var("LINCHPIN_CHAT_PILOT").as_deref() == Ok("1"));
+        let app = router::routes_with_assistant_gateway(state, std::env::var("LINCHPIN_CHAT_PILOT").as_deref() == Ok("1"), assistant_gateway);
         let listener = match tokio::net::TcpListener::bind(config.listen).await {
             Ok(l) => l,
             Err(e) => {

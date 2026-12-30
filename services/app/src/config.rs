@@ -64,6 +64,9 @@ pub struct Config {
     /// closed with `not_entitled` (ADR 0019).
     #[serde(default)]
     pub assistant: Option<AssistantConfig>,
+    /// Optional private runtime for the signed Assistant right panel.
+    #[serde(default)]
+    pub assistant_plugin: Option<AssistantPluginConfig>,
     /// External Plugins management. Without it, the pages say that it is not configured.
     #[serde(default)]
     pub plugins: Option<PluginsConfig>,
@@ -73,6 +76,13 @@ pub struct Config {
     /// Convert PDF and Word files to text on this host (ADR 0020). Without it, the menu does not show Convert.
     #[serde(default)]
     pub convert: Option<ConvertConfig>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantPluginConfig {
+    pub origin: String,
+    pub credential_file: PathBuf,
 }
 
 impl Config {

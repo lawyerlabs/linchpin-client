@@ -1,3 +1,4 @@
+mod assistant;
 mod backend_tls;
 mod draft;
 mod receipt;
@@ -55,6 +56,7 @@ struct Flags {
     draft_receipt_mode: AtomicUsize,
     /// Shipped draft manifest (raw, signature) injected by tests.
     draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
+    assistant_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
     draft_credential: Mutex<[u8; 32]>,
     draft_available: AtomicBool,
     /// A change that occurs at the last sign-in check, after the service read the data.
@@ -123,6 +125,9 @@ impl Boundary for Synthetic {
         if self.0.healthy.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
 
+    fn assistant_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
+        self.0.assistant_shipped.lock().unwrap().clone()
+    }
     fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
         self.0.draft_shipped.lock().unwrap().clone()
     }
