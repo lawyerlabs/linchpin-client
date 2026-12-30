@@ -152,7 +152,21 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
             PackageId::Finance | PackageId::Assistant => String::new(),
         })
         .collect();
-    let calls = package.connections.iter().map(|connection| {
+    let network = network_facts(package.id, &package.connections);
+    format!(
+        "<dt>State</dt><dd>{state}</dd><dt>Runs on</dt><dd>This firm's server</dd><dt>Download</dt><dd>At most {} MB</dd>{needed}\
+         {network}<dt>Package</dt><dd>{}</dd><dt>Digest</dt><dd><code>{digest}</code></dd>",
+        bytes.div_ceil(1_000_000),
+        package.id.id()
+    )
+}
+
+fn network_facts(id: PackageId, connections: &[Connection]) -> String {
+    if id == PackageId::Assistant {
+        return "<dt>Can reach</dt><dd>Only approved AI providers through the optional relay.</dd>\
+                <dt>Internet</dt><dd>Off by default. If the operator enables the relay, Assistant can send questions and excerpts to approved providers over HTTPS on port 443.</dd>".to_owned();
+    }
+    let calls = connections.iter().map(|connection| {
         match connection {
             Connection::Auth => "Sign-in, to check who opens it",
             Connection::Plugins => "The plugin service, to check the access and the licence",
@@ -160,13 +174,17 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
         }
         .to_owned()
     });
-    format!(
-        "<dt>State</dt><dd>{state}</dd><dt>Runs on</dt><dd>This firm's server</dd><dt>Download</dt><dd>At most {} MB</dd>{needed}\
-         <dt>Can reach</dt><dd>{}</dd><dt>Internet</dt><dd>No access</dd><dt>Package</dt><dd>{}</dd><dt>Digest</dt><dd><code>{digest}</code></dd>",
-        bytes.div_ceil(1_000_000),
-        list(calls),
-        package.id.id()
-    )
+    format!("<dt>Can reach</dt><dd>{}</dd><dt>Internet</dt><dd>No access</dd>", list(calls))
+}
+
+#[test]
+fn only_assistant_discloses_the_optional_provider_relay() {
+    let assistant = network_facts(PackageId::Assistant, &[]);
+    assert!(assistant.contains("Off by default") && assistant.contains("approved providers over HTTPS") && !assistant.contains("No access"));
+    for app in [PackageId::Finance, PackageId::Register] {
+        let facts = network_facts(app, &[]);
+        assert!(facts.contains("No access") && !facts.contains("relay"));
+    }
 }
 
 /// The review page of a version that the server has, but that is not the installed one.
