@@ -125,6 +125,57 @@ def data_table(page, touch):
     }"""), "sticky cells cover the focused input"
 
 
+def application_settings(page, origin, scheme, width, enlarged, pictures):
+    for application, links in (
+        ("assistant", {"Access": "#h-access", "Firm AI": "firm-ai"}),
+        ("research", {"Access": "plugin#h-access", "Keys": "plugin#h-keys", "Advanced": "plugin#h-state"}),
+    ):
+        case = f"application-{application}-{scheme}-{width}" + ("-large" if enlarged else "")
+        print("Checking", case)
+        url = f"{origin}/view/{scheme}/application-{application}"
+        assert page.goto(url).ok
+        if enlarged:
+            page.evaluate("document.documentElement.style.fontSize = '200%'")
+        page.evaluate("document.fonts.ready")
+        faults = page.evaluate(FAULTS, width < 1000)
+        assert not faults, (case, faults)
+        table = page.get_by_role("table", name="Overview")
+        expect(table).to_be_visible()
+        expect(table.get_by_role("link")).to_have_count(len(links))
+        assert table.evaluate("""table => {
+            const rows = [...table.tBodies[0].rows];
+            const edge = rows[0].querySelector('.state').getBoundingClientRect().right;
+            return rows.every(row => {
+                const state = row.querySelector('.state').getBoundingClientRect();
+                const value = row.querySelector('.cell-detail');
+                const detail = value.checkVisibility() ? value : row.querySelector('.narrow');
+                return detail.checkVisibility() && detail.getBoundingClientRect().right <= state.left + 1
+                    && Math.abs(state.right - edge) < 1;
+            });
+        }"""), "a setting lost its value or status alignment"
+        if width >= 1200 and not enlarged:
+            assert table.locator("tbody .cell-detail").first.is_visible()
+        if pictures:
+            page.screenshot(path=pictures / f"{case}.png")
+            (pictures / f"{case}.txt").write_text(page.locator("main").aria_snapshot(), encoding="utf-8")
+        table.locator("..").focus()
+        for label, href in links.items():
+            page.keyboard.press("Tab")
+            link = table.get_by_role("link", name=label, exact=True)
+            expect(link).to_be_focused()
+            expect(link).to_have_attribute("href", href)
+        if not enlarged:
+            for label, href in links.items():
+                table.get_by_role("link", name=label, exact=True).press("Enter")
+                target, _, fragment = href.partition("#")
+                expect(page).to_have_url(f"{origin}/view/{scheme}/{href}" if target else url + href)
+                if fragment:
+                    expect(page.locator(f"#{fragment}")).to_be_visible()
+                else:
+                    expect(page.get_by_role("heading", name=label, exact=True)).to_be_visible()
+                assert page.goto(url).ok
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chromium", required=True)
@@ -146,6 +197,13 @@ def main():
                     bad += len(faults)
                     if args.pictures:
                         page.screenshot(path=args.pictures / f"{screen}-{scheme}-{size}.png", full_page=True)
+            context.close()
+        for width in (1440, 390):
+            context = browser.new_context(viewport={"width": width, "height": 940}, has_touch=width < 1000, is_mobile=width < 1000)
+            page = context.new_page()
+            for scheme in ("light", "dark"):
+                for enlarged in (False, True):
+                    application_settings(page, args.origin, scheme, width, enlarged, args.pictures)
             context.close()
         for width, enlarged in [(1440, False), (900, False), (390, False), (390, True)]:
             touch = width < 1000
