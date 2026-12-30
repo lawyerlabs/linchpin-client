@@ -18,6 +18,7 @@ use linchpin_html::conversation::{composer, utterance};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 mod assistant_copies;
 mod matter;
+mod mcp;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -55,6 +56,7 @@ pub struct AssistantGateway {
     credential_file: PathBuf,
     saved_copies: bool,
     register: Option<Arc<matter::Register>>,
+    research: Option<Arc<mcp::Module>>,
     sessions: Sessions,
     workers: tokio::sync::Semaphore,
 }
@@ -76,6 +78,7 @@ impl AssistantGateway {
             credential_file: config.credential_file,
             saved_copies: config.saved_copies,
             register: None,
+            research: mcp::configured(),
             sessions: Mutex::default(),
             workers: tokio::sync::Semaphore::new(4),
         }))
@@ -208,7 +211,7 @@ async fn confirm_access(state: &AppState, headers: &HeaderMap, gateway: &Assista
 }
 
 pub(super) fn routes(gateway: Arc<AssistantGateway>) -> Router<AppState> {
-    let app = Router::new().route(PANEL, get(open).post(send));
+    let app = Router::new().route(PANEL, get(open).post(send)).merge(mcp::routes(gateway.research.clone()));
     let app = if gateway.saved_copies { app.route(assistant_copies::PATH, get(assistant_copies::open).post(assistant_copies::change)) } else { app };
     app.layer(DefaultBodyLimit::max(8192)).layer(Extension(gateway))
 }
@@ -549,6 +552,7 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
             .collect();
         format!("<details><summary>Review sample excerpts</summary><dl>{rows}</dl></details>")
     });
+    let research = if gateway.research.is_some() { format!(r#"<p><a href="{}">Search Research</a></p>"#, mcp::SEARCH) } else { String::new() };
     let matter = if gateway.register.is_some() { matter::controls(thread.matter.as_ref(), &fields) } else { String::new() };
     let copies = if gateway.saved_copies { assistant_copies::controls(thread) } else { String::new() };
     let expiry = if thread.deadline.is_some() {
@@ -556,7 +560,7 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     } else {
         "This temporary chat expires after 15 minutes."
     };
-    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{matter}{turns}{notice}{excerpts}{form}{copies}"))
+    frame(StatusCode::OK, &format!("<p>Use invented text only. {expiry}</p>{matter}{turns}{notice}{excerpts}{form}{copies}{research}"))
 }
 
 fn refusal(status: StatusCode) -> Response {

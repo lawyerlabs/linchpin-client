@@ -24,6 +24,8 @@ name = "catalog"
 required-features = ["catalog"]
 
 [dependencies]
+linchpin-mcp-client.workspace = true
+linchpin-mcp-http-transport.workspace = true
 linchpin-chat.workspace = true
 linchpin-html.workspace = true
 linchpin-stt = { workspace = true, features = ["candle", "webm"] }
@@ -58,7 +60,6 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "platf
 zeroize = { workspace = true }
 
 [dev-dependencies]
-linchpin-mcp-client.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile = "3"
