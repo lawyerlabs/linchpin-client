@@ -103,12 +103,18 @@ that is not in the catalog, and for a look that is not approved.
 
 ### Rows, lists and status
 
-- People, files and fields are plain rows, not cards. The name is first, and the detail is below it in small text.
+**One task, one row**
+
+Keep related labels, values, statuses and actions together in a single, horizontally aligned row.
+Use catalogue tables and consistent columns to support scanning and comparison. Reveal secondary controls only when needed.
+Stack elements only when space, readability or accessibility requires it.
+
+- People, files and fields are plain rows, not cards. Put the name first.
 - A list shows its count beside the title. The search box is above the list.
 - A status label has an icon and a word. The icon never replaces the word.
 - The whole row opens the item. The actions in the row stay separate.
-- On a tablet, a list shows the extra details under the name. A list never hides a column or an action past its edge.
-- On a phone, a row shows the name, then the details, then the status, with an icon for its action. The column titles are
+- When space is tight, move extra details below the name. A list never hides a column or an action past its edge.
+- When a phone needs a stacked layout, a row shows the name, then the details, then the status, with an icon for its action. The column titles are
   hidden from view, not from a screen reader.
 - Use a table to compare items that have the same facts, such as lawyers or people. Do not use one for a form, or for
   the facts of one thing.
