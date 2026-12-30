@@ -21,7 +21,7 @@ wording, own fields and rules. A new document is a new file. A test checks the c
 the fixture documents.
 
 [`firm-template/v1`](firm-template-v1.md) is a separate contract for the templates of one firm
-(proposed).
+(accepted design).
 
 ## Fields
 

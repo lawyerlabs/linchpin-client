@@ -1,6 +1,6 @@
 # `firm-template/v1`
 
-A template of one firm. [ADR 0026](../../../docs/adr/linchpin/0026-draft-app-plugin.md) proposes it;
+A template of one firm. [ADR 0026](../../../docs/adr/linchpin/0026-draft-app-plugin.md) accepts it;
 [the spec](../../../docs/specs/draft-firm-templates.md) gives the flow. The converter in
 `linchpin-ops` writes a package. The firm server reads it. Court templates (`court-template/v1`)
 are a different type, and none of their rules change.

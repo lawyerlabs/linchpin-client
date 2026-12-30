@@ -42,11 +42,10 @@ lets the Draft service get signed content from LegalX and keep a local copy. It 
 after the first release. Not built. The operator accepts this amendment by approving its
 PR.
 
-**Ninth amendment, proposed, not accepted:** 2026-12-29. Decision 8 would let a firm use
-its own Word documents as templates. A LawyerLabs hosted service would convert them and sign
-them. Decisions 1 and 5 would change to match. Only the package check and fill are built.
-Nothing in the text marked **Proposed** is a decision until the operator accepts it.
-[The spec](../../specs/draft-firm-templates.md) holds the detail.
+**Amended a ninth time:** accepted by the operator 2026-12-29. Decision 8 lets a firm use
+its own Word documents as templates. A LawyerLabs hosted service converts and signs them.
+Decisions 1 and 5 change to match. Only the package check and fill are built.
+[The spec](../../specs/draft-firm-templates.md) holds the detail and four open decisions.
 
 **Date:** 2026-12-22
 
@@ -108,7 +107,7 @@ Contracts are planned for the second release. These items are not in the first
 release: a hand-off to Sign, AI-written content, a live LegalX connection, access
 or grouping by matter, court e-filing, live co-editing and mobile editing.
 
-**Proposed:** after the first release, Draft also prepares any document of a firm, from a
+After the first release, Draft also prepares any document of a firm, from a
 firm template under decision 8. This includes a contract, such as a retainer. It includes no
 choice that switches a clause and no wording that AI writes.
 
@@ -197,7 +196,7 @@ client can also open the owner's other client files. Draft therefore cannot appl
 an ethical screen between matters. The link page must state this before an
 administrator confirms a link. Access by matter needs a later decision.
 
-**Proposed, for firm templates:**
+**For firm templates:**
 
 - An administrator chooses the staff who can publish templates. The default is nobody.
 - All staff with Draft access can use a published template. A template belongs to the firm,
@@ -369,7 +368,7 @@ Word after a download.
 - When this is built, the repository keeps only the synthetic test content. Until then
   the fixed copies are in `ee/`.
 
-**Firm templates (proposed, not accepted)**
+**Firm templates**
 
 This part does not change the rules above for Linchpin and LegalX content.
 
@@ -507,9 +506,9 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
 | False or changed content from LegalX | A signature with a separate key, a digest for each file, the contract rules, and no return to a lower release number. | Theft of the signing key. Keep it off the download server and rotate it with a Linchpin release. |
 | Content download shows data about the firm | The request holds only the firm key, the release number and the contract version. A proxy permits one host. | LegalX knows that the firm uses Draft, and when its stack checks. |
-| **Proposed:** a real client document leaves the firm | A document with placeholders only, a warning that stops the upload, and a confirmation | Software can miss a detail, above all in a picture or in free words. |
-| **Proposed:** a false or changed template package | An Ed25519 signature, a digest and the contract rules, checked on the firm server | Theft of the signing key. |
-| **Proposed:** firm wording at LawyerLabs | Delete after delivery, 24 hours at most. No client values are sent | LawyerLabs sees what the firm uploads. |
+| A real client document leaves the firm | A document with placeholders only, a warning that stops the upload, and a confirmation | Software can miss a detail, above all in a picture or in free words. |
+| A false or changed template package | An Ed25519 signature, a digest and the contract rules, checked on the firm server | Theft of the signing key. |
+| Firm wording at LawyerLabs | Delete after delivery, 24 hours at most. No client values are sent | LawyerLabs sees what the firm uploads. |
 | Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |
 
 ## Alternatives rejected
@@ -591,7 +590,7 @@ Draft can receive real client data only after all of these pass:
 13. The full flow passes in Microsoft Edge on Windows with synthetic data.
 
 Before staff use firm templates with real client data, the acceptance criteria of
-[the spec](../../specs/draft-firm-templates.md) must also pass (**proposed**).
+[the spec](../../specs/draft-firm-templates.md) must also pass.
 
 Before the Draft service gets content from LegalX, these must also pass:
 

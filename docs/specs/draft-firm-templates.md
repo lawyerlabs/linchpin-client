@@ -1,8 +1,8 @@
 # Firm templates in Draft
 
-**Status:** Proposed. Not accepted. Last updated 2026-12-29.
+**Status:** Accepted by the owner 2026-12-29. Four decisions at the end stay open.
 
-**Record:** the proposed ninth amendment to
+**Record:** the ninth amendment to
 [ADR 0026](../adr/linchpin/0026-draft-app-plugin.md).
 
 **Built:** the [package contract](../../linchpin/contracts/draft/firm-template-v1.md) and the code
