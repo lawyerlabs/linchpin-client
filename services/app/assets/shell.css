@@ -803,4 +803,4 @@ select[data-combobox][hidden] { display: none; }
 .list-filter > div:has([data-combobox]) { min-width: 0; max-width: min(100%, 36rem); }
 .list-filter [role=combobox] { width: 100%; }
 .list-table td:has([data-combobox]) { white-space: normal; overflow-wrap: anywhere; }
-[data-choices] > summary { display: flex; align-items: center; }
+[data-choices] > summary { display: flex; align-items: center; margin-inline-start: 0; }

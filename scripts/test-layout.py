@@ -40,6 +40,7 @@ layout = """(() => {
   rows[0].querySelector("input").click();
   const roles = new FormData(details.closest("form")).getAll("role");
   return {
+    summaryFits: innerWidth < 900 || details.querySelector("summary span").offsetHeight < 32,
     retained: rows.length === 1 && roles.join() === "read,edit" && details.querySelector("[data-count]").textContent === "2",
     pointer, filtered, chosen, cleared, closed: client.getAttribute("aria-expanded") === "false",
     contained: boxes.every(b => b.left >= row.left - 1 && b.right <= row.right + 1),
