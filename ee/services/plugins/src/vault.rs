@@ -228,6 +228,13 @@ impl FileKeyVault {
         Ok(())
     }
 
+    pub(crate) fn legalx_key(&self) -> Outcome<Option<linchpin_auth_client::Secret>> {
+        Ok(self
+            .read(&self.file(crate::LEGALX, MOUNT_SECRET))?
+            .filter(|key| crate::valid_firm_key(key))
+            .map(linchpin_auth_client::Secret::from_string))
+    }
+
     fn file(&self, package: &str, secret: &str) -> PathBuf {
         self.root.join(format!("{}-{}", sha256_hex(package.as_bytes()), sha256_hex(secret.as_bytes())))
     }

@@ -34,6 +34,8 @@ pub struct Config {
     receipt_file: PathBuf,
     /// Without a key, the service starts and refuses each receipt.
     receipt_keys: BTreeMap<String, String>,
+    #[serde(default)]
+    hosted_legalx: bool,
     backends: BTreeMap<String, BackendConfig>,
     /// Operator-owned directory bind-mounted read-only into only the
     /// operator-started CanLII container. The plugin service projects
@@ -87,6 +89,7 @@ pub struct Runtime {
     auth: PluginAdmission,
     receipt: ReceiptFile,
     apps: Vec<LoadedApp>,
+    hosted_legalx: Option<ureq::Agent>,
     backends: BTreeMap<String, Backend>,
 }
 
@@ -132,6 +135,8 @@ impl Runtime {
     pub fn new(config: Config) -> Outcome<Self> {
         if !config.listen.ip().is_loopback()
             || !valid_installation_id(&config.deployment_id)
+            || (config.hosted_legalx && config.backends.contains_key(crate::LEGALX))
+            || config.backends.values().any(|b| b.destination == crate::LEGALX_URL)
             || !config.backends.values().all(|backend| approved_url(&backend.destination).is_some())
             // A wrong package ID would leave the backend without a key.
             || !config.key_mounts.keys().all(|package| config.backends.contains_key(package))
@@ -169,7 +174,8 @@ impl Runtime {
                 Ok((package, Backend { destination: backend.destination, credential_file: backend.credential_file, http }))
             })
             .collect::<Outcome<_>>()?;
-        Ok(Self { auth, receipt: ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys), apps, backends })
+        let hosted_legalx = config.hosted_legalx.then(|| agent(None)).transpose()?;
+        Ok(Self { hosted_legalx, auth, receipt: ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys), apps, backends })
     }
 
     fn app_receipt(&self, module: ModuleId) -> Option<&ReceiptFile> {
@@ -216,10 +222,19 @@ impl Boundary for Runtime {
     }
 
     fn destination(&self, package: &str) -> Option<&str> {
+        if package == crate::LEGALX && self.hosted_legalx.is_some() {
+            return Some(crate::LEGALX_URL);
+        }
         self.backends.get(package).map(|backend| backend.destination.as_str())
     }
 
     fn healthy(&self, package: &str) -> Outcome<()> {
+        if package == crate::LEGALX
+            && let Some(http) = &self.hosted_legalx
+        {
+            let reply = http.get("https://plugins.linchpinpractice.com/legalx/healthz").call().map_err(|_| Failure::Unavailable)?;
+            return if reply.status().as_u16() == 200 { Ok(()) } else { Err(Failure::NotReady) };
+        }
         let backend = self.backend(package)?;
         let mut url = approved_url(&backend.destination).ok_or(Failure::NotReady)?;
         url.set_path("/healthz");
@@ -232,31 +247,38 @@ impl Boundary for Runtime {
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         let backend = self.backend(package)?;
         let token = credential(&backend.credential_file)?;
-        let mut reply = backend
-            .http
-            .post(&backend.destination)
-            .config()
-            .timeout_global(Some(Duration::from_secs(25)))
-            .build()
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {}", token.expose()))
-            .send(raw)
-            .map_err(|_| Failure::Unavailable)?;
-        if !reply
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.split(';').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json")))
-        {
-            return Err(Failure::Unavailable);
-        }
-        let status = reply.status().as_u16();
-        let body = reply.body_mut().with_config().limit(WIRE_LIMIT as u64 + 1).read_to_vec().map_err(|_| Failure::Unavailable)?;
-        if body.len() > WIRE_LIMIT {
-            return Err(Failure::Unavailable);
-        }
-        Ok((status, body))
+        send(&backend.http, &backend.destination, &token, raw)
     }
+
+    fn post_legalx(&self, key: &Secret, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+        send(self.hosted_legalx.as_ref().ok_or(Failure::NotReady)?, crate::LEGALX_URL, key, raw)
+    }
+}
+
+fn send(http: &ureq::Agent, destination: &str, token: &Secret, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+    let mut reply = http
+        .post(destination)
+        .config()
+        .timeout_global(Some(Duration::from_secs(25)))
+        .build()
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", token.expose()))
+        .send(raw)
+        .map_err(|_| Failure::Unavailable)?;
+    if !reply
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(';').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json")))
+    {
+        return Err(Failure::Unavailable);
+    }
+    let status = reply.status().as_u16();
+    let body = reply.body_mut().with_config().limit(WIRE_LIMIT as u64 + 1).read_to_vec().map_err(|_| Failure::Unavailable)?;
+    if body.len() > WIRE_LIMIT {
+        return Err(Failure::Unavailable);
+    }
+    Ok((status, body))
 }
 
 /// With a CA file, the agent trusts only the CAs in it.

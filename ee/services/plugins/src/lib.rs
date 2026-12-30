@@ -29,6 +29,15 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 use store::{ActiveInstall, Confirmation, Store};
 
+const LEGALX: &str = "firm.legalx";
+const LEGALX_URL: &str = "https://plugins.linchpinpractice.com/legalx/v2/action";
+// Only the reviewed four read operations may use the firm's credential.
+const LEGALX_DIGEST: &str = "4fc91c7e0239729f910cfc6c94c2b2d8a948484ac9c9985944caafb445a66312";
+
+fn valid_firm_key(key: &str) -> bool {
+    key.strip_prefix("lxf_").is_some_and(|s| s.len() == 43 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+}
+
 pub const WIRE_LIMIT: usize = 64 * 1024;
 pub const ASSISTANT_PACKAGE: &str = "linchpin.assistant";
 
@@ -75,6 +84,9 @@ pub trait Boundary: Send + Sync + 'static {
     fn destination(&self, package: &str) -> Option<&str>;
     fn healthy(&self, package: &str) -> Outcome<()>;
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)>;
+    fn post_legalx(&self, _key: &linchpin_auth_client::Secret, _raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+        Err(Failure::NotReady)
+    }
     /// What this server has for an app plugin. `None`: it is not configured.
     fn app(&self, _app: AppPlugin) -> Option<AppState> {
         None
@@ -508,7 +520,7 @@ impl Service {
         }
         let actor = self.manage_module(bearer, Some(Self::module_for(package)?))?;
         let manifest = self.store.manifest(package, digest)?;
-        check_approval(&manifest, approval, self.boundary.destination(package)).map_err(|_| Failure::NotReady)?;
+        self.approved(package, &manifest, approval)?;
         self.store.approve(&actor, package, digest, approval)
     }
 
@@ -601,6 +613,9 @@ impl Service {
             return Err(Failure::NotFound);
         }
         vault::validate_value(value)?;
+        if self.hosted(package) && (secret != vault::MOUNT_SECRET || !valid_firm_key(value)) {
+            return Err(Failure::Invalid);
+        }
         self.store.begin_key_change(&actor, package, secret, "key_set_requested")?;
         self.vault.set(package, secret, value)?;
         self.store.finish_key_change(&actor, package, secret, "key_set")
@@ -633,7 +648,7 @@ impl Service {
             .map(|(id, _)| {
                 let status = if self.store.key_changing(package, &id)? {
                     "incomplete"
-                } else if self.vault.has(package, &id)? {
+                } else if self.key_present(package, &id)? {
                     "configured"
                 } else {
                     "missing"
@@ -666,8 +681,14 @@ impl Service {
         self.store.publisher(&actor, package, staff, allow)
     }
 
+    fn hosted(&self, package: &str) -> bool {
+        package == LEGALX && self.boundary.destination(package) == Some(LEGALX_URL)
+    }
+
     fn approved(&self, package: &str, raw: &[u8], approval: &[u8]) -> Outcome<Manifest> {
-        // Existing backends are supported before the host runner is integrated.
+        if self.hosted(package) && sha256_hex(raw) != LEGALX_DIGEST {
+            return Err(Failure::NotReady);
+        }
         let destination = self.boundary.destination(package).ok_or(Failure::NotReady)?;
         check_approval(raw, approval, Some(destination)).map_err(|_| Failure::NotReady)
     }
@@ -758,14 +779,19 @@ impl Service {
         Ok(context)
     }
 
-    /// Every required key is saved and no key change is unfinished.
-    /// Presence only: the key itself never enters dispatch; delivery is a runner contract.
+    fn key_present(&self, package: &str, id: &str) -> Outcome<bool> {
+        if self.hosted(package) && id == vault::MOUNT_SECRET {
+            return Ok(self.vault.legalx_key()?.is_some());
+        }
+        self.vault.has(package, id)
+    }
+
     fn keys_ready(&self, package: &str, manifest: &Manifest) -> Outcome<bool> {
         if self.store.changing(package)? {
             return Ok(false);
         }
         for (id, required) in vault::secret_ids(manifest) {
-            if required && !self.vault.has(package, &id)? {
+            if required && !self.key_present(package, &id)? {
                 return Ok(false);
             }
         }
@@ -857,6 +883,9 @@ impl Service {
         }
         self.boundary.require_active_module(ModuleId::ExternalPlugins)?;
         let confirmation = if action.effect() == Effect::Write { Some(ctx.confirmation.ok_or(Failure::Rejected)?) } else { None };
+        // Snapshot the key with the epoch check, without holding the lock during HTTPS.
+        let guard = self.hosted(ctx.package).then(|| self.key_lock.lock().map_err(|_| Failure::Unavailable)).transpose()?;
+        let key = if guard.is_some() { Some(self.vault.legalx_key()?.ok_or(Failure::SetupRequired)?) } else { None };
         self.store.begin_dispatch(
             &Confirmation {
                 actor: ctx.actor,
@@ -867,11 +896,24 @@ impl Service {
             },
             confirmation,
         )?;
+        drop(guard);
         let lost = || match incomplete_outcome(action.effect()) {
             linchpin_plugin_contract::wire::IncompleteOutcome::NoResult => Failure::Unavailable,
             linchpin_plugin_contract::wire::IncompleteOutcome::Unknown => Failure::OutcomeUnknown,
         };
-        let (status, body) = self.boundary.post(ctx.package, ctx.raw).map_err(|_| lost())?;
+        let (status, body) = if let Some(key) = key {
+            let (status, body) = self.boundary.post_legalx(&key, ctx.raw).map_err(|_| lost())?;
+            if matches!(status, 401 | 403) {
+                return Err(Failure::SetupRequired);
+            }
+            let value: Value = serde_json::from_slice(&body).map_err(|_| lost())?;
+            if value.to_string().contains(key.expose()) {
+                return Err(lost());
+            }
+            (status, body)
+        } else {
+            self.boundary.post(ctx.package, ctx.raw).map_err(|_| lost())?
+        };
         let reply = parse_response(status, &body, action.result(), action.operation(), ctx.manifest.link_hosts()).map_err(|_| lost())?;
         self.disclose(ctx).map_err(|error| if action.effect() == Effect::Write { Failure::OutcomeUnknown } else { error })?;
         Ok((status, reply))
