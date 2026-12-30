@@ -305,3 +305,45 @@ checks = json.loads(subprocess.check_output([args.blood, "eval", args.origin + "
 if not checks or not all(checks.values()):
     raise SystemExit(f"entity choices and background requests: {checks}")
 print("entity choices and background requests passed")
+
+# Navigate with a changed server grant. Retain an allowed open panel but drop
+# its entry, quick controls and editor when the next shell revokes access.
+grants = """(async () => {
+  const html = await (await fetch(location.href)).text();
+  const view = new DOMParser().parseFromString(html, 'text/html');
+  const granted = view.documentElement.outerHTML;
+  view.querySelector('.strip-phone-tool').remove();
+  view.getElementById('tool-record').remove();
+  let permitted = true;
+  window.fetch = async (_, options) => options?.headers?.['X-Linchpin-Navigation'] !== '1' ? new Response('') :
+    new Response(permitted ? granted : view.documentElement.outerHTML,
+    {headers:{'X-Linchpin-Session-Tag':'catalog'}});
+  const go = async path => {
+    document.querySelector('.app-rail a[href="' + path + '"]').click();
+    for (let n = 0; n < 30 && location.pathname !== path; n++)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    if (location.pathname !== path) throw Error('navigation failed ' + path);
+  };
+  const entry = '.tool-strip [aria-controls=tool-record]';
+  const panel = document.getElementById('tool-record');
+  document.querySelector(entry).click();
+  await go('/app/search');
+  const kept = panel.isConnected && panel.hidden === (innerWidth <= 700);
+  permitted = false;
+  await go('/app/settings');
+  const removed = !panel.isConnected && !document.querySelector(entry) &&
+    !document.querySelector('.activity-button[data-record]') && !document.querySelector('main').inert;
+  permitted = true;
+  await go('/app/search');
+  const button = document.querySelector(entry);
+  button?.click();
+  const restored = document.querySelectorAll(entry).length === 1 &&
+    document.querySelectorAll('.activity-button[data-record]').length === 1 &&
+    document.getElementById('tool-record')?.hidden === false;
+  return {kept, removed, restored};
+})()"""
+for width in (390, 1440):
+    checks = json.loads(subprocess.check_output([args.blood, "eval", "--width", str(width), args.origin + "/view/light/sign", "--script", grants]))
+    if not checks or not all(checks.values()):
+        raise SystemExit(f"tool grants {width}px: {checks}")
+    print(f"tool grants {width}px passed")

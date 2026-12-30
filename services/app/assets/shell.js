@@ -1039,10 +1039,16 @@
       open: function (panel) { if (panel.hidden) { setTool(panel, true, false); } },
       refreshAppTools: function (view) {
         var group = strip.querySelector('.strip-app-tools');
-        var next = Array.from(view.querySelectorAll('.staff-shell > .tool-strip .strip-desktop-tool'));
+        var next = Array.from(view.querySelectorAll('.staff-shell > .tool-strip .strip-app-tools > li'));
         var ids = new Set(next.map(function (item) { return item.firstElementChild.getAttribute('aria-controls'); }));
         panels = panels.filter(function (panel) {
-          if (panel.id === 'tool-record' || ids.has(panel.id)) { return true; }
+          if (ids.has(panel.id)) { return true; }
+          if (panel.id === 'tool-record' && endRecording) {
+            endRecording();
+            endRecording = null;
+          }
+          panel.querySelectorAll('form').forEach(form => dirty.delete(form));
+          delete panel.dataset.turn;
           group.querySelector('[aria-controls="' + panel.id + '"]').closest('li').remove();
           panel.dispatchEvent(new Event('tool-removed'));
           panel.remove();
@@ -1051,6 +1057,7 @@
         next.forEach(function (item) {
           var id = item.firstElementChild.getAttribute('aria-controls');
           var existing = panels.find(function (panel) { return panel.id === id; });
+          if (existing && id === 'tool-record') return;
           if (existing && !existing.dataset.toolSource) {
             refreshClocks(group.querySelector('[aria-controls="' + id + '"]'), item);
             refreshClocks(existing, view.getElementById(id));
@@ -1061,9 +1068,12 @@
           }
           var panel = document.importNode(view.getElementById(id), true);
           strip.before(panel);
-          group.append(document.importNode(item, true));
+          const entry = document.importNode(item, true);
+          if (id === 'tool-record') group.prepend(entry);
+          else group.append(entry);
           panels.push(panel);
           mountPanel(panel);
+          if (id === 'tool-record') recordTool();
         });
         startClocks();
       },
@@ -1716,6 +1726,7 @@
     var tool = document.getElementById('tool-record');
     if (!tool || !toolStrip) { return; }
     import('/app/capture/tool.js').then(function (module) {
+      if (!tool.isConnected) return;
       endRecording = module.mountRecorder(tool, {
         button: document.querySelector('.tool-strip [aria-controls="tool-record"]'),
         open: function (id) { toolStrip.showPage(); openTranscript(id); },
@@ -2125,6 +2136,7 @@
         var next = view.querySelector('.staff-shell > #main');
         var nextRail = view.querySelector('.app-rail');
         if (!next || !nextRail) { throw new Error('unavailable'); }
+        const recordingRevoked = document.body.dataset.captureBusy && !view.getElementById('tool-record');
         var saved = retained.get(path);
         var app = {'/app/sign': 'Sign', '/app/share': 'Share', '/app/convert': 'Convert'}[path];
         var boot = !saved && app && next.querySelector('script[src="' + path + '/boot.js"]');
@@ -2155,7 +2167,7 @@
           catch (_) { bootFailed(app); return; }
         }
         showUnfinished();
-        say('');
+        say(recordingRevoked ? 'Access to Record changed. Recording stopped. The last part may not have been saved.' : '');
         main.focus();
       } catch (_) {
         if (!push && !swapped) { history.replaceState(null, '', current); }
