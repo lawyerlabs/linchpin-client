@@ -879,6 +879,11 @@ struct Detail {
 }
 
 impl Detail {
+    fn hosted_legalx(&self) -> bool {
+        matches!(&self.manifest, Shown::Plugin(m) if m.id() == "firm.legalx")
+            && self.destination.as_deref() == Some("https://plugins.linchpinpractice.com/legalx/v2/action")
+    }
+
     fn secrets(&self) -> &[linchpin_plugin_contract::manifest::Secret] {
         let Shown::Plugin(manifest) = &self.manifest else { return &[] };
         match manifest.backend() {
@@ -1534,8 +1539,11 @@ impl Review {
     }
 
     /// The destination that an approval can name, or why there is none. An app has no destination.
-    fn approvable(&self) -> Result<&str, &'static str> {
+    fn approvable(&self, digest: &str) -> Result<&str, &'static str> {
         let Shown::Plugin(manifest) = &self.detail.manifest else { return Ok("") };
+        if self.detail.hosted_legalx() && !super::research::approved(manifest.id(), digest) {
+            return Err("This version cannot use the LegalX server. Choose the current LegalX version in Available.");
+        }
         if matches!(manifest.backend(), Backend::Container { .. }) {
             return Err("This version needs a container. This server cannot run plugin containers yet, so you cannot approve it.");
         }
@@ -1597,7 +1605,9 @@ fn key_fields(detail: &Detail, saved: &[Key]) -> String {
         .filter(|secret| !configured(&secret.id))
         .map(|secret| {
             let id = &secret.id;
-            let note = if secret.required {
+            let note = if detail.hosted_legalx() {
+                "Enter your firm’s LegalX key starting with lxf_. You can add it later. Staff need this key to search."
+            } else if secret.required {
                 "Staff cannot use the plugin without this key. You can also add it after the install."
             } else {
                 "Optional. You can also add it after the install."
@@ -1713,7 +1723,12 @@ async fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review
             } else {
                 ""
             };
-            format!("{placement}{}", plugin_about(detail, manifest))
+            let hosting = if detail.hosted_legalx() {
+                "<dt>Runs on</dt><dd>LegalX server. Each lookup sends the search fields and your firm’s saved key to this destination. Approval keeps existing keys and staff access.</dd>"
+            } else {
+                ""
+            };
+            format!("{placement}{hosting}{}", plugin_about(detail, manifest))
         }
         Shown::App(_) => review.app.map_or(String::new(), app_about),
     };
@@ -1722,7 +1737,7 @@ async fn review_body(admin: &Admin, package: &str, digest: &str, review: &Review
     } else if !review.can_change || (detail.approval_current && detail.state == InstallState::Ready) {
         String::new()
     } else {
-        match review.approvable() {
+        match review.approvable(digest) {
             Err(reason) => Message::info(reason).to_string(),
             Ok(destination) => install_form(admin, package, digest, review, destination).await,
         }
@@ -1825,7 +1840,7 @@ async fn install(
     if review.detail.uninstall_pending {
         return Err(admin.stop(StatusCode::CONFLICT, UNINSTALL_PENDING));
     }
-    if review.approvable() != Ok(form.destination.as_str()) {
+    if review.approvable(&digest) != Ok(form.destination.as_str()) {
         let body = format!(
             "{}{}",
             alert("The destination changed after you opened the review. Nothing was approved. Review this version again."),
