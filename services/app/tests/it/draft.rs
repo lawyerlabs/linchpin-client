@@ -115,6 +115,13 @@ impl ShareForward for Wire {
                 (200, json!({"id": body["id"], "state": "preparing"}))
             } else if request.path.ends_with("/templates/conversions/accept") {
                 (200, json!({"id": "11111111111111111111111111111111", "cleanup_pending": true}))
+            } else if request.path.ends_with("/templates/conversions/message") {
+                (409, json!({"error": {"code": "revision_conflict", "message": "Read the latest fields."}}))
+            } else if request.path.ends_with("/templates/conversions/read") {
+                let state = if body["id"].as_str().is_some_and(|id| id.ends_with('2')) { "accepted" } else { "ready" };
+                (200, json!({"id": body["id"], "state": state, "revision": 2, "proposed_by": "model", "table": {"groups": [], "left_as_text": []}}))
+            } else if request.path.ends_with("/templates/publish") {
+                (409, json!({"error": {"code": "conflict"}}))
             } else if request.path.ends_with("/templates/read") {
                 let manifest: Value =
                     serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
@@ -259,6 +266,33 @@ async fn conversion_screening_is_text_and_cleanup_retry_keeps_the_choice() {
     assert_eq!(hidden(accepted.text(), "id"), id);
     assert_eq!(hidden(accepted.text(), "revision"), "2");
     assert_eq!(hidden(accepted.text(), "keep_blanks_as_text"), "yes");
+}
+
+#[tokio::test]
+async fn template_conflicts_keep_the_correction_and_offer_current_publish_choices() {
+    let desk = Desk::new(true);
+    desk.world().firm_conversion = true;
+    desk.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+    let id = "11111111111111111111111111111111";
+    let previous = "22222222222222222222222222222222";
+    let stale = desk.post("/app/draft/templates/publish", &[("id", id), ("replaces", previous)]).await;
+    stale.says(409, "selected previous version changed");
+    assert!(stale.text().contains("Publish as") && !stale.text().contains("already published"));
+    assert_eq!(desk.calls("templates/publish")[0]["replaces"], previous);
+
+    let conversion = "11111111-1111-1111-1111-111111111111";
+    let text = "\nMove <synthetic>\nto Client";
+    let conflict = desk.post("/app/draft/templates/conversion/message", &[("id", conversion), ("revision", "1"), ("text", text)]).await;
+    conflict.says(409, "Read current fields");
+    assert!(!conflict.text().contains("<synthetic>"));
+    assert!(conflict.text().contains("&#10;"));
+    let current = desk.post("/app/draft/templates/conversion/read", &[("id", conversion), ("text", text)]).await;
+    current.says(200, "Move &lt;synthetic&gt;\nto Client");
+    assert_eq!(hidden(current.text(), "revision"), "2");
+    assert_eq!(desk.calls("conversions/message").len(), 1, "reading does not resend the correction");
+    let accepted = desk.post("/app/draft/templates/conversion/read", &[("id", "11111111-1111-1111-1111-111111111112"), ("text", text)]).await;
+    accepted.says(200, "This correction was not sent");
+    accepted.says(200, "Move &lt;synthetic&gt;\nto Client");
 }
 
 /// A small editor bundle.
@@ -1174,6 +1208,10 @@ async fn serve_the_browser_test() {
             "licence-expired" => world.plugin = EXPIRED,
             "licence-active" => world.plugin = ACTIVE,
             "template-publisher" => world.plugin = Some(PluginAccess { access: true, licence_active: true, templates: true }),
+            "template-conflicts" => {
+                world.plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+                world.firm_conversion = true;
+            }
             "no-access" => world.plugin = NO_ACCESS,
             _ => return StatusCode::NOT_FOUND,
         }

@@ -340,13 +340,22 @@ pub(super) async fn publish(State(s): State<AppState>, headers: HeaderMap, Form(
     if replaces.is_some_and(|id| !super::valid_id(id)) {
         return Err(staff.bad());
     }
-    let mut request = json!({"caller": staff.person, "id": body.id});
+    let mut request = json!({"caller": staff.person, "id": &body.id});
     if let Some(replaces) = replaces {
         request["replaces"] = json!(replaces);
     }
     match staff.call::<Value>("templates/publish", request).await {
         Ok(_) => list_page(&staff, StatusCode::OK, &note("The template is published.")).await,
-        Err(fail) if fail.is("conflict") => list_page(&staff, StatusCode::CONFLICT, &alert("This template is already published.")).await,
+        Err(fail) if fail.is("conflict") => {
+            let mut page = review_page(
+                &staff,
+                &body.id,
+                &alert("The template or selected previous version changed. Review the current choices before publishing."),
+            )
+            .await?;
+            *page.status_mut() = StatusCode::CONFLICT;
+            Ok(page)
+        }
         Err(fail) => Err(staff.fail(&fail)),
     }
 }

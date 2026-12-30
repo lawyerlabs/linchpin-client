@@ -94,7 +94,7 @@ pub(crate) async fn upload(State(s): State<AppState>, headers: HeaderMap, mut bo
     let file = fields.get("docx").filter(|b| !b.is_empty() && b.len() <= 10 * 1024 * 1024).ok_or_else(|| staff.bad())?;
     let request = json!({"caller": staff.person, "id": id, "name": name, "docx": STANDARD.encode(file), "confirmed": true});
     match staff.call::<Value>("templates/conversions/upload", request).await {
-        Ok(conversion) => show(&staff, id, &conversion, ""),
+        Ok(conversion) => show(&staff, id, &conversion, "", ""),
         Err(fail) => {
             let (status, said) = error(&staff, &fail);
             let retry = if fail.unsure() {
@@ -125,7 +125,12 @@ fn form_start(action: &str, id: &str, revision: Option<u64>) -> String {
     format!("<form method=\"post\" action=\"{BASE}/{action}\">{}{revision}", hidden("id", id))
 }
 
-fn show(staff: &Staff, id: &str, conversion: &Value, said: &str) -> Page {
+fn carry_correction(text: &str) -> String {
+    let text = html_escape(text).replace('\r', "&#13;").replace('\n', "&#10;");
+    format!("<input type=\"hidden\" name=\"text\" value=\"{text}\">")
+}
+
+fn show(staff: &Staff, id: &str, conversion: &Value, said: &str, correction: &str) -> Page {
     if conversion["id"].as_str() != Some(id) {
         return Err(staff.fail(&Fail::Unexpected));
     }
@@ -144,11 +149,18 @@ fn show(staff: &Staff, id: &str, conversion: &Value, said: &str) -> Page {
     if let Some(message) = conversion["error"]["message"].as_str() {
         main += &alert(message);
     }
+    if !correction.is_empty() && matches!(state, "accepted" | "failed") {
+        main += &format!(
+            "<p>This correction was not sent. Copy it if you need it.</p><p><label for=\"saved-correction\">Your correction</label><textarea id=\"saved-correction\" readonly>\n{}</textarea></p>",
+            html_escape(correction)
+        );
+    }
     match state {
         "preparing" => {
             main += &format!(
-                "<p>LawyerLabs is preparing your template.</p>{}<p>{}</p></form>",
+                "<p>LawyerLabs is preparing your template.</p>{}{}<p>{}</p></form>",
                 form_start("read", id, None),
+                carry_correction(correction),
                 Button::soft("Check status").submit()
             );
         }
@@ -213,8 +225,9 @@ fn show(staff: &Staff, id: &str, conversion: &Value, said: &str) -> Page {
             main += "</section><section class=\"product-panel product-tools\" data-starts-open data-product-tabs=\"template-assistant\" aria-label=\"Template assistant\"><h2>Template assistant</h2><details open data-product-tab><summary>Corrections</summary>";
             if state == "ready" {
                 main += &format!(
-                    "{}<p><label for=\"correction\">Correct the fields</label><textarea id=\"correction\" name=\"text\" maxlength=\"1000\" required></textarea></p><p>{}</p></form>",
+                    "{}<p><label for=\"correction\">Correct the fields</label><textarea id=\"correction\" name=\"text\" maxlength=\"1000\" required>\n{}</textarea></p><p>{}</p></form>",
                     form_start("message", id, Some(revision)),
+                    html_escape(correction),
                     Button::soft("Send correction").submit()
                 );
             }
@@ -241,13 +254,22 @@ fn show(staff: &Staff, id: &str, conversion: &Value, said: &str) -> Page {
 pub(crate) async fn read(State(s): State<AppState>, headers: HeaderMap, Form(body): Form<FormData>) -> Page {
     let staff = publisher(&s, &headers, true).await?;
     let id = check(&staff, &body)?;
+    let correction = body.text.as_deref().unwrap_or_default();
+    if correction.chars().count() > 1000 {
+        return Err(staff.bad());
+    }
     match staff.call::<Value>("templates/conversions/read", json!({"caller": staff.person, "id": id})).await {
-        Ok(value) => show(&staff, id, &value, ""),
+        Ok(value) => show(&staff, id, &value, "", correction),
         Err(fail) => {
             let (status, said) = error(&staff, &fail);
             Ok(staff.respond(
                 status,
-                &format!("<h1>Prepare template</h1>{said}{}<p>{}</p></form>", form_start("read", id, None), Button::soft("Retry status").submit()),
+                &format!(
+                    "<h1>Prepare template</h1>{said}{}{}<p>{}</p></form>",
+                    form_start("read", id, None),
+                    carry_correction(correction),
+                    Button::soft("Retry status").submit()
+                ),
             ))
         }
     }
@@ -259,14 +281,14 @@ pub(crate) async fn message(State(s): State<AppState>, headers: HeaderMap, Form(
     let revision = body.revision.ok_or_else(|| staff.bad())?;
     let text = body.text.as_deref().filter(|s| !s.trim().is_empty() && s.chars().count() <= 1000).ok_or_else(|| staff.bad())?;
     match staff.call::<Value>("templates/conversions/message", json!({"caller": staff.person, "id": id, "revision": revision, "text": text})).await {
-        Ok(value) => show(&staff, id, &value, ""),
+        Ok(value) => show(&staff, id, &value, "", ""),
         Err(fail) => {
             let (status, said) = error(&staff, &fail);
             let retry = if fail.is("revision_conflict") {
-                format!("{}<p>{}</p></form>", form_start("read", id, None), Button::soft("Read current fields").submit())
+                format!("{}{}<p>{}</p></form>", form_start("read", id, None), carry_correction(text), Button::soft("Read current fields").submit())
             } else {
                 format!(
-                    "{}<p><label for=\"correction\">Correction</label><textarea id=\"correction\" name=\"text\" maxlength=\"1000\" required>{}</textarea></p><p>{}</p></form>",
+                    "{}<p><label for=\"correction\">Correction</label><textarea id=\"correction\" name=\"text\" maxlength=\"1000\" required>\n{}</textarea></p><p>{}</p></form>",
                     form_start("message", id, Some(revision)),
                     html_escape(text),
                     Button::soft("Retry correction").submit()
