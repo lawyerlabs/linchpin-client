@@ -198,6 +198,18 @@ async fn find_link(
     Ok(links.into_iter().find(|link| link.caller_id == caller_id))
 }
 
+/// An enabled sender must still belong to an active member of this firm.
+pub(super) async fn has_sender(s: &AppState, token: &str, members: &[Member]) -> Option<bool> {
+    let share = s.share_management.clone()?;
+    let session = Secret::from_string(token.to_owned());
+    let senders = share_call(move || share.senders(session)).await.ok()?;
+    Some(senders.iter().any(|sender| {
+        sender.linked
+            && sender.disabled_at.is_none()
+            && members.iter().any(|person| person.active && Some(person.id.as_str()) == sender.auth_user_id.as_deref())
+    }))
+}
+
 async fn owned_sender(
     share: Arc<dyn ShareManagement>,
     token: &str,

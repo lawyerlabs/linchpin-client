@@ -18,7 +18,7 @@ enum Status {
     Done,
     NotSetUp,
     Attention,
-    /// This page cannot tell. It shows no label.
+    Configured,
     Unknown,
 }
 
@@ -28,7 +28,8 @@ impl Status {
             Self::Done => state_html("Done", Icon::Check, Tone::Good),
             Self::NotSetUp => state_html("Not set up", Icon::Clock, Tone::Plain),
             Self::Attention => state_html("Needs attention", Icon::Warn, Tone::Warn),
-            Self::Unknown => String::new(),
+            Self::Configured => state_html("Configured", Icon::Info, Tone::Info),
+            Self::Unknown => state_html("Unavailable", Icon::Warn, Tone::Warn),
         }
     }
     fn set(configured: bool) -> Self {
@@ -55,37 +56,74 @@ impl Step {
     }
 }
 
-/// Whether the firm has its name and its address. `None` when that cannot be read.
-pub(super) async fn firm_done(s: &AppState) -> Option<bool> {
-    let (name, address) = firm_parts(s).await?;
-    Some(name && address)
+impl Status {
+    fn complete(self) -> bool {
+        matches!(self, Self::Done | Self::Configured)
+    }
 }
 
-async fn firm_parts(s: &AppState) -> Option<(bool, bool)> {
-    let store = s.firm_settings.clone()?;
-    let firm = tokio::task::spawn_blocking(move || store.read()).await.ok()?.ok()?;
-    Some((firm.firm_name.is_some(), firm.firm_address.is_some()))
+struct Progress {
+    firm: Status,
+    email: Status,
+    people: Status,
+    sharing: Status,
+}
+
+impl Progress {
+    fn steps(&self) -> [(&'static str, &'static str, Status); 4] {
+        [
+            ("/app/admin/firm", "Firm details", self.firm),
+            ("/app/admin/email", "Email", self.email),
+            ("/app/admin/people", "People", self.people),
+            ("/app/admin/sharing", "Sharing", self.sharing),
+        ]
+    }
+
+    fn done(&self) -> usize {
+        self.steps().iter().filter(|(_, _, status)| status.complete()).count()
+    }
 }
 
 async fn firm_status(s: &AppState) -> Status {
-    match firm_parts(s).await {
-        Some((true, true)) => Status::Done,
-        Some((false, false)) => Status::NotSetUp,
-        None if s.firm_settings.is_none() => Status::NotSetUp,
-        _ => Status::Attention,
+    let Some(store) = s.firm_settings.clone() else { return Status::NotSetUp };
+    match tokio::task::spawn_blocking(move || store.read()).await {
+        Ok(Ok(firm)) => match (firm.firm_name, firm.firm_address) {
+            (Some(_), Some(_)) => Status::Done,
+            (None, None) => Status::NotSetUp,
+            _ => Status::Attention,
+        },
+        _ => Status::Unknown,
     }
-}
-
-/// Whether firm mail is on, and Auth reports no fault with it.
-pub(super) async fn email_done(s: &AppState) -> bool {
-    s.mail_on() && email_status(true, read_mail_status(s).await.as_ref()) == Status::Done
 }
 
 fn email_status(mail_on: bool, mail: Option<&MailStatus>) -> Status {
-    match mail {
-        Some(mail) if mail_on && (!mail.worker_running || mail.last_failure_at > mail.last_success_at) => Status::Attention,
-        _ => Status::set(mail_on),
+    if !mail_on {
+        return Status::NotSetUp;
     }
+    match mail {
+        None => Status::Unknown,
+        Some(m) if !m.worker_running || m.last_failure_at > m.last_success_at => Status::Attention,
+        Some(m) if m.last_success_at.is_none() => Status::Configured,
+        Some(_) => Status::Done,
+    }
+}
+
+async fn progress(s: &AppState, token: &str, mail: Option<&MailStatus>, members: Option<&[linchpin_auth_client::members::Member]>) -> Progress {
+    let people = members.map_or(Status::Unknown, |list| Status::set(list.iter().filter(|m| m.active).count() > 1));
+    let sharing = match members {
+        _ if s.share_management.is_none() => Status::NotSetUp,
+        Some(list) => people::has_sender(s, token, list).await.map_or(Status::Unknown, Status::set),
+        None => Status::Unknown,
+    };
+    Progress { firm: firm_status(s).await, email: email_status(s.mail_on(), mail), people, sharing }
+}
+
+pub(super) async fn next(s: &AppState, token: &str) -> String {
+    let (mail, members) = tokio::join!(read_mail_status(s), people::members(s, token));
+    let progress = progress(s, token, mail.as_ref(), members.as_deref()).await;
+    let steps = progress.steps();
+    let Some((href, label, _)) = steps.iter().find(|(_, _, status)| !status.complete()) else { return String::new() };
+    format!(r#"<p class="setup-next">Setup: {} of {} done. Next: <a href="{href}">{label}</a></p>"#, progress.done(), steps.len())
 }
 
 /// The page with a different firm form, for a save that did not work.
@@ -98,17 +136,23 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
         Some(form) => form,
         None => firm_details::saved_form(s, From::Onboarding).await,
     };
-    let (firm, mail, members) = tokio::join!(firm_status(s), read_mail_status(s), people::members(s, token));
+    let (mail, members) = tokio::join!(read_mail_status(s), people::members(s, token));
+    let progress = progress(s, token, mail.as_ref(), members.as_deref()).await;
     let mail_on = s.mail_on();
-    let email = email_status(mail_on, mail.as_ref());
-    let (people_status, team) = match &members {
-        Some(members) => (Status::set(members.iter().filter(|member| member.active).count() > 1), people::summary(s, members).await),
-        None => (Status::Attention, Message::warn("Linchpin cannot read the list of people. Try again later.").to_string()),
+    let people_status = progress.people;
+    let team = match &members {
+        Some(members) => people::summary(s, members).await,
+        None => Message::warn("Linchpin cannot read the list of people. Try again later.").to_string(),
     };
     let alone = if people_status == Status::Done { "" } else { "<p>If you work alone, skip this step.</p>" };
     let steps = [
-        Step { id: "firm", title: "Firm details", status: firm, body: firm_form },
-        Step { id: "email", title: "Email", status: email, body: sign_in_email_warning(mail.as_ref()) + &mail_setting_html(s, mail.as_ref()) },
+        Step { id: "firm", title: "Firm details", status: progress.firm, body: firm_form },
+        Step {
+            id: "email",
+            title: "Email",
+            status: progress.email,
+            body: sign_in_email_warning(mail.as_ref()) + &mail_setting_html(s, mail.as_ref()),
+        },
         Step {
             id: "people",
             title: "People",
@@ -118,7 +162,7 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
         Step {
             id: "sharing",
             title: "Sharing",
-            status: Status::set(s.share_management.is_some()),
+            status: progress.sharing,
             body: if s.share_management.is_some() {
                 format!(
                     "<p>Each person who shares files must be a Share sender. Start with your own account.</p>\
@@ -150,9 +194,9 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
             body: link("/app/admin/recording", "Open Recording", "Staff record meetings, and this server makes the transcripts."),
         },
     ];
-    let done = steps.iter().filter(|step| step.status == Status::Done).count();
+    let done = progress.done();
     // One step is open: the one that the person used, or the first one with work to do.
-    let open = open.or_else(|| steps.iter().find(|step| step.status != Status::Done).map(|step| step.id));
+    let open = open.or_else(|| steps.iter().find(|step| !step.status.complete()).map(|step| step.id));
     let list = |steps: &[Step]| -> String { steps.iter().map(|step| step.html(open == Some(step.id))).collect() };
     let main = format!(
         "<h1>Get started with Linchpin</h1>{note}\

@@ -742,7 +742,10 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
                 let (tag, rest) = step.split_once("<summary><span class=\"grow\">").unwrap();
                 let (title, rest) = rest.split_once("</span>").unwrap();
                 let state = rest.split_once("</summary>").unwrap().0;
-                let state = ["Done", "Not set up", "Needs attention"].into_iter().find(|name| state.contains(name)).unwrap_or_default();
+                let state = ["Done", "Not set up", "Needs attention", "Unavailable", "Configured"]
+                    .into_iter()
+                    .find(|name| state.contains(name))
+                    .unwrap_or_default();
                 (title.to_owned(), state.to_owned(), tag.contains(" open"))
             })
             .collect()
@@ -753,7 +756,7 @@ async fn onboarding_requires_an_admin_session_and_lists_setup_destinations() {
         [
             row("Firm details", "Not set up", true),
             row("Email", "Not set up", false),
-            row("People", "Needs attention", false),
+            row("People", "Unavailable", false),
             row("Sharing", "Not set up", false)
         ]
     );
@@ -4744,6 +4747,21 @@ mod people {
         assert!(body.contains("Auth is not reachable"));
     }
 
+    /// An administrator session, with this worker state, last failure and last success.
+    struct Mail(bool, Option<i64>, Option<i64>);
+    impl Exchange for Mail {
+        fn exchange(&self, _: Secret) -> AuthResult<()> {
+            Ok(())
+        }
+        fn exchange_identity(&self, _: Secret) -> AuthResult<(String, bool)> {
+            Ok((ADMIN_ID.to_owned(), true))
+        }
+        fn mail_status(&self) -> AuthResult<MailStatus> {
+            let Self(worker_running, last_failure_at, last_success_at) = *self;
+            Ok(MailStatus { worker_running, failed: 0, last_failure_at, last_success_at, last_failure_kind: None })
+        }
+    }
+
     #[tokio::test]
     async fn home_names_the_next_setup_step_for_administrators_only() {
         let fake = Arc::new(Fake::default());
@@ -4769,14 +4787,27 @@ mod people {
         std::fs::write(&mail, r#"{"executable":"/usr/sbin/sendmail"}"#).unwrap();
         std::fs::set_permissions(&mail, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         app.mail = Some(Arc::new(linchpin_sendmail::FirmMail::sign(linchpin_sendmail::MailSource::File(mail))));
+        assert!(home(app.clone()).await.contains(&next(2, "/app/admin/email", "Email")));
+        app.bridge = Arc::new(Mail(true, None, Some(1)));
         let body = home(app.clone()).await;
         assert!(body.contains(&next(3, "/app/admin/people", "People")), "{body}");
-        // People that cannot be read are not counted, and Home does not send anyone there.
+        // Unknown membership also makes sender readiness unknown.
         *fake.list_fails.lock().unwrap() = true;
-        assert!(!home(app.clone()).await.contains("Setup:"));
+        assert!(home(app.clone()).await.contains(&next(2, "/app/admin/people", "People")));
         *fake.list_fails.lock().unwrap() = false;
         *fake.extra_member.lock().unwrap() = true;
-        assert!(!home(app).await.contains("Setup:"), "a complete setup shows no step");
+        assert!(!home(app.clone()).await.contains("Setup:"), "a complete setup shows no step");
+        for unavailable in [false, true] {
+            app.share_management = Some(Arc::new(FakeShare { unavailable, disabled: Mutex::new(true), ..Default::default() }));
+            assert!(home(app.clone()).await.contains(&next(3, "/app/admin/sharing", "Sharing")));
+            let (_, start) = send(app.clone(), call("GET", "/app/admin/onboarding", "", None)).await;
+            assert!(start.contains("3 of 4 steps done"));
+            assert!(start.split_once("id=\"step-sharing\"").unwrap().1.split_once("</summary>").unwrap().0.contains(if unavailable {
+                "Unavailable"
+            } else {
+                "Not set up"
+            }));
+        }
 
         let calls = fake.calls().len();
         let staff = state_with_share(false, &fake, share);
@@ -4786,20 +4817,6 @@ mod people {
 
     #[tokio::test]
     async fn home_and_get_started_agree_about_email() {
-        /// An administrator session, with this worker state, last failure and last success.
-        struct Mail(bool, Option<i64>, Option<i64>);
-        impl Exchange for Mail {
-            fn exchange(&self, _: Secret) -> AuthResult<()> {
-                Ok(())
-            }
-            fn exchange_identity(&self, _: Secret) -> AuthResult<(String, bool)> {
-                Ok((ADMIN_ID.to_owned(), true))
-            }
-            fn mail_status(&self) -> AuthResult<MailStatus> {
-                let Self(worker_running, last_failure_at, last_success_at) = *self;
-                Ok(MailStatus { worker_running, failed: 0, last_failure_at, last_success_at, last_failure_kind: None })
-            }
-        }
         let fake = Arc::new(Fake { extra_member: Mutex::new(true), ..Default::default() });
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(linchpin_app::firm_settings::FirmSettingsStore::open(&dir.path().join("firm")).unwrap());

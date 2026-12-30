@@ -582,26 +582,6 @@ async fn public(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::
 
 // ── session pages ────────────────────────────────────────────────────────────
 
-/// The next step of the setup checklist, for administrators. Empty when no step is left. A step
-/// that cannot be read is not counted and is never named as the next one.
-async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
-    let session = Secret::from_string(token.to_owned());
-    let people = match s.members.clone() {
-        Some(members) => tokio::task::spawn_blocking(move || members.list(&session).ok()).await.ok().flatten(),
-        None => None,
-    };
-    let items = settings_items(s, firm);
-    let steps = [
-        (items.firm, onboarding::firm_done(s).await),
-        (items.email, Some(onboarding::email_done(s).await)),
-        (items.people, people.map(|people| people.iter().filter(|person| person.active).count() > 1)),
-        (items.sharing, Some(s.share_management.is_some())),
-    ];
-    let done = steps.iter().filter(|(_, done)| *done == Some(true)).count();
-    let Some(((href, label, _), _)) = steps.iter().find(|(_, done)| *done == Some(false)) else { return String::new() };
-    format!("<p class=\"setup-next\">Setup: {done} of {} done. Next: <a href=\"{href}\">{label}</a></p>", steps.len())
-}
-
 async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, user, is_admin) = match identity(&s, &headers).await {
         Ok(identity) => identity,
@@ -635,7 +615,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
     let search = search::search_box("", "");
-    let setup = if is_admin { setup_next(&s, &shell.firm, &token).await } else { String::new() };
+    let setup = if is_admin { onboarding::next(&s, &token).await } else { String::new() };
     let main = format!("<h1>Linchpin</h1>{search}{setup}<h2>What do you want to do?</h2>{tasks}{missing}");
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
