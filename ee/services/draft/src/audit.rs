@@ -39,12 +39,15 @@ pub enum AuditAction {
     Delete,
     Recover,
     Purge,
+    Publish,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuditKind {
     Draft,
     Proceeding,
+    /// A firm template. Its events are in their own log, which an older release does not read.
+    Template,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

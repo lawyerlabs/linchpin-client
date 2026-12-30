@@ -171,7 +171,7 @@ impl fmt::Debug for ProceedingMeta {
 }
 
 /// The values part of a content file; the DOCX follows after a u32 length.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ContentValues {
     pub proceeding: Values,
     pub details: Values,

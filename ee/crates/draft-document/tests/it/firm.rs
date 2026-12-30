@@ -176,6 +176,36 @@ fn a_cross_reference_may_show_only_the_number_or_position_of_a_field_bookmark() 
 }
 
 #[test]
+fn a_second_fill_changes_the_values_and_keeps_the_text_of_staff() {
+    let package = fixture_package();
+    let first = package.fill(&values()).unwrap().docx;
+    let edit = |docx: &[u8], from: &str, to: &str| {
+        let mut parts = entries(docx);
+        for (name, bytes) in &mut parts {
+            if name == "word/document.xml" {
+                *bytes = String::from_utf8(bytes.clone()).unwrap().replace(from, to).into_bytes();
+            }
+        }
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in &parts {
+            out.start_file(name.as_str(), SimpleFileOptions::default()).unwrap();
+            out.write_all(bytes).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    };
+    let edited = edit(&first, "</w:body>", "<w:p><w:r><w:t>Staff sentence.</w:t></w:r></w:p></w:body>");
+    let mut other = values();
+    other.insert("client_name".into(), json!("Imre Vantongeren"));
+    let again = package.refill(&edited, &other).unwrap();
+    let body = part(&again.docx, "word/document.xml");
+    assert!(body.contains("Imre Vantongeren") && body.contains("Staff sentence.") && !body.contains("Rowan"));
+    assert_eq!(again.absent, Vec::<String>::new());
+
+    let removed = edit(&first, r#"w:val="field:deposit""#, r#"w:val="staff:deposit""#);
+    assert_eq!(package.refill(&removed, &values()).unwrap().absent, ["deposit"]);
+}
+
+#[test]
 fn tags_that_do_not_match_the_manifest_are_refused() {
     let extra = replace("word/header1.xml", "field:client_name", "field:other_name");
     assert_eq!(changed(extra, |_| {}).unwrap_err().code, "unknown_tag");

@@ -70,6 +70,8 @@ pub struct FilledDocument {
     pub docx: Vec<u8>,
     /// Required fields without a value. Their places show a blank line.
     pub missing: Vec<String>,
+    /// Fields that have no place in the file any more, because staff removed it.
+    pub absent: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,11 +153,38 @@ impl Package {
 
     /// A copy of the Word file with these values in each place of their fields.
     pub fn fill(&self, values: &Values) -> Result<FilledDocument, FillError> {
+        self.fill_stories(&self.docx, &self.stories, values)
+    }
+
+    /// The same, in a document that was made from this template and that staff edited. Their
+    /// text stays. A field whose places they removed is in [`FilledDocument::absent`].
+    pub fn refill(&self, docx: &[u8], values: &Values) -> Result<FilledDocument, FillError> {
+        let parts = read_parts(docx).map_err(FillError::Document)?;
+        let story_names = story_names(&parts).map_err(FillError::Document)?;
+        let mut stories = Vec::new();
+        for name in story_names {
+            let Some(bytes) = parts.get(&name) else { continue };
+            let story = || -> Result<Story, Refused> {
+                let xml = std::str::from_utf8(bytes).map_err(|_| refused("not_utf8", &name))?;
+                let scan = scan(xml.strip_prefix(BOM).unwrap_or(xml), &name)?;
+                if scan.tracked {
+                    return Err(refused("tracked_changes", &name));
+                }
+                Ok(Story { name: name.clone(), xml: xml.to_owned(), controls: scan.controls })
+            };
+            stories.push(story().map_err(FillError::Document)?);
+        }
+        self.fill_stories(docx, &stories, values)
+    }
+
+    fn fill_stories(&self, docx: &[u8], stories: &[Story], values: &Values) -> Result<FilledDocument, FillError> {
         let filled = self.manifest.text(values).map_err(FillError::Values)?;
         let text: BTreeMap<String, &str> = filled.text.iter().map(|(key, text)| (field_tag(key), text.as_str())).collect();
-        let changed: BTreeMap<&str, String> = self.stories.iter().map(|s| (s.name.as_str(), s.fill(&text))).collect();
-        let docx = rewrite(&self.docx, &changed).map_err(FillError::Document)?;
-        Ok(FilledDocument { docx, missing: filled.missing })
+        let placed: BTreeSet<&str> = stories.iter().flat_map(|s| &s.controls).map(|c| c.tag.as_str()).collect();
+        let absent = self.manifest.fields().filter(|f| !placed.contains(field_tag(&f.key).as_str())).map(|f| f.key.clone()).collect();
+        let changed: BTreeMap<&str, String> = stories.iter().filter(|s| !s.controls.is_empty()).map(|s| (s.name.as_str(), s.fill(&text))).collect();
+        let docx = rewrite(docx, &changed).map_err(FillError::Document)?;
+        Ok(FilledDocument { docx, missing: filled.missing, absent })
     }
 }
 

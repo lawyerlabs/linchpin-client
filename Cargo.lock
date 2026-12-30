@@ -4993,6 +4993,7 @@ dependencies = [
  "linchpin-draft-service",
  "linchpin-sealed-store",
  "quick-xml 0.42.0",
+ "ring",
  "rustix 1.1.6",
  "serde",
  "serde_json",

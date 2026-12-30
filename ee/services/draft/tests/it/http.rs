@@ -16,6 +16,8 @@ use serde_json::json;
 
 use super::*;
 
+mod templates;
+
 const INSTALLATION: &str = "lps_00000000000000000000000000000001";
 const MARKER: &str = "Zyqx7marker";
 const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true, templates: false });
@@ -64,7 +66,7 @@ impl Auth for Fake {
         }
         let create = matches!(op, Op::DocumentCreate | Op::ProceedingCreate);
         assert_eq!(owner.is_none(), create && phase == Phase::Admission, "{op:?} {phase:?}");
-        assert_eq!(target == INSTALLATION, matches!(op, Op::DocumentList | Op::ProceedingList));
+        assert_eq!(target == INSTALLATION, matches!(op, Op::DocumentList | Op::ProceedingList | Op::TemplateList));
         let (mut user, mut device) = world.sessions.get(subject.expose()).cloned().ok_or(AdmissionError::Denied)?;
         let mut linked = owner.filter(|owner| *owner != user).map(str::to_owned);
         if fault == Some(Fault::Deny) || linked.clone().is_some_and(|owner| !world.draft_links.contains(&(user.clone(), owner))) {
@@ -150,6 +152,10 @@ fn send(request: ureq::http::request::Builder, body: &str) -> Answer {
 
 impl Site {
     fn new() -> Self {
+        Self::trusting(Vec::new())
+    }
+    /// A site that accepts firm templates signed with these keys.
+    fn trusting(keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = make_store(dir.path());
         let offered = store.release().offered().cloned().collect();
@@ -166,7 +172,7 @@ impl Site {
             plugin: ACTIVE,
             calls: Vec::new(),
         }));
-        let service = Service::new(store, Fake(world.clone()), Fake(world.clone()), INSTALLATION.to_owned(), runner());
+        let service = Service::new(store, Fake(world.clone()), Fake(world.clone()), INSTALLATION.to_owned(), runner()).with_template_keys(keys);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let address = listener.local_addr().unwrap();
