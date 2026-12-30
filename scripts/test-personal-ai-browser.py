@@ -58,6 +58,11 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         page.get_by_label("Personal spending limit (USD)").fill("1.25")
         page.get_by_role("button", name="Save limit", exact=True).click()
         expect(page.get_by_text("USD 1.25", exact=True)).to_be_visible()
+        rows = page.locator('table[aria-labelledby="usage"] tbody tr')
+        assert rows.count() == 6
+        for row in rows.all():
+            label, value = [cell.bounding_box() for cell in row.locator("th, td").all()]
+            assert label["x"] + label["width"] <= value["x"], "usage value stacked below label"
         page.get_by_role("button", name="Sign in with OpenRouter", exact=True).click()
         expect(page.get_by_role("link", name="Continue to OpenRouter", exact=True)).to_be_visible()
         assert "openrouter.ai" not in page.content()
@@ -77,6 +82,8 @@ with tempfile.TemporaryDirectory() as folder, sync_playwright() as playwright:
         expect(selected.get_by_text("Selected", exact=True)).to_be_visible()
         expect(page.get_by_role("row").filter(has_text="OpenRouter")).to_have_count(1)
         page.screenshot(path=args.evidence / f"personal-ai-{width}.png", full_page=True)
+        page.locator("#usage").evaluate("el => el.scrollIntoView()")
+        page.screenshot(path=args.evidence / f"usage-{width}.png")
         page.goto(origin + "/app/")
         tool = page.locator(".tool-strip").get_by_role("button", name="Assistant", exact=True)
         if tool.is_visible():
