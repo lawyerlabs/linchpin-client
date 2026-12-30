@@ -38,7 +38,11 @@ impl Button {
     }
     /// A labelled add action: the Plus icon and the text, as plain text.
     pub(crate) fn add(label: &str) -> Self {
-        Self { class: "quiet-button", submit: false, attributes: String::new(), content: format!("{}{}", icon(Icon::Plus), html_escape(label)) }
+        Self::quiet(label).with_plus()
+    }
+    pub(crate) fn with_plus(mut self) -> Self {
+        self.content.insert_str(0, &icon(Icon::Plus));
+        self
     }
     /// Looks like a link. In a list it is the name of the item, and it opens the item.
     pub(crate) fn link(label: &str) -> Self {

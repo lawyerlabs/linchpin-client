@@ -650,7 +650,7 @@ fn add_form(mail_on: bool, from: From) -> String {
         ),
         email =
             field("add-email", "Email", "<input id=\"add-email\" name=\"email\" type=\"email\" required maxlength=\"254\" autocomplete=\"off\">", ""),
-        add_member = Button::soft("Add member").submit()
+        add_member = Button::soft("Add member").with_plus().submit()
     )
 }
 

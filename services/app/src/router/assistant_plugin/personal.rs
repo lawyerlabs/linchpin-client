@@ -410,7 +410,7 @@ fn content(o: &Options, usage: Option<&Usage>, discovered: Option<&[String]>) ->
         } else {
             ""
         };
-        let controls = connection_controls(&e.models, &e.id, &e.name, key, "connect_custom", Button::soft("Add connection"));
+        let controls = connection_controls(&e.models, &e.id, &e.name, key, "connect_custom", Button::soft("Add connection").with_plus());
         choices.push_str(&format!(r#"<details class="reveal"><summary>Custom endpoint · {}</summary>{controls}</details>"#, html_escape(&e.name)));
     }
     if !choices.is_empty() {

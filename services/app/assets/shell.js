@@ -13,6 +13,15 @@
     if (words) { button.textContent = words; }
     return button;
   }
+  function collectionIcon(path) {
+    const svg = drawIcon(path);
+    svg.classList.add('icon');
+    return svg;
+  }
+  function labelAdd(button) {
+    button.prepend(collectionIcon('M12 5v14M5 12h14'));
+  }
+  document.querySelectorAll('[data-add]').forEach(labelAdd);
   enhanceChoices(document, makeButton, offerCreation);
   document.addEventListener('linchpin:row-added', event => enhanceChoices(event.target, makeButton, offerCreation));
   // The editor and the originating task each decide what the current user may see.
@@ -29,6 +38,7 @@
     const path = base + 'new';
     const label = matter ? 'Create matter' : 'Create client';
     const button = makeButton('quiet-button', label);
+    labelAdd(button);
     let pending = false;
     async function read(url, options) {
       const target = new URL(url, location.href);
@@ -1048,9 +1058,7 @@
         var excerpt = document.createElement('p');
         excerpt.textContent = source.excerpt;
         var remove = makeButton('icon-button');
-        const minus = drawIcon('M5 12h14');
-        minus.classList.add('icon');
-        remove.append(minus);
+        remove.append(collectionIcon('M5 12h14'));
         railLabel(remove, 'Remove ' + name);
         remove.addEventListener('click', function () { sources.delete(id); update(); });
         item.append(name, excerpt, link, ' ', remove);
