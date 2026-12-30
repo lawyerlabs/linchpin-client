@@ -225,41 +225,41 @@ An [update](#update-an-earlier-setup) keeps the local backend if
 `compose.legalx.yaml` is still in the stack. Setup leaves custom backend and
 key mount settings alone. These steps are for the original guided overlay only.
 
-1. Schedule a maintenance window and back up the stack. Keep the old image
-   digest and stack settings for rollback. Do not uninstall LegalX or delete
-   its key. The encrypted key and staff access stay in the plugin service.
-2. With the overlay still in `COMPOSE_FILE`, run:
+1. Update the guided stack with the overlay still enabled and start it in its
+   usual folder. Back up the stack and plan a maintenance window. Keep the old
+   image for rollback. Do not uninstall LegalX or delete its key.
+2. In the stack folder, as its owner, run this command on the Docker host
+   with Python 3.11 or later. Use the local Docker context and a terminal
+   without Compose or Linchpin overrides. For a signed release, put
+   `linchpin-stack` on your command path.
 
    ```sh
-   docker compose stop plugins
-   docker compose rm -sf legalx legalx-proxy
+   python3 desktop-setup.py --migrate-legalx
    ```
 
-3. Remove `:compose.legalx.yaml` from `COMPOSE_FILE` and the
-   `LINCHPIN_LEGALX_IMAGE` line from `.env`. Run setup before starting the
-   stack, including after restoring a backup from the local setup:
-
-   ```sh
-   docker compose run --rm init
-   docker compose up -d
-   docker compose restart plugins
-   ```
-
-   For a signed release, use [linchpin-stack](RELEASE.md) to start the stack.
-4. In **Manage plugins**, open LegalX and select **Review this version**.
+3. Check the project name, then type `MIGRATE` to continue. Any other answer
+   cancels. The command checks the overlay, backend settings, running services
+   and network membership. If any check fails, leave the local setup in place
+   and ask the operator to review it.
+4. The command saves `.env.before-legalx`, removes the overlay and image
+   setting from `.env`, stops plugins and the local backend and proxy, and runs
+   setup. Answer the usual setup questions. After setup switches to hosted
+   LegalX, the command removes the two local LegalX containers, starts the stack
+   and removes their three networks. It keeps the encrypted key and staff access.
+5. In **Manage plugins**, open LegalX and select **Review this version**.
    Check the hosted destination above, approve it and verify staff access.
    The old approval does not cover the new destination.
-5. Check the old networks with `docker network inspect`. Remove only empty
-   networks whose `com.docker.compose.project` label matches your stack.
-   Replace `linchpin-staff` with your `COMPOSE_PROJECT_NAME` if different:
 
-   ```sh
-   docker network rm linchpin-staff_legalx linchpin-staff_legalx-ingress linchpin-staff_legalx-egress
-   ```
+If interrupted after the settings change, or to roll back, preserve any later
+changes to `.env`, then restore `.env.before-legalx` as `.env`. Run
+`docker compose run --rm init`, then `docker compose up -d` (for signed
+releases, `linchpin-stack start .`) and `docker compose restart plugins`.
+Review the local destination `https://legalx-proxy:8443/v2/action` again.
+The migration refuses to overwrite an existing rollback copy. Move it to a
+safe place before retrying.
 
-To roll back, restore the overlay and pinned image setting, run setup and
-restart as in step 3. Review the local destination
-`https://legalx-proxy:8443/v2/action` again before granting access.
+After restoring a backup from a local installation, run setup with the
+intended stack files before restarting plugins.
 
 ## What setup does
 

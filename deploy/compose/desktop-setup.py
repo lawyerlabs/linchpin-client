@@ -9,6 +9,7 @@ Sign, or adds or changes the mail settings.
 import base64
 import fcntl
 import getpass
+import hashlib
 import http.client
 import json
 import os
@@ -986,5 +987,102 @@ def configure_hosted(sign=True):
         print("Sign cannot send invitations until you set up email. Run this command again to add it.")
 
 
+def migrate_legalx():
+    """Run on the Docker host, from the existing guided stack folder."""
+    path = Path(".env")
+    if os.getuid() == 0 or path.is_symlink() or path.stat().st_uid != os.getuid():
+        sys.exit("Run the migration as the owner of this stack.")
+    if any(name.startswith(("COMPOSE_", "LINCHPIN_", "DOCKER_HOST", "DOCKER_CONTEXT")) for name in os.environ):
+        sys.exit("Unset Docker, Compose and Linchpin overrides before migrating this local stack.")
+    original = path.read_bytes()
+    text = original.decode()
+
+    def setting(name, pattern):
+        lines = re.findall(rf"(?m)^[ \t]*(?:export[ \t]+)?{name}[ \t]*=.*$", text)
+        if len(lines) != 1 or not re.fullmatch(rf"{name}={pattern}\r?", lines[0]):
+            sys.exit(f"Expected the guided {name} setting in .env.")
+        return lines[0].split("=", 1)[1].rstrip("\r")
+
+    project = setting("COMPOSE_PROJECT_NAME", "[a-z0-9][a-z0-9_-]*")
+    files = setting("COMPOSE_FILE", r"[a-z.:]+")
+    base = "compose.yaml:compose.desktop.yaml"
+    if files not in {base + suffix for suffix in (":compose.legalx.yaml", ":compose.build.yaml:compose.legalx.yaml",
+                                                  ":compose.release.yaml:compose.legalx.yaml", ":compose.legalx.yaml:compose.release.yaml")}:
+        sys.exit("Unexpected Compose overlays. Leave this stack with its operator.")
+    # Both shipped versions differ only in the introductory comments. Never migrate a customised overlay.
+    overlay = "".join(line for line in Path("compose.legalx.yaml").read_text().splitlines(True) if not line.startswith("#"))
+    if hashlib.sha256(overlay.encode()).hexdigest() != "62051f43a4838d0f893591d3f12942a8eaa43b357a65be3572dc5c4ec4281320":
+        sys.exit("Expected the original compose.legalx.yaml.")
+    setting("LINCHPIN_LEGALX_IMAGE", r"[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}")
+    config = Path("data/plugins-config/plugins.json")
+    settings = json.loads(config.read_bytes())
+    if (settings["backends"].get("firm.legalx") != backend_settings(LEGALX)
+            or settings.get("key_mounts", {}).get("firm.legalx") != "/instance/legalx-key"):
+        sys.exit("Only the original guided LegalX settings can be migrated.")
+
+    def docker(*args):
+        return subprocess.check_output(["docker", *args], text=True).strip()
+
+    # Compare the running services to the project in this folder, before stopping anything.
+    labels = "com.docker.compose."
+    hashes = dict(line.split() for line in docker("compose", "config", "--hash", "legalx,legalx-proxy").splitlines())
+    ids = {}
+    for name in ("plugins", "net", "legalx", "legalx-proxy"):
+        identifier = docker("compose", "ps", "--no-trunc", "-q", name)
+        if not re.fullmatch("[0-9a-f]{64}", identifier):
+            sys.exit(f"Expected one running {name} container.")
+        actual = json.loads(docker("inspect", "--format", "{{json .Config.Labels}}", identifier))
+        expected = {"project": project, "service": name, "project.working_dir": str(Path.cwd())}
+        if name in ("legalx", "legalx-proxy"):
+            expected["config-hash"] = hashes[name]
+        if any(actual.get(labels + key) != value for key, value in expected.items()):
+            sys.exit(f"The {name} container does not match this guided stack.")
+        ids[name] = identifier
+    networks = []
+    for name, services in (("legalx", ("legalx", "legalx-proxy")), ("legalx-ingress", ("net", "legalx-proxy")),
+                           ("legalx-egress", ("legalx-proxy",))):
+        network, = json.loads(docker("network", "inspect", f"{project}_{name}"))
+        owners = network["Labels"]
+        if (owners.get(labels + "project") != project or owners.get(labels + "network") != name
+                or set(network["Containers"]) != {ids[service] for service in services}):
+            sys.exit(f"Unexpected ownership or attachments on {name}.")
+        networks.append(network["Id"])
+
+    print(f"Move {project} to hosted LegalX? This stops plugins, removes the local LegalX backend, proxy and their three networks,"
+          " and restarts the stack. Saved keys and access stay in place. Review the new destination before use.")
+    if input("Type MIGRATE to continue: ") != "MIGRATE":
+        sys.exit("No changes made.")
+    if path.read_bytes() != original or json.loads(config.read_bytes()) != settings:
+        sys.exit("The settings changed. Start again.")
+    updated = re.sub(r"(?m)^COMPOSE_FILE=[^\r\n]*", "COMPOSE_FILE=" + files.replace(":compose.legalx.yaml", ""), text)
+    updated = re.sub(r"(?m)^LINCHPIN_LEGALX_IMAGE=.*\n?", "", updated)
+    # Never overwrite a previous rollback copy. Replace .env atomically.
+    os.link(path, ".env.before-legalx")
+    print("To roll back, restore .env.before-legalx and run setup again. See DESKTOP.md.")
+    with tempfile.NamedTemporaryFile(dir=".", delete=False) as temp:
+        temp.write(updated.encode())
+    Path(temp.name).replace(path)
+    subprocess.run(["docker", "stop", ids["plugins"], ids["legalx"], ids["legalx-proxy"]], check=True)
+    subprocess.run(["docker", "compose", "run", "--rm", "init"], check=True)
+    migrated = json.loads(config.read_bytes())
+    if (migrated.get("hosted_legalx") is not True or "firm.legalx" in migrated["backends"]
+            or "firm.legalx" in migrated.get("key_mounts", {})):
+        sys.exit("Setup did not switch to hosted LegalX. Restore .env.before-legalx and run setup again.")
+    subprocess.run(["docker", "rm", ids["legalx"], ids["legalx-proxy"]], check=True)
+    start = ["linchpin-stack", "start", "."] if ":compose.release.yaml" in files else ["docker", "compose", "up", "-d"]
+    subprocess.run(start, check=True)
+    # Docker refuses to remove a network that still has an endpoint.
+    subprocess.run(["docker", "network", "rm", *networks], check=True)
+    print("In Manage plugins, review LegalX again and check the hosted destination.")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--migrate-legalx"]:
+        try:
+            migrate_legalx()
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyError, EOFError):
+            sys.exit("Migration stopped. Check the stack settings and Docker. See the rollback steps in DESKTOP.md.")
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        sys.exit("Unknown setup option.")
