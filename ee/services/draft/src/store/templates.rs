@@ -74,6 +74,8 @@ impl Store {
             }
             let package = Package::open(&files.manifest, &files.signature, &files.docx, keys).map_err(package_refused)?;
             check_docx(&files.docx)?;
+            // What a Word download does, so a file that it cannot open stops here.
+            linchpin_draft_document::without_prompts(&files.docx).map_err(|e| Error::refused_at(e.code, e.at))?;
             if record_ids(&self.templates_dir())?.len() >= MAX_TEMPLATES {
                 return Err(Error::refused("too_many_templates"));
             }
@@ -92,12 +94,18 @@ impl Store {
         })
     }
 
-    pub fn publish_template(&mut self, person: &Id, id: &Id) -> Result<(), Error> {
+    /// Checks the signature again, with the keys that are trusted now.
+    pub fn publish_template(&mut self, person: &Id, id: &Id, keys: &[TrustedKey]) -> Result<(), Error> {
         self.audited(person, AuditAction::Publish, AuditKind::Template, id, true, |_| {
             let mut record = self.read_record(id)?;
             if record.published_at.is_some() {
                 return Err(Error::Conflict);
             }
+            if keys.is_empty() {
+                return Err(Error::refused("no_trusted_key"));
+            }
+            let files = self.read_package(id)?;
+            Package::open(&files.manifest, &files.signature, &files.docx, keys).map_err(package_refused)?;
             record.published_by = Some(*person);
             record.published_at = Some(self.now());
             self.write_record(&record)
@@ -165,14 +173,18 @@ impl Store {
 
     /// Apply for a document of a firm template: fills the places of the file that staff edited.
     /// Gives the new revision, and the fields that have no place any more.
-    pub fn apply_firm(&mut self, person: &Id, id: &Id, expected: u64, details: Values) -> Result<(u64, Vec<String>), Error> {
+    /// Without `replace_edited`, nothing changes if a fill would replace text that staff typed in a field.
+    pub fn apply_firm(&mut self, person: &Id, id: &Id, expected: u64, details: Values, replace_edited: bool) -> Result<(u64, Vec<String>), Error> {
         self.audited(person, AuditAction::Apply, AuditKind::Draft, id, true, |started| {
             let meta = self.read_meta(id)?;
             check_revision(&meta, expected)?;
             let template = meta.template_slug.strip_prefix(FIRM_PREFIX).ok_or_else(|| Error::refused("template"))?;
             let package = self.published_package(template)?;
             let (saved, docx) = self.read_content(id, meta.revision, &meta.current)?;
-            let FilledDocument { docx, absent, .. } = package.refill(&docx, &details).map_err(fill_refused)?;
+            let FilledDocument { docx, absent, edited, .. } = package.refill(&docx, &saved.details, &details).map_err(fill_refused)?;
+            if !replace_edited && !edited.is_empty() {
+                return Err(Error::refused_at("edited_fields", edited.join(",")));
+            }
             let sources = linked_sources(Vec::new(), saved.sources, &check_links(&docx)?)?;
             let values = ContentValues { details, sources, ..ContentValues::default() };
             values_bytes(&values)?;

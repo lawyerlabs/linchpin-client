@@ -170,7 +170,7 @@ async fn access_independent_of_licence_for_granted_and_ungranted() {
     f.install().await;
     for (mode, licence) in [(1, "active"), (2, "expired"), (3, "unverifiable"), (0, "unverifiable")] {
         f.flags.draft_receipt_mode.store(mode, SeqCst);
-        assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": licence, "templates": false}), "mode {mode}");
+        assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": licence}), "mode {mode}");
         assert_eq!(ask(&f, OTHER).await["access"], false, "mode {mode}");
     }
 }
@@ -792,7 +792,7 @@ async fn publishing_templates_needs_its_own_grant_and_ends_with_access() {
     f.install().await;
     let publisher = format!("/management/v1/packages/{DRAFT}/publishers/{STAFF}");
     let access = format!("/management/v1/packages/{DRAFT}/access/{STAFF}");
-    assert_eq!(ask(&f, STAFF).await["templates"], false);
+    assert_eq!(ask(&f, STAFF).await.get("templates"), None);
     // Only a person with access can get the grant.
     assert_eq!(f.call("PUT", &format!("/management/v1/packages/{DRAFT}/publishers/{OTHER}"), ADMIN, r#"{"allow":true}"#).await.0, 409);
     assert_eq!(f.call("PUT", &publisher, ADMIN, r#"{"allow":true}"#).await.0, 204);
@@ -800,7 +800,21 @@ async fn publishing_templates_needs_its_own_grant_and_ends_with_access() {
     assert_eq!(f.call("GET", &format!("/management/v1/packages/{DRAFT}/access"), ADMIN, "").await.1["publishers"], json!([STAFF]));
     // Access given again later does not bring the grant back.
     assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":false}"#).await.0, 204);
-    assert_eq!(ask(&f, STAFF).await["templates"], false);
+    assert_eq!(ask(&f, STAFF).await.get("templates"), None);
     assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":true}"#).await.0, 204);
-    assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": "active", "templates": false}));
+    assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": "active"}));
+}
+
+#[tokio::test]
+async fn new_access_does_not_bring_back_an_old_publisher_grant() {
+    let f = draft_fixture();
+    f.install().await;
+    let access = format!("/management/v1/packages/{DRAFT}/access/{STAFF}");
+    let publisher = format!("/management/v1/packages/{DRAFT}/publishers/{STAFF}");
+    assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(f.call("PUT", &publisher, ADMIN, r#"{"allow":true}"#).await.0, 204);
+    // A service from before this table removes access and keeps the row.
+    rusqlite::Connection::open(&f.db).unwrap().execute("DELETE FROM access_grants WHERE staff=?1", [STAFF]).unwrap();
+    assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(ask(&f, STAFF).await.get("templates"), None);
 }

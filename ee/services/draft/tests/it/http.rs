@@ -156,7 +156,17 @@ impl Site {
     }
     /// A site that accepts firm templates signed with these keys.
     fn trusting(keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::at(tempfile::tempdir().unwrap(), keys)
+    }
+    /// The same data, with a service that accepts other keys.
+    fn restart_trusting(self, keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
+        let Self { dir, _runtime, .. } = self;
+        drop(_runtime);
+        let site = Self::at(dir, keys);
+        site.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+        site
+    }
+    fn at(dir: tempfile::TempDir, keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
         let store = make_store(dir.path());
         let offered = store.release().offered().cloned().collect();
         let mut sessions = HashMap::new();

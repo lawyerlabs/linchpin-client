@@ -196,13 +196,23 @@ fn a_second_fill_changes_the_values_and_keeps_the_text_of_staff() {
     let edited = edit(&first, "</w:body>", "<w:p><w:r><w:t>Staff sentence.</w:t></w:r></w:p></w:body>");
     let mut other = values();
     other.insert("client_name".into(), json!("Imre Vantongeren"));
-    let again = package.refill(&edited, &other).unwrap();
+    let again = package.refill(&edited, &values(), &other).unwrap();
     let body = part(&again.docx, "word/document.xml");
     assert!(body.contains("Imre Vantongeren") && body.contains("Staff sentence.") && !body.contains("Rowan"));
     assert_eq!(again.absent, Vec::<String>::new());
+    // Text that staff added outside the fields is not a change of a field.
+    assert_eq!(again.edited, Vec::<String>::new());
+
+    // Text that they changed inside one is, and so the person can be warned.
+    let typed = edit(&first, "Rowan Ellery", "Rowan Ellery (note)");
+    assert_eq!(package.refill(&typed, &values(), &other).unwrap().edited, ["client_name"]);
+    // Nothing is lost if the new value is what they typed.
+    let mut typed_value = values();
+    typed_value.insert("client_name".into(), json!("Rowan Ellery (note) & <Sons>"));
+    assert_eq!(package.refill(&typed, &values(), &typed_value).unwrap().edited, Vec::<String>::new());
 
     let removed = edit(&first, r#"w:val="field:deposit""#, r#"w:val="staff:deposit""#);
-    assert_eq!(package.refill(&removed, &values()).unwrap().absent, ["deposit"]);
+    assert_eq!(package.refill(&removed, &values(), &values()).unwrap().absent, ["deposit"]);
 }
 
 #[test]

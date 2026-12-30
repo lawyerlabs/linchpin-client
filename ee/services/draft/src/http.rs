@@ -557,6 +557,9 @@ struct ApplyDocument {
     linked_proceeding: Option<ProceedingLink>,
     details: Values,
     kept: BTreeSet<String>,
+    /// For a firm template: replace text that staff typed in a field.
+    #[serde(default)]
+    replace_edited: bool,
 }
 
 #[derive(Deserialize)]
@@ -638,7 +641,7 @@ fn template_import(service: &Service, token: &Secret, body: ImportTemplate) -> O
 fn template_publish(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
     let op = Op::TemplatePublish;
     let (first, person) = service.admit_publisher(token, op, body.id.as_str(), &body.caller)?;
-    service.change(token, &first, op, &body.id, &body.caller, |store| store.publish_template(&person, &body.id))?;
+    service.change(token, &first, op, &body.id, &body.caller, |store| store.publish_template(&person, &body.id, &service.template_keys))?;
     ok(json!({"id": body.id}))
 }
 
@@ -849,8 +852,8 @@ fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Out
         if body.proceeding.is_some() || body.linked_proceeding.is_some() || !body.kept.is_empty() {
             return Err(Fail::Invalid);
         }
-        let (revision, absent) =
-            service.change(token, &first, op, &id, &owner, |store| store.apply_firm(&person, &id, body.revision, body.details))?;
+        let (revision, absent) = service
+            .change(token, &first, op, &id, &owner, |store| store.apply_firm(&person, &id, body.revision, body.details, body.replace_edited))?;
         let disconnected: Vec<Value> = absent.into_iter().map(|field| json!({"block": "document", "field": field})).collect();
         return ok(json!({"id": id, "revision": revision, "disconnected": disconnected}));
     }

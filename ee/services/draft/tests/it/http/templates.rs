@@ -156,3 +156,51 @@ fn a_template_is_encrypted_at_rest_and_needs_an_active_licence_to_publish() {
     site.post(PERSON, "templates/publish", json!({"caller": PERSON, "id": template})).is(403, "licence_inactive");
     site.post(PERSON, "templates/import", signer.package(PERSON, DOCX)).is(403, "licence_inactive");
 }
+
+#[test]
+fn apply_does_not_replace_text_that_staff_typed_in_a_field_without_a_confirmation() {
+    let (site, signer) = site();
+    let template = site.import(&signer);
+    site.good(PERSON, "templates/publish", json!({"caller": PERSON, "id": template}));
+    let id = text(&site.good(PERSON, "documents/create", create_body(&template))["id"]);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(
+        STANDARD.decode(site.good(PERSON, "documents/read", json!({"id": id}))["docx"].as_str().unwrap()).unwrap(),
+    ))
+    .unwrap();
+    let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "word/document.xml" {
+            bytes = String::from_utf8(bytes).unwrap().replace("Rowan Ellery", "Rowan Ellery (note)").into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    let typed = STANDARD.encode(out.finish().unwrap().into_inner());
+    site.good(PERSON, "documents/save", json!({"id": id, "revision": 1, "kind": "manual", "docx": typed}));
+
+    let mut apply =
+        json!({"id": id, "revision": 2, "proceeding": null, "linked_proceeding": null, "details": values("Imre Vantongeren"), "kept": []});
+    let refused = site.post(PERSON, "documents/apply", apply.clone());
+    refused.is(422, "refused");
+    assert_eq!(refused.json()["error"]["reason"], "edited_fields");
+    assert_eq!(refused.json()["error"]["at"], "client_name");
+    assert!(text_of(&site.good(PERSON, "documents/read", json!({"id": id}))["docx"]).contains("(note)"));
+
+    apply["replace_edited"] = true.into();
+    site.good(PERSON, "documents/apply", apply);
+    assert!(!text_of(&site.good(PERSON, "documents/read", json!({"id": id}))["docx"]).contains("(note)"));
+}
+
+#[test]
+fn publish_checks_the_signature_again_with_the_keys_of_now() {
+    let (site, signer) = site();
+    let template = site.import(&signer);
+    // The key that signed the package is not trusted any more.
+    let site = site.restart_trusting(vec![Signer::new(8).trusted()]);
+    site.post(PERSON, "templates/publish", json!({"caller": PERSON, "id": template})).is(422, "refused");
+    assert_eq!(site.templates()[0]["published_at"], Value::Null);
+}

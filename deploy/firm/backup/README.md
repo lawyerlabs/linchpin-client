@@ -115,7 +115,7 @@ include these files.
 
 ADR 0026 requires that a firm backup includes documents, versions, proceedings and the key. The
 production backup must name every file in `state_dir` of the Draft service: `key`, `drafts/`,
-`contents/`, `proceedings/`, `audit/` and `state/`. Stop the service first. A copy without `key`
+`contents/`, `proceedings/`, `templates/`, `audit/` and `state/`. Stop the service first. A copy without `key`
 cannot be opened, so the service refuses to start on it.
 
 To restore, put the whole folder back while the service is stopped, then start the service. A test

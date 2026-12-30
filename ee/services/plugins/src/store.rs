@@ -224,7 +224,10 @@ impl Store {
             .optional()?
             .ok_or(Failure::NotFound)?;
         if allow {
-            tx.execute("INSERT OR IGNORE INTO access_grants VALUES (?1, ?2)", params![package, staff])?;
+            if tx.execute("INSERT OR IGNORE INTO access_grants VALUES (?1, ?2)", params![package, staff])? > 0 {
+                // New access starts without the right to publish templates.
+                tx.execute("DELETE FROM template_publishers WHERE package=?1 AND staff=?2", params![package, staff])?;
+            }
         } else {
             tx.execute("DELETE FROM template_publishers WHERE package=?1 AND staff=?2", params![package, staff])?;
             tx.execute("DELETE FROM access_grants WHERE package=?1 AND staff=?2", params![package, staff])?;
