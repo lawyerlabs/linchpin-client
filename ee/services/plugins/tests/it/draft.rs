@@ -105,7 +105,7 @@ async fn draft_works_without_external_plugins_and_staff_routes_hide_it() {
     assert_eq!(f.call("GET", &format!("{DISCOVER}/{DRAFT}"), STAFF_TOKEN, "").await.0, 403);
     // Access endpoint.
     let ok = f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await;
-    assert_eq!(ok.1, json!({"access": true, "licence": "active"}));
+    assert_eq!(ok.1, json!({"access": true, "licence": "active", "templates": false}));
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": OTHER}).to_string()).await.1["access"], false);
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF, "extra": 1}).to_string()).await.0, 400);
     assert_eq!(f.call("POST", "/service/v1/apps/draft/access", ADMIN, &json!({"staff": STAFF}).to_string()).await.0, 403);
@@ -114,7 +114,7 @@ async fn draft_works_without_external_plugins_and_staff_routes_hide_it() {
     f.flags.draft_receipt_mode.store(2, SeqCst);
     assert_eq!(
         f.call("POST", "/service/v1/apps/draft/access", CRED_HEX, &json!({"staff": STAFF}).to_string()).await.1,
-        json!({"access": true, "licence": "expired"})
+        json!({"access": true, "licence": "expired", "templates": false})
     );
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/disable"), ADMIN, "").await.0, 204);
     assert_eq!(f.call("POST", &format!("/management/v1/packages/{DRAFT}/uninstall"), ADMIN, "").await.0, 204);
@@ -170,7 +170,7 @@ async fn access_independent_of_licence_for_granted_and_ungranted() {
     f.install().await;
     for (mode, licence) in [(1, "active"), (2, "expired"), (3, "unverifiable"), (0, "unverifiable")] {
         f.flags.draft_receipt_mode.store(mode, SeqCst);
-        assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": licence}), "mode {mode}");
+        assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": licence, "templates": false}), "mode {mode}");
         assert_eq!(ask(&f, OTHER).await["access"], false, "mode {mode}");
     }
 }
@@ -784,4 +784,23 @@ async fn finance_takes_a_licence_before_its_package_and_opens_without_a_restart(
     absent(true);
     assert_eq!(f.call("GET", "/management/v1/apps/draft/receipt", ADMIN, "").await.0, 503);
     assert_eq!(inventory().await["apps"], json!([{"package": DRAFT, "activation": "unavailable"}]));
+}
+
+#[tokio::test]
+async fn publishing_templates_needs_its_own_grant_and_ends_with_access() {
+    let f = draft_fixture();
+    f.install().await;
+    let publisher = format!("/management/v1/packages/{DRAFT}/publishers/{STAFF}");
+    let access = format!("/management/v1/packages/{DRAFT}/access/{STAFF}");
+    assert_eq!(ask(&f, STAFF).await["templates"], false);
+    // Only a person with access can get the grant.
+    assert_eq!(f.call("PUT", &format!("/management/v1/packages/{DRAFT}/publishers/{OTHER}"), ADMIN, r#"{"allow":true}"#).await.0, 409);
+    assert_eq!(f.call("PUT", &publisher, ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(ask(&f, STAFF).await["templates"], true);
+    assert_eq!(f.call("GET", &format!("/management/v1/packages/{DRAFT}/access"), ADMIN, "").await.1["publishers"], json!([STAFF]));
+    // Access given again later does not bring the grant back.
+    assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":false}"#).await.0, 204);
+    assert_eq!(ask(&f, STAFF).await["templates"], false);
+    assert_eq!(f.call("PUT", &access, ADMIN, r#"{"allow":true}"#).await.0, 204);
+    assert_eq!(ask(&f, STAFF).await, json!({"access": true, "licence": "active", "templates": false}));
 }

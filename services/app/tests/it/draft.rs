@@ -154,9 +154,9 @@ impl Page {
     }
 }
 
-const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true });
-const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false });
-const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true });
+const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true, templates: false });
+const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false, templates: false });
+const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true, templates: false });
 
 /// A small editor bundle.
 fn bundle(dir: &std::path::Path) -> EditorFiles {

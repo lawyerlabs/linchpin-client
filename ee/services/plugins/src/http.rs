@@ -30,6 +30,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/management/v1/packages/{package}/disable", post(disable))
         .route("/management/v1/packages/{package}/uninstall", post(uninstall))
         .route("/management/v1/packages/{package}/access/{staff}", put(access))
+        .route("/management/v1/packages/{package}/publishers/{staff}", put(publisher))
         .route("/management/v1/packages/{package}/keys", get(key_status))
         .route("/management/v1/packages/{package}/keys/{secret}", put(set_key).delete(delete_key))
         .route("/staff/v1/plugins", get(list))
@@ -222,6 +223,17 @@ async fn access(State(service): State<Arc<Service>>, Path((package, staff)): Pat
         let actor = bearer(&parts.headers)?;
         let access: Access = serde_json::from_slice(&data?).map_err(|_| Failure::Invalid)?;
         service.grant(&actor, &package, &staff, access.allow).map(|()| change())
+    })
+    .await
+}
+
+async fn publisher(State(service): State<Arc<Service>>, Path((package, staff)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, stream) = req.into_parts();
+    let data = body(&parts.headers, stream).await;
+    response(move || {
+        let actor = bearer(&parts.headers)?;
+        let access: Access = serde_json::from_slice(&data?).map_err(|_| Failure::Invalid)?;
+        service.publisher(&actor, &package, &staff, access.allow).map(|()| change())
     })
     .await
 }

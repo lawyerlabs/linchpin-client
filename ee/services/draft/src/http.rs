@@ -18,12 +18,14 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use linchpin_auth_client::Secret;
 use linchpin_auth_client::admission::{AdmissionError, DraftGrant, DraftOperation as Op, Phase};
 use linchpin_draft_contract::Values;
+use linchpin_draft_contract::firm::TrustedKey;
+use linchpin_draft_document::firm::Piece;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::access::{Auth, Plugins};
+use crate::access::{Auth, PluginAccess, Plugins};
 use crate::apply_child::{Applied, ApplyRunner};
 use crate::audit::{AuditAction, AuditKind};
 use crate::docx::MAX_DOCX_BYTES;
@@ -32,7 +34,7 @@ use crate::ids::Id;
 use crate::records::{
     ContentValues, DraftSummary, ListOutcome, MAX_SOURCES_BYTES, MAX_VALUES_BYTES, ProceedingLink, ProceedingSummary, Source, ValuesFrom,
 };
-use crate::store::{SaveKind, Store};
+use crate::store::{PackageFiles, SaveKind, Store, TemplateSummary};
 
 /// Requests that hold a DOCX or form values at one time, in the body or in the reply.
 pub const MAX_LARGE_REQUESTS: usize = 4;
@@ -48,6 +50,8 @@ pub struct Service {
     installation: String,
     apply: ApplyRunner,
     large_slots: Arc<Semaphore>,
+    /// The keys that may sign a firm template. With none, no package is accepted.
+    template_keys: Vec<TrustedKey>,
 }
 
 #[derive(Debug)]
@@ -118,7 +122,14 @@ impl Service {
             installation,
             apply,
             large_slots: Arc::new(Semaphore::new(MAX_LARGE_REQUESTS)),
+            template_keys: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_template_keys(mut self, keys: Vec<TrustedKey>) -> Self {
+        self.template_keys = keys;
+        self
     }
 
     /// Deletes what is past its recovery time. An error does not stop the service.
@@ -179,6 +190,11 @@ impl Service {
 
     /// The person, and whether the licence is active. A person without Draft access is refused.
     fn plugin_state(&self, grant: &DraftGrant) -> Outcome<(Id, bool)> {
+        let (person, answer) = self.plugin_answer(grant)?;
+        Ok((person, answer.licence_active))
+    }
+
+    fn plugin_answer(&self, grant: &DraftGrant) -> Outcome<(Id, PluginAccess)> {
         let person = Id::parse(&grant.user_id).map_err(|_| Fail::Denied)?;
         let Some(answer) = self.plugins.access(&person) else {
             log("the plugin service gave no valid answer");
@@ -187,7 +203,30 @@ impl Service {
         if !answer.access {
             return Err(Fail::Denied);
         }
-        Ok((person, answer.licence_active))
+        Ok((person, answer))
+    }
+
+    /// Admission for a request that is the caller's own: a template operation. A Draft link gives
+    /// nothing, so the caller must be the person that Auth admits.
+    fn admit_caller(&self, token: &Secret, op: Op, target: &str, caller: &Id) -> Outcome<(DraftGrant, Id, PluginAccess)> {
+        let first = self.check(token, op, Phase::Admission, target, Some(caller))?;
+        if first.user_id != caller.as_str() {
+            return Err(Fail::Denied);
+        }
+        let (person, answer) = self.plugin_answer(&first)?;
+        Ok((first, person, answer))
+    }
+
+    /// Admission for an import or a publish: the tick of the administrator, and the licence.
+    fn admit_publisher(&self, token: &Secret, op: Op, target: &str, caller: &Id) -> Outcome<(DraftGrant, Id)> {
+        let (first, person, answer) = self.admit_caller(token, op, target, caller)?;
+        if !answer.templates {
+            return Err(Fail::Denied);
+        }
+        if !answer.licence_active {
+            return Err(Fail::LicenceInactive);
+        }
+        Ok((first, person))
     }
 
     /// Disclosure for a read. Nothing has changed, so a refusal is a plain refusal.
@@ -296,6 +335,10 @@ impl Size {
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/staff/v1/owners", route(Size::Small, owners))
+        .route("/staff/v1/templates/import", route(Size::Docx, template_import))
+        .route("/staff/v1/templates/list", route(Size::Small, template_list))
+        .route("/staff/v1/templates/read", route(Size::SmallWithLargeReply, template_read))
+        .route("/staff/v1/templates/publish", route(Size::Small, template_publish))
         .route("/staff/v1/documents/create", route(Size::Values, document_create))
         .route("/staff/v1/documents/copy", route(Size::Docx, document_copy))
         .route("/staff/v1/documents/list", route(Size::Small, document_list))
@@ -555,6 +598,85 @@ struct SaveProceeding {
     values: Values,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportTemplate {
+    caller: Id,
+    manifest: String,
+    signature: String,
+    docx: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneTemplate {
+    caller: Id,
+    id: Id,
+}
+
+// ---- firm templates ----
+
+fn template_view(t: TemplateSummary) -> Value {
+    json!({"id": t.id, "name": t.name, "imported_at": t.imported_at, "published_at": t.published_at})
+}
+
+fn template_import(service: &Service, token: &Secret, body: ImportTemplate) -> Outcome<Reply> {
+    let decode = |text: String| STANDARD.decode(text).map_err(|_| Fail::Invalid);
+    let files = PackageFiles { manifest: decode(body.manifest)?, signature: decode(body.signature)?, docx: decode(body.docx)? };
+    let op = Op::TemplateCreate;
+    let caller = body.caller;
+    let (first, person) = service.admit_publisher(token, op, NEW, &caller)?;
+    let effect = service.check(token, op, Phase::Effect, NEW, Some(&caller))?;
+    if !effect.same_actor(&first) {
+        return Err(Fail::Denied);
+    }
+    let id = service.commit(&effect, |store| store.import_template(&person, &files, &service.template_keys))?;
+    service.disclose_commit(token, &effect, op, &id, &caller)?;
+    Ok((StatusCode::CREATED, json!({"id": id})))
+}
+
+fn template_publish(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
+    let op = Op::TemplatePublish;
+    let (first, person) = service.admit_publisher(token, op, body.id.as_str(), &body.caller)?;
+    service.change(token, &first, op, &body.id, &body.caller, |store| store.publish_template(&person, &body.id))?;
+    ok(json!({"id": body.id}))
+}
+
+fn template_list(service: &Service, token: &Secret, body: Caller) -> Outcome<Reply> {
+    let op = Op::TemplateList;
+    let (first, person, answer) = service.admit_caller(token, op, &service.installation, &body.caller)?;
+    let found = service.store().list_templates(&person, answer.templates)?;
+    service.disclose(token, &first, op, &service.installation, &body.caller)?;
+    let entries: Vec<Value> = found.entries.into_iter().map(template_view).collect();
+    ok(json!({
+        "templates": entries, "damaged": found.damaged.len(), "unavailable": found.unavailable.len(),
+        "publisher": answer.templates, "licence_active": answer.licence_active,
+    }))
+}
+
+/// The whole template: its groups and its Word file.
+fn template_read(service: &Service, token: &Secret, body: OneTemplate) -> Outcome<Reply> {
+    let op = Op::TemplateRead;
+    let (first, person, answer) = service.admit_caller(token, op, body.id.as_str(), &body.caller)?;
+    let (summary, files) = service.store().read_template(&person, &body.id, answer.templates)?;
+    service.disclose(token, &first, op, body.id.as_str(), &body.caller)?;
+    let manifest: Value = serde_json::from_slice(&files.manifest).map_err(|_| Fail::Store(Error::Damaged))?;
+    let mut view = template_view(summary);
+    view["groups"] = manifest["groups"].clone();
+    view["sections"] = service
+        .store()
+        .template_outline(&body.id)?
+        .into_iter()
+        .map(|section| {
+            let piece = |p: Piece| json!({"text": p.text, "field": p.field});
+            let paragraphs: Vec<Vec<Value>> = section.paragraphs.into_iter().map(|p| p.into_iter().map(piece).collect()).collect();
+            json!({"part": section.part, "paragraphs": paragraphs})
+        })
+        .collect();
+    view["docx"] = STANDARD.encode(files.docx).into();
+    ok(view)
+}
+
 // ---- owners and lists ----
 
 fn owners(service: &Service, token: &Secret, body: Caller) -> Outcome<Reply> {
@@ -601,7 +723,7 @@ fn draft_view(s: DraftSummary) -> Value {
     json!({
         "id": s.id, "owner": s.owner, "last_person": s.last_person, "created": s.created, "updated": s.updated,
         "revision": s.revision, "template": s.template_slug, "template_version": s.template_version,
-        "versions": s.versions, "saved": s.saved, "incomplete": s.incomplete, "missing": s.missing,
+        "versions": s.versions, "saved": s.saved, "template_name": s.template_name, "incomplete": s.incomplete, "missing": s.missing,
         "linked_proceeding": s.proceeding.map(|p| json!({"id": p.link.id, "revision": p.link.revision, "current": p.current})), "deleted_at": s.deleted_at, "title": s.caption.title, "court_file_number": s.caption.court_file_number,
     })
 }
@@ -722,6 +844,16 @@ fn document_apply(service: &Service, token: &Secret, body: ApplyDocument) -> Out
         service.admit_linked(token, &first, &owner, link)?;
     }
     let person = service.admit_plugin(&first, Licence::Needed)?;
+    if service.store().from_firm_template(&id)? {
+        // A firm template has no proceeding.
+        if body.proceeding.is_some() || body.linked_proceeding.is_some() || !body.kept.is_empty() {
+            return Err(Fail::Invalid);
+        }
+        let (revision, absent) =
+            service.change(token, &first, op, &id, &owner, |store| store.apply_firm(&person, &id, body.revision, body.details))?;
+        let disconnected: Vec<Value> = absent.into_iter().map(|field| json!({"block": "document", "field": field})).collect();
+        return ok(json!({"id": id, "revision": revision, "disconnected": disconnected}));
+    }
     let (applied, effect) = run_apply(service, || service.effect(token, &first, op, &id, &owner), &person, body)?;
     service.disclose_commit(token, &effect, op, &id, &owner)?;
     ok(json!({"id": id, "revision": applied.revision, "disconnected": applied.disconnected}))

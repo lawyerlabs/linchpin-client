@@ -1821,6 +1821,8 @@ mod draft_links {
     fn draft_req(token: &str, operation: &str, phase: Phase, owner: Option<&str>) -> CheckRequest {
         let (kind, id) = if operation.ends_with(".list") {
             ("draft_installation", PRODUCT)
+        } else if operation.contains("template") {
+            ("draft_template", "tpl_00000000000000000000000000000001")
         } else if operation.contains("proceeding") {
             ("draft_proceeding", "prd_00000000000000000000000000000001")
         } else {
@@ -1896,6 +1898,22 @@ mod draft_links {
         }
         let used: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events WHERE event = 'draft_link_used'", [], |r| r.get(0)).unwrap();
         assert!(used >= 1, "linked decisions write draft_link_used");
+    }
+
+    #[test]
+    fn a_draft_link_gives_nothing_for_firm_templates() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        for (op, phase) in [
+            ("draft.template.list", Phase::Admission),
+            ("draft.template.read", Phase::Disclosure),
+            ("draft.template.create", Phase::Effect),
+            ("draft.template.publish", Phase::Effect),
+        ] {
+            assert_eq!(decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&carol))).decision, "allow", "{op}");
+            assert_eq!(decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&bob))).decision, "deny", "{op}");
+        }
     }
 
     #[test]

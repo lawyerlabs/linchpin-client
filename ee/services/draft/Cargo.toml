@@ -47,6 +47,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 craft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }
 linchpin-draft-service = { path = ".", features = ["test-faults"] }
+ring = "0.17"
 rustix = { version = "1.1.6", features = ["stdio"] }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
