@@ -94,5 +94,8 @@ Draft lists an unpublished package without a version.
 
 Withdrawal removes a version from staff selection and stops new documents from it. A
 publisher can delete a pending package or a withdrawn version from the template list.
-Draft retains the sealed record and package after removal. Existing documents use the
-ID and version recorded when they were created, including for their field form and Apply.
+Draft retains the sealed record and package while any document still refers to it, including
+recoverable documents. Existing documents use the ID and version recorded when they were
+created, including for their field form and Apply. Deleted versions leave the 200-template
+quota. Draft can reclaim their packages and keep only the metadata necessary for a visible
+predecessor or a retryable Assistant receipt.

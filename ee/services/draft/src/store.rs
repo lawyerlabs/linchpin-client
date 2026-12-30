@@ -1001,7 +1001,7 @@ impl Store {
                 })?;
             }
         }
-        Ok(())
+        self.prune_templates(Some(trusted_since)).map(drop)
     }
 
     fn purge_record(&self, id: &Id, path: &Path, draft: bool) -> Result<(), Error> {

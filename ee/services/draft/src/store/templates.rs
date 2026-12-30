@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use linchpin_draft_contract::Values;
 use linchpin_draft_contract::firm::{MAX_DOCX_BYTES, MAX_MANIFEST_BYTES, Manifest, TrustedKey};
 use linchpin_draft_document::firm::{FillError, FilledDocument, Package, Section};
@@ -104,7 +104,7 @@ impl Store {
     /// A retry after receipt cleanup can recover the same local result.
     pub(crate) fn assistant_receipt(&self, person: &Id, id: &Id, revision: (u64, bool)) -> Result<bool, Error> {
         match self.read_record(id) {
-            Ok(record) if record.imported_by == *person && record.assistant_revision == Some(revision) => Ok(true),
+            Ok(record) if record.deleted_at.is_none() && record.imported_by == *person && record.assistant_revision == Some(revision) => Ok(true),
             Ok(_) => Err(Error::Conflict),
             Err(Error::NotFound) => Ok(false),
             Err(error) => Err(error),
@@ -132,7 +132,8 @@ impl Store {
             check_docx(&files.docx)?;
             // What a Word download does, so a file that it cannot open stops here.
             linchpin_draft_document::without_prompts(&files.docx).map_err(|e| Error::refused_at(e.code, e.at))?;
-            if record_ids(&self.templates_dir())?.len() >= MAX_TEMPLATES {
+            let occupied = self.prune_templates(None)?;
+            if occupied >= MAX_TEMPLATES {
                 return Err(Error::refused("too_many_templates"));
             }
             self.write_sealed(&self.package_path(&id), &pack(files)?, &aad_package(&id))?;
@@ -205,7 +206,11 @@ impl Store {
                 if record.offered() {
                     return Err(Error::Conflict);
                 }
-                record.deleted_at = Some(self.now());
+                let now = self.now();
+                if record.assistant_revision.is_some() {
+                    self.trusted_since(now)?;
+                }
+                record.deleted_at = Some(now);
             } else {
                 if record.published_at.is_none() {
                     return Err(Error::Conflict);
@@ -216,7 +221,67 @@ impl Store {
                 record.withdrawn_at = Some(self.now());
             }
             self.write_record(&record)
-        })
+        })?;
+        if delete && self.prune_templates(None).is_err() {
+            // The row is durably deleted. The scheduled purge can retry reclamation.
+            eprintln!("draft: template purge failed");
+        }
+        Ok(())
+    }
+
+    /// Keep packages reachable from any draft, including recoverable drafts. Keep the
+    /// minimum tombstones needed for visible predecessors and pending Assistant receipts.
+    pub(super) fn prune_templates(&self, trusted_since: Option<DateTime<Utc>>) -> Result<usize, Error> {
+        let dir = self.templates_dir();
+        super::check_record_names(&dir)?;
+        let ids = record_ids(&dir)?;
+        let records = ids.iter().map(|id| self.read_record(id)).collect::<Result<Vec<_>, _>>()?;
+        let visible: BTreeSet<_> = records.iter().filter(|record| record.deleted_at.is_none()).map(|record| record.id).collect();
+        let deleted_published: BTreeSet<_> =
+            records.iter().filter(|record| record.deleted_at.is_some() && record.version().is_some()).map(|record| record.id).collect();
+        let mut referenced = BTreeSet::new();
+        if !deleted_published.is_empty() {
+            let draft_dir = self.drafts_dir();
+            super::check_record_names(&draft_dir)?;
+            for id in record_ids(&draft_dir)? {
+                let meta = self.read_meta(&id)?;
+                if let Some(template) = meta.template_slug.strip_prefix(FIRM_PREFIX) {
+                    let template = Id::parse(template).map_err(|_| Error::Damaged)?;
+                    if deleted_published.contains(&template) {
+                        referenced.insert(template);
+                    }
+                }
+            }
+        }
+
+        let mut changed = false;
+        let now = self.now();
+        for record in records {
+            let Some(deleted_at) = record.deleted_at else { continue };
+            if referenced.contains(&record.id) {
+                continue;
+            }
+            changed |= remove_if_present(&self.package_path(&record.id))?;
+            let lineage = record.replaces.is_some_and(|parent| visible.contains(&parent));
+            // An unconfirmed receipt can be retried until the hosted conversion expires.
+            let receipt = record.assistant_revision.is_some() && !trusted_since.is_some_and(|since| now - deleted_at.max(since) >= Duration::days(1));
+            if !lineage && !receipt {
+                changed |= remove_if_present(&self.record_path(&record.id))?;
+            }
+        }
+        // A failed import can leave a package behind before writing its record.
+        for entry in std::fs::read_dir(&dir).map_err(|_| Error::Unavailable)? {
+            let entry = entry.map_err(|_| Error::Unavailable)?;
+            if let Some(id) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".package")).and_then(|id| Id::parse(id).ok())
+                && ids.binary_search(&id).is_err()
+            {
+                changed |= remove_if_present(&entry.path())?;
+            }
+        }
+        if changed {
+            sealed::sync_dir(&dir).map_err(|_| Error::Unavailable)?;
+        }
+        Ok(visible.len())
     }
 
     fn replacement_parents(&self) -> Result<BTreeSet<Id>, Error> {
@@ -388,6 +453,14 @@ impl Store {
             e => e,
         })?;
         unpack(&plain).ok_or(Error::Damaged)
+    }
+}
+
+fn remove_if_present(path: &std::path::Path) -> Result<bool, Error> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Error::Unavailable),
     }
 }
 

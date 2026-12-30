@@ -468,7 +468,9 @@ fn a_deleted_template_version_still_opens_and_applies_in_existing_documents() {
     assert_eq!(site.templates()[0]["id"], v2);
 
     site.world().plugin = PUBLISHER;
+    site.good(PERSON, "documents/delete", json!({"id":old_document}));
     site.good(PERSON, "templates/delete", one.clone());
+    site.good(PERSON, "documents/recover", json!({"id":old_document}));
     site.good(PERSON, "templates/delete", one.clone());
     site.good(PERSON, "templates/delete", json!({"caller":PERSON, "id":v3}));
     site.post(PERSON, "templates/read", one).is(404, "not_found");
@@ -481,6 +483,13 @@ fn a_deleted_template_version_still_opens_and_applies_in_existing_documents() {
     assert_eq!(old["firm_template"]["id"], v1);
     assert_eq!(old["firm_template"]["version"], 1);
     assert_eq!(old["firm_template"]["groups"][1]["label"], "Fee");
+    let copy_body = json!({"id":old_document,"revision":1,"docx":old["docx"],"sources":[]});
+    site.post(OWNER, "documents/copy", copy_body.clone()).is(404, "not_found");
+    site.world().plugin = EXPIRED;
+    site.post(PERSON, "documents/copy", copy_body.clone()).is(403, "licence_inactive");
+    site.world().plugin = ACTIVE;
+    let copy = text(&site.good(PERSON, "documents/copy", copy_body)["id"]);
+    assert_eq!(site.good(PERSON, "documents/read", json!({"id":copy}))["firm_template"], old["firm_template"]);
     assert_eq!(site.good(PERSON, "documents/read", json!({"id":current}))["document"]["template_version"], 2);
     let applied =
         json!({"id":old_document, "revision":1, "proceeding":null, "linked_proceeding":null, "details":values("Imre Vantongeren"), "kept":[]});
@@ -490,6 +499,34 @@ fn a_deleted_template_version_still_opens_and_applies_in_existing_documents() {
     site.good(PERSON, "documents/apply", applied);
     let export = site.good(PERSON, "documents/export", json!({"id":old_document, "revision":2, "format":"word"}));
     assert!(text_of(&export["docx"]).contains("Imre Vantongeren"));
+
+    if let Some(older) = std::env::var_os("LINCHPIN_DRAFT_OLDER_READER") {
+        let Site { dir, _runtime, .. } = site;
+        drop(_runtime);
+        let snapshot_dir = tempfile::tempdir().unwrap();
+        let state = snapshot_dir.path().join("state");
+        assert!(std::process::Command::new("cp").arg("-a").arg(dir.path().join("state")).arg(&state).status().unwrap().success());
+        let before = snapshot(&state);
+        let config = program(snapshot_dir.path(), |_| {});
+        let mut child = std::process::Command::new(older).args(config.get_args()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                let _ = child.wait();
+                panic!("older Draft did not refuse the snapshot");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let result = child.wait_with_output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("store: store unavailable"));
+        assert_eq!(snapshot(&state), before);
+        eprintln!("older Draft refused the migrated snapshot without changing its bytes");
+    }
 }
 
 #[test]
@@ -505,4 +542,42 @@ fn removal_requires_an_active_publisher_and_cannot_withdraw_a_pending_version() 
     site.good(PERSON, "templates/publish", body.clone());
     site.good(PERSON, "templates/withdraw", body.clone());
     site.good(PERSON, "templates/withdraw", body);
+}
+
+#[test]
+fn repeated_removal_reclaims_space_without_disabling_the_visible_limit() {
+    let (site, signer) = site();
+    let package = signer.package(PERSON, DOCX);
+    let templates = site.dir.path().join("state/templates");
+    for _ in 0..201 {
+        let id = text(&site.good(PERSON, "templates/import", package.clone())["id"]);
+        site.good(PERSON, "templates/delete", json!({"caller":PERSON,"id":id}));
+    }
+    assert!(site.templates().is_empty());
+    assert_eq!(std::fs::read_dir(&templates).unwrap().count(), 1, "only the audit directory remains");
+    let mut first = None;
+    for _ in 0..200 {
+        let id = text(&site.good(PERSON, "templates/import", package.clone())["id"]);
+        first.get_or_insert(id);
+    }
+    let refused = site.post(PERSON, "templates/import", package.clone());
+    refused.is(422, "refused");
+    assert_eq!(refused.json()["error"]["reason"], "too_many_templates");
+    site.good(PERSON, "templates/delete", json!({"caller":PERSON,"id":first.unwrap()}));
+    site.good(PERSON, "templates/import", package);
+    assert_eq!(site.templates().len(), 200);
+}
+
+#[test]
+fn removing_an_unused_successor_keeps_the_visible_predecessor_from_forking() {
+    let (site, signer) = site();
+    let parent = site.import(&signer);
+    let child = site.import(&signer);
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON,"id":parent}));
+    site.good(PERSON, "templates/publish", json!({"caller":PERSON,"id":child,"replaces":parent}));
+    site.good(PERSON, "templates/withdraw", json!({"caller":PERSON,"id":child}));
+    site.good(PERSON, "templates/delete", json!({"caller":PERSON,"id":child}));
+    assert!(!site.dir.path().join("state/templates").join(format!("{child}.package")).exists());
+    let retry = site.import(&signer);
+    site.post(PERSON, "templates/publish", json!({"caller":PERSON,"id":retry,"replaces":parent})).is(409, "conflict");
 }
