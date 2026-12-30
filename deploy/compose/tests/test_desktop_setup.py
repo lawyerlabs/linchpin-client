@@ -542,11 +542,19 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertRegex((desktop_setup.PLUGINS / "canlii/token").read_text(), "^[0-9a-f]{64}$")
         desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "canlii-tls", "canlii", "canlii-proxy")
 
-    def test_legalx_is_in_the_settings_only_while_its_file_is_in_the_stack(self):
+    def test_an_earlier_stack_gets_hosted_legalx_on_the_next_setup(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        earlier = self.plugins()
+        self.assertTrue(earlier.pop("hosted_legalx"))
+        path.write_text(json.dumps(earlier))
+        self.assertEqual(self.plugins(), {**earlier, "hosted_legalx": True})
+
+    def test_legalx_switches_between_hosted_and_the_legacy_overlay(self):
         without = self.plugins()
         self.assertNotIn("firm.legalx", without["backends"])
         self.assertFalse((desktop_setup.PLUGINS / "legalx").exists())
         plugins = self.plugins(LINCHPIN_LEGALX="on")
+        self.assertNotIn("hosted_legalx", plugins)
         self.assertEqual(plugins["backends"], {**without["backends"], "firm.legalx": {
             "destination": "https://legalx-proxy:8443/v2/action",
             "credential_file": "/instance/config/legalx/token", "ca_file": "/instance/config/ca.pem"}})
@@ -559,13 +567,21 @@ class ShareAndSignTests(unittest.TestCase):
         # The plugin service does not start if a key folder is not in the stack.
         self.assertEqual(self.plugins(), {**without, "key_mounts": {}})
 
-    def test_setup_keeps_a_legalx_backend_of_the_operator(self):
+        self.assertEqual((desktop_setup.PLUGINS / "legalx/token").read_text(), token)
+
+    def test_setup_keeps_operator_legalx_settings_even_if_only_one_field_differs(self):
         path = desktop_setup.PLUGINS / "plugins.json"
+        default = self.plugins()
         own = {"firm.legalx": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
-        path.write_text(json.dumps({**self.plugins(), "backends": own, "key_mounts": {"firm.legalx": "/other"}}))
-        for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
-            plugins = self.plugins(**environment)
-            self.assertEqual((plugins["backends"]["firm.legalx"], plugins["key_mounts"]), (own["firm.legalx"], {"firm.legalx": "/other"}))
+        mount = {"firm.legalx": "/instance/legalx-key"}
+        for backend, mounts in ((own, mount), (own, {}), ({}, mount),
+                                ({"firm.legalx": desktop_setup.backend_settings("legalx")}, {"firm.legalx": "/other"})):
+            settings = {**default, "backends": {**default["backends"], **backend}, "key_mounts": mounts}
+            for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
+                path.write_text(json.dumps(settings))
+                plugins = self.plugins(**environment)
+                self.assertNotIn("hosted_legalx", plugins)
+                self.assertEqual((plugins["backends"], plugins["key_mounts"]), (settings["backends"], mounts))
 
     def test_a_later_run_keeps_the_draft_settings_of_the_operator(self):
         self.plugins()
