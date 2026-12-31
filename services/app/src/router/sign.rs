@@ -940,6 +940,9 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         check_id(&id)?;
         let draft = a.store.read(&id).map_err(store_error)?;
         let owner = draft.owner.clone();
+        if owner != a.identity.user_id {
+            return Err(failure(StatusCode::FORBIDDEN, "owner_required"));
+        }
         let Some(sub) = a.store.submission(&id, &owner).map_err(store_error)? else {
             return Err(failure(StatusCode::CONFLICT, "not_accepted"));
         };

@@ -66,7 +66,7 @@ The free plan has ten sends each month for the whole firm.
 - **Keep the signed record on the firm's server.** When signing completes,
   the signed PDF, signing certificate page and audit log are stored encrypted
   on the firm's server. Staff download them from the Sign page and can delete a
-  filed record. The sender is notified if a request is declined or expires.
+  filed record. The draft owner is notified if a request is declined or expires.
 - **Get completed copies by email.** Signers and the sender get separate
   messages, also when they use the same mailbox. Signers get the signed PDF
   only, because the audit log names the other signers and their email and
@@ -80,10 +80,10 @@ The free plan has ten sends each month for the whole firm.
   three files are saved on the firm's server, Linchpin reads the signed PDF
   back and sends the service its fingerprint (SHA-256). If the service's copy
   differs, Linchpin keeps its files, fetches them again and, if they still
-  differ, tells staff. Email does not start or stop this confirmation. While
-  firm mail is off, filing and confirmation wait.
-- **Send your own requests.** Each person sends their own requests, is named
-  as the sender and gets the staff copy.
+  differ, tells staff. A failed email does not stop confirmation. This build
+  needs firm mail configured to start the filing worker.
+- **Send your own requests.** Only the draft owner can send the request or
+  use its signing mail actions. The owner is named as the sender and gets the staff copy.
 
 ## Limits
 
@@ -143,14 +143,11 @@ the backup was made.
 
 ## The seal on signed PDFs
 
-This is the notice for a firm before its first send. *The wording is approved
-for now. It is still a draft until publication review. The product does not
-show it yet.*
+Before a firm’s first send, Linchpin shows this notice.
 
 > Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.
 
-The signed-copy email is to carry a shorter text about the seal. It does not do
-so yet.
+The signed-copy email includes a shorter version about the seal.
 
 ## Privacy
 
