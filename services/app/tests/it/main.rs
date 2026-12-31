@@ -2559,6 +2559,7 @@ mod sign_relay {
             drafts: None,
             mail: None,
             records: None,
+            registration: None,
         };
         let app = AppState {
             bridge: Arc::new(Stub(true)),
@@ -2593,6 +2594,56 @@ mod sign_relay {
         cfg.drafts = Some(Arc::new(linchpin_app::sign_drafts::DraftStore::open(&dir.0).unwrap()));
         cfg.mail = Some(Arc::new(linchpin_sendmail::FakeSink::new()));
         (app, auth, firm)
+    }
+
+    #[tokio::test]
+    async fn prepared_sign_is_not_ready_and_opening_pages_does_not_contact_hosted_sign() {
+        use linchpin_app::sign_registration::{Allowance, CallError, Hosted, Registrar, Registration};
+        struct Uncalled;
+        impl Hosted for Uncalled {
+            fn register(&self, _: &str) -> Result<Registration, CallError> {
+                panic!("page opens must not register")
+            }
+            fn registration(&self) -> Result<Registration, CallError> {
+                panic!("page opens must not ask Ops before registration")
+            }
+            fn confirm(&self, _: &str) -> Result<Registration, CallError> {
+                panic!("page opens must not confirm")
+            }
+            fn move_here(&self) -> Result<Registration, CallError> {
+                panic!("page opens must not move an account")
+            }
+            fn deactivate(&self) -> Result<Registration, CallError> {
+                panic!("page opens must not turn off Sign")
+            }
+            fn allowance(&self, _: &str) -> Result<Allowance, CallError> {
+                panic!("page opens must not ask Sign before registration")
+            }
+        }
+        let dir = sign_drafts::Dir::new();
+        let (mut app, auth, firm) = mount(Err(FirmError::Unknown), &dir);
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().registration = Some(Arc::new(Registrar::new(Arc::new(Uncalled), dir.0.clone(), true)));
+        let get = |path: &str| {
+            Request::builder()
+                .uri(path)
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (status, checklist) = send(app.clone(), get("/app/admin/onboarding")).await;
+        assert_eq!(status, StatusCode::OK);
+        let step = checklist.split_once("id=\"step-signing\"").unwrap().1.split_once("</summary>").unwrap().0;
+        assert!(step.contains("Not set up"));
+        let (status, admin) = send(app.clone(), get("/app/admin/signing")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!admin.contains("Synthetic Destination"));
+        let (status, staff) = send(app.clone(), get("/app/sign")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!staff.contains("id=\"sign-workspace\""));
+        let (status, _) = send(app, get("/app/sign/api/destination")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(auth.calls.lock().unwrap().is_empty() && firm.calls.lock().unwrap().is_empty());
     }
 
     async fn saved(app: &AppState) -> (String, serde_json::Value) {

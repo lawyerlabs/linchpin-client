@@ -21,3 +21,4 @@ pub mod sign_drafts;
 pub mod sign_mail;
 pub mod sign_poller;
 pub mod sign_records;
+pub mod sign_registration;

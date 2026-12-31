@@ -131,7 +131,8 @@ pub(super) async fn next(s: &AppState, token: &str) -> String {
 }
 
 async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<&str>) -> Response {
-    let progress = progress(s, token).await;
+    use crate::sign_registration::StepStatus;
+    let (progress, signing) = tokio::join!(progress(s, token), super::registration_state(s, user));
     let link = |href: &str, label: &str, words: &str| format!("<p>{words}</p><p><a href=\"{href}\">{label}</a></p>");
     let steps = [
         Step {
@@ -196,7 +197,13 @@ async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<
         Step {
             id: "signing",
             title: "Signing",
-            status: Status::set(s.sign.is_some()),
+            status: match signing.step() {
+                StepStatus::NotSetUp => Status::NotSetUp,
+                StepStatus::CheckStatus => Status::Review,
+                StepStatus::NeedsAttention => Status::Attention,
+                StepStatus::Done => Status::Done,
+                StepStatus::Unavailable => Status::Unknown,
+            },
             body: link("/app/admin/signing", "Open Signing", "Clients sign documents online. You can change the text of the invitation."),
         },
         Step {
@@ -220,7 +227,7 @@ async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<
         "<h1>Get started with Linchpin</h1>{note}\
          <p role=\"status\">{done} of {} steps done</p>\
          <p class=\"muted\">Set up email before you add people, because each new person signs in with an emailed code. \
-         Each status shows the settings on this server. It does not confirm that a service works.</p>\
+         Configured describes the setup on this server. It does not confirm that a service works.</p>\
          <ol class=\"setup-steps\" aria-label=\"Firm setup checklist\">{}</ol>\
          <h2 id=\"h-optional\">Optional</h2><ul class=\"setup-steps\" aria-labelledby=\"h-optional\">{}</ul>",
         steps.len(),
