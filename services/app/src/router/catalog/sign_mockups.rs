@@ -3,8 +3,8 @@ use super::super::icons::{Icon, Tone, state_html};
 use super::super::ui::{Button, Message, field};
 
 const EMAIL: &str = "admin@example.test";
-const NOTICE: &str = "Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Adobe Reader may show a warning about the seal. Signers use a link sent to their email address. Linchpin does not check their identity. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.";
-const EMAIL_NOTICE: &str = "Linchpin seals the signed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Adobe Reader may show a warning about the seal. Signers use a link sent to their email address. Linchpin does not check their identity.";
+const NOTICE: &str = "Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.";
+const EMAIL_NOTICE: &str = "Linchpin seals the signed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate.";
 const COPY_HEAD: &str = "Subject: Signing complete: Retainer agreement\n\nRetainer agreement has been signed by all signers.\n\nLast signature: December 31, 2026 at 15:04 UTC\nFirm: Example Law\nOwner: Sample Lawyer\n";
 const NEW_EMAIL: &str = "new-admin@example.test";
 const RENEWS: &str = "December 31, 2026 at 7:00 p.m.";
