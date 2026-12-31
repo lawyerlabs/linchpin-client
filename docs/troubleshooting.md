@@ -46,6 +46,8 @@ Without internet access, put `config.json`, `tokenizer.json` and
 | "Free Sign for this address is in use on another computer." | Select **Move to this computer** if the page offers it. If not, contact Linchpin. |
 | "This PDF has interactive form fields." | Use a copy that shows the completed values on the page and has no fields. |
 | "This PDF is over 10 MiB" | Use a smaller file. |
+| "Sign could not accept this request." | Nothing was sent. The PDF may be damaged or too large to check. Save the PDF again in another program, or split a very long PDF. |
+| "Sign is busy." | Nothing was sent. Review the request and send it again in a few minutes. |
 | Email is shown as not ready | Set up or test email on **Admin > Email**. |
 | "Your firm has used its monthly Sign allowance." or "Your firm used its 10 signature requests this month." | Send after the renewal date. Then save a fresh revision, review it and send. |
 | Send outcome is unknown | **Do not send again.** Use **Check status**. |

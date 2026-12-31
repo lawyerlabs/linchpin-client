@@ -26,9 +26,9 @@ Each person sees only their own recordings. No page lets an administrator open
 another person's recording. This limit applies inside Linchpin. A person who
 controls the server, or a backup and its recovery key, can decrypt recordings.
 
-The server can give the owner a recording's audio (a ZIP file) and its
-transcript (a text file). Nobody else can download them, administrators
-included. **There is no download button yet.**
+The owner can select **Download audio** (a ZIP file) and **Download
+transcript** (a text file). Nobody else can download them, administrators
+included.
 
 ## Set up the speech model
 
@@ -51,7 +51,10 @@ with one second of silence. While the check fails:
   **Try again**.
 
 After the check passes, Record stays until the server restarts. If the model
-fails later, parts wait and **Admin > Recording** shows the steps.
+fails later, parts wait and **Admin > Recording** shows the steps. The list says
+"Waiting for the speech model".
+
+**Admin > Recording** does not show server paths. They are in the server log.
 
 If `capture.key` is missing and recordings exist, Capture is unavailable. The
 server does not make a new key.
@@ -67,9 +70,6 @@ requested stop or restart does not count.
   up to 5 GB of audio.
 - **Lost browser.** If a recording gets no audio for 12 hours, the server saves
   the parts that arrived. Audio that the browser did not send is lost.
-- **Waiting status.** While a part waits for the speech model, the list shows
-  "Transcribing". It does not say that it waits for the model.
-- **Audio without a transcript.** The list cannot play it yet.
 - **Get permission.** Linchpin ships no legal text. Consent law depends on the
   place. An administrator can add the firm's own text.
 - **Backup is manual.** See [Back up and restore](../../deploy/compose/DESKTOP.md#back-up-and-restore).
@@ -91,8 +91,6 @@ requested stop or restart does not count.
 
 ## Next
 
-1. Add the download buttons, the waiting status and playback without a
-   transcript.
-2. Test a real microphone, browsers and a screen reader. Measure speed and
+1. Test a real microphone, browsers and a screen reader. Measure speed and
    memory on firm hardware.
-3. Rehearse the packaged install, then ship Capture in a named release.
+2. Rehearse the packaged install, then ship Capture in a named release.
