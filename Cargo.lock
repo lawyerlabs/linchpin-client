@@ -4930,6 +4930,7 @@ dependencies = [
  "chrono",
  "getrandom 0.3.4",
  "hmac",
+ "linchpin-sealed-store",
  "linchpin-sendmail",
  "psl",
  "ring",

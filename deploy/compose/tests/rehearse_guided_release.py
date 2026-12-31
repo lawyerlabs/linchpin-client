@@ -82,8 +82,8 @@ class Guided(rehearse_release.Rehearsal):
         shutil.copytree(backups, self.stack / "backups", dirs_exist_ok=True)
         self.tool("prepare", self.stack, release, "--approve", name)
         pilot.in_terminal(self.stack, ["restore"], [("(not shown):", self.key), ("Type yes:", "yes")])
-        # Of the app folder, a backup has only the firm settings and the filed Sign records with their key.
-        kept = ("app-state/firm-settings.bin", "app-state/firm.key", "app-state/draft.key", "app-state/records")
+        kept = ("app-state/firm-settings.bin", "app-state/firm.key", "app-state/draft.key", "app-state/records",
+                "app-state/drafts", "app-state/sign-registration-required", "app-state/registration.json")
         restored = self.data()
         for path in set(before) | set(restored):
             if not path.startswith("app-state/") or path.startswith(kept):

@@ -28,6 +28,16 @@ pub fn poll_once(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &A
     if !mail.is_on() {
         return (0, 0, 0, 0);
     }
+    poll_active(drafts, firm, Some(mail))
+}
+
+/// A restored snapshot can lack a delivery result written after backup. Keep the
+/// request and filing work moving without reserving or delivering any mail.
+pub fn poll_once_during_restore_pause(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>) -> (usize, usize, usize, usize) {
+    poll_active(drafts, firm, None)
+}
+
+fn poll_active(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: Option<&Arc<dyn MailTransport>>) -> (usize, usize, usize, usize) {
     let active = match drafts.active_submissions() {
         Ok(v) => v,
         Err(e) => {
@@ -52,7 +62,12 @@ pub fn poll_once(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &A
     (checked, invitations, files, errors)
 }
 
-fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: &Arc<dyn MailTransport>, id: &str) -> Result<(usize, usize), ()> {
+fn poll_submission(
+    drafts: &Arc<DraftStore>,
+    firm: &Arc<dyn FirmForward>,
+    mail: Option<&Arc<dyn MailTransport>>,
+    id: &str,
+) -> Result<(usize, usize), ()> {
     let draft = drafts.read(id).map_err(|e| {
         log::warn!("sign poller {id}: read failed: {e:?}");
     })?;
@@ -82,7 +97,9 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
                 return Err(());
             }
             confirm_filing(drafts, firm, &records, id, &draft.owner, &request_id);
-            send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
+            if let Some(mail) = mail {
+                send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
+            }
             Ok((0, 1))
         }
         SubmissionStatus::Filed => {
@@ -90,8 +107,18 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
             if sub.confirm_pending {
                 confirm_filing(drafts, firm, &records, id, &draft.owner, &request_id);
             }
-            if sub.copies_pending {
+            if sub.copies_pending
+                && let Some(mail) = mail
+            {
                 send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
+            }
+            Ok((0, 0))
+        }
+        SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled => {
+            if sub.owner_notice_pending
+                && let Some(mail) = mail
+            {
+                send_owner_notice_once(drafts, mail, id, &draft.owner, &request_id, &snapshot, sub.status);
             }
             Ok((0, 0))
         }
@@ -199,7 +226,7 @@ fn ledger_entry(drafts: &DraftStore, id: &str, kind: LedgerKind, slot: LedgerSlo
 fn poll_in_progress(
     drafts: &Arc<DraftStore>,
     firm: &Arc<dyn FirmForward>,
-    mail: &Arc<dyn MailTransport>,
+    mail: Option<&Arc<dyn MailTransport>>,
     id: &str,
     owner: &str,
     request_id: &str,
@@ -259,12 +286,15 @@ fn poll_in_progress(
                 EnvelopeState::Expired => SubmissionStatus::Expired,
                 _ => SubmissionStatus::Cancelled,
             };
-            let _ = drafts.close_submission(id, owner, request_id, status);
-            send_owner_notice_once(drafts, mail, id, owner, request_id, snapshot, ext.state);
+            drafts.close_submission(id, owner, request_id, status).map_err(|_| ())?;
+            if let Some(mail) = mail {
+                send_owner_notice_once(drafts, mail, id, owner, request_id, snapshot, status);
+            }
             return Ok((0, 0));
         }
         EnvelopeState::InProgress => {}
     }
+    let Some(mail) = mail else { return Ok((0, 0)) };
     let mut sent = 0;
     for (slot, r) in ext.recipients.iter().enumerate() {
         if r.status != SignerStatus::Pending {
@@ -315,7 +345,7 @@ fn send_owner_notice_once(
     owner: &str,
     request_id: &str,
     snapshot: &SendSnapshot,
-    state: EnvelopeState,
+    state: SubmissionStatus,
 ) {
     let slot = LedgerSlot::Index(0);
     let Some(closed) = drafts.read(id).ok().and_then(|d| d.submission) else { return };
@@ -326,8 +356,8 @@ fn send_owner_notice_once(
         return;
     }
     let event = match state {
-        EnvelopeState::Declined => OwnerNoticeEvent::Declined,
-        EnvelopeState::Expired => OwnerNoticeEvent::Expired,
+        SubmissionStatus::Declined => OwnerNoticeEvent::Declined,
+        SubmissionStatus::Expired => OwnerNoticeEvent::Expired,
         _ => OwnerNoticeEvent::Cancelled,
     };
     let outcome = sign_mail::send_owner_notice(
@@ -817,6 +847,57 @@ mod tests {
 
     fn lifecycle(store: &DraftStore, id: &str) -> serde_json::Value {
         crate::router::sign::lifecycle(id, &store.read(id).unwrap().submission.unwrap())
+    }
+
+    #[test]
+    fn restore_pause_saves_a_terminal_notice_before_the_hosted_request_disappears() {
+        let store = test_store();
+        let (id, _) = accepted(&store, &[("Signer One", "one@example.test")]);
+        let firm =
+            Arc::new(FakeFirm::new(ext(EnvelopeState::Declined, SigningOrder::Parallel, vec![(11, "one@example.test", 1, SignerStatus::Declined)])));
+        let transport: Arc<dyn FirmForward> = firm.clone();
+
+        assert_eq!(poll_once_during_restore_pause(&store, &transport).3, 0);
+        let sub = store.read(&id).unwrap().submission.unwrap();
+        assert_eq!(sub.status, SubmissionStatus::Declined);
+        assert!(sub.owner_notice_pending);
+        assert!(sub.ledger.is_empty());
+        let dir = state_dir(&store);
+        drop(store);
+
+        let store = reopen(&dir);
+        firm.set(ext(EnvelopeState::Cancelled, SigningOrder::Parallel, vec![]));
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        poll(&store, &firm, &mail);
+        assert_eq!(recipients(&mail), ["owner@example.test"]);
+        assert!(store.active_submissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn restore_pause_files_and_confirms_before_deferred_copies_resume() {
+        let store = test_store();
+        let (id, _, firm) = completed(&store);
+        let transport: Arc<dyn FirmForward> = firm.clone();
+        firm.confirm_refused.store(true, Ordering::Relaxed);
+        assert_eq!(poll_once_during_restore_pause(&store, &transport).2, 1);
+        let submission = store.read(&id).unwrap().submission.unwrap();
+        assert!(submission.copies_pending && submission.confirm_pending);
+        assert!(submission.ledger.is_empty());
+
+        firm.confirm_refused.store(false, Ordering::Relaxed);
+        assert_eq!(poll_once_during_restore_pause(&store, &transport).2, 0);
+        assert_eq!(firm.confirmed.lock().unwrap().len(), 1);
+        let submission = store.read(&id).unwrap().submission.unwrap();
+        assert!(submission.copies_pending && !submission.confirm_pending);
+        assert!(submission.ledger.is_empty());
+
+        let mail = Arc::new(FakeMail::default());
+        assert_eq!(poll(&store, &firm, &mail).2, 0);
+        assert_eq!(recipients(&mail), EVERYONE);
+        assert_eq!(poll(&store, &firm, &mail).2, 0);
+        assert_eq!(recipients(&mail), EVERYONE);
+        assert!(store.active_submissions().unwrap().is_empty());
     }
 
     #[test]

@@ -4,7 +4,9 @@
 ([docs/intent/278-sign-pwa.md](../../intent/278-sign-pwa.md)). Auth and Sign
 owner review applies to this decision and each implementing change.
 
-**Amended (2026-12-26):** The guided setup's backup includes the filed records and `draft.key`, which encrypts them. Drafts stay out.
+**Amended (2026-12-31):** The guided setup's encrypted format 6 backup includes drafts,
+outstanding requests with their send history, filed records and `draft.key`. Restoring resumes
+from the saved state. Earlier backups did not include the drafts or outstanding requests.
 
 **Amended (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) gives Auth and Sign one mail setting.
 
@@ -134,11 +136,9 @@ This reverses, for Sign, ADR 0015's deferral of firm SMTP.
 
 ## Consequences
 
-- `staff-web` gains a state directory, a draft key and expiry work.  Drafts
-  are not in the firm backup (ADR 0015 §6); the operator ruled backup out
-  of scope on 2026-12-15.
-- Losing the draft key loses all unsent drafts. Sent requests are not
-  affected.
+- `staff-web` gains a state directory, a draft key and expiry work.
+- Losing the draft key makes locally saved Sign data unreadable. A current
+  encrypted firm backup can recover the drafts, outstanding requests and filed records.
 - Auth and Sign owner review is needed before the draft store merges.
 - Each firm must configure outgoing mail before it can use Sign. Installers
   need a setup guide and a test-message action.

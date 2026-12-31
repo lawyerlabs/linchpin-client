@@ -112,6 +112,9 @@ func writeAs(t *testing.T, source *stack, version int) (key string) {
 func TestABackupFromBeforeCaptureWarnsAndDestroysNothing(t *testing.T) {
 	source, _ := newStack(t, t.TempDir())
 	useStack(t, source)
+	if err := os.RemoveAll(filepath.Join(source.data, "app-state/drafts")); err != nil {
+		t.Fatal(err)
+	}
 	key := writeAs(t, source, 5)
 
 	// An installation with recordings keeps them.
@@ -132,6 +135,7 @@ func TestABackupFromBeforeCaptureWarnsAndDestroysNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	said(t, target, noCapture)
+	said(t, target, noSignDrafts)
 	target.out.(interface{ Reset() }).Reset()
 	target.in = bufio.NewReader(strings.NewReader("no\n"))
 	before = tree(t, target.data)
@@ -146,6 +150,9 @@ func TestABackupFromBeforeCaptureWarnsAndDestroysNothing(t *testing.T) {
 	target.in = bufio.NewReader(strings.NewReader("yes\n"))
 	if err := target.run([]string{"restore"}); err != nil {
 		t.Fatal(err)
+	}
+	if !target.exists(record+"signed.bin") || target.exists("app-state/drafts") {
+		t.Fatal("the earlier backup should restore filed Sign records only")
 	}
 }
 
@@ -285,5 +292,32 @@ func TestRestoreGivesCaptureToTheAppUser(t *testing.T) {
 	stat := info.Sys().(*syscall.Stat_t)
 	if info.Mode() != fs.FileMode(0o600) || int(stat.Uid) != os.Getuid() || int(stat.Gid) != os.Getgid() {
 		t.Errorf("the key has the mode %v and the owner %d:%d", info.Mode(), stat.Uid, stat.Gid)
+	}
+}
+
+func TestCaptureOnlyFormat6WarnsAboutMissingSignRecovery(t *testing.T) {
+	source, _ := newStack(t, t.TempDir())
+	useStack(t, source)
+	useCapture(t, source)
+	if err := os.RemoveAll(filepath.Join(source.data, "app-state/drafts")); err != nil {
+		t.Fatal(err)
+	}
+	key := writeAs(t, source, 6)
+	target := restoreTarget(t, source, key)
+	if err := target.run([]string{"check"}); err != nil {
+		t.Fatal(err)
+	}
+	said(t, target, noSignDrafts)
+	said(t, target, "Audio parts: 3.")
+	target.out.(interface{ Reset() }).Reset()
+	if err := target.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	output := target.out.(interface{ String() string }).String()
+	if warning, question := strings.Index(output, noSignDrafts), strings.Index(output, "Type yes"); warning < 0 || warning > question {
+		t.Error("Sign recovery omission must be shown before confirming restore")
+	}
+	if !target.exists(record+"signed.bin") || !target.exists("app-state/"+captureKey) {
+		t.Fatal("legacy format 6 must retain Capture and filed Sign records")
 	}
 }
