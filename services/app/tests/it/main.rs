@@ -2993,25 +2993,64 @@ mod sign_relay {
             let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().clone();
             let original = store.read(&id).unwrap().pdf;
             let path = format!("/{id}/send");
+            let retry = confirm.clone();
             let (status, body) = if later {
                 let (status, body) = send(app.clone(), draft_call("POST", &path, confirm)).await;
                 assert_eq!(status, StatusCode::CONFLICT, "{body}");
                 assert!(body.contains("outcome_unknown"));
                 *firm.pdf_refusal.lock().unwrap() = Some((reason, matching));
-                send(app, draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await
+                send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await
             } else {
                 *firm.pdf_refusal.lock().unwrap() = Some((reason, matching));
-                send(app, draft_call("POST", &path, confirm)).await
+                send(app.clone(), draft_call("POST", &path, confirm)).await
             };
             if matching {
                 assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-                assert!(body.contains(reason));
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], reason);
+                let provider_calls = firm.calls.lock().unwrap().len();
+                for _ in 0..2 {
+                    let (status, body) = send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], reason);
+                }
+                let (status, reopened) = send(app.clone(), draft_call("GET", &format!("/{id}"), serde_json::Value::Null)).await;
+                assert_eq!(status, StatusCode::OK);
+                let reopened: serde_json::Value = serde_json::from_str(&reopened).unwrap();
+                assert_eq!(reopened["status"], "rejected");
+                assert_eq!(reopened["pdf_rejection"], reason);
+                assert_eq!(StatusCode::CONFLICT, send(app, draft_call("POST", &path, retry)).await.0);
+                assert_eq!(firm.calls.lock().unwrap().len(), provider_calls);
             } else {
                 assert_eq!(status, StatusCode::CONFLICT);
                 assert!(body.contains("outcome_unknown"));
             }
             assert_eq!(store.read(&id).unwrap().pdf.as_slice(), original.as_slice());
         }
+    }
+
+    #[tokio::test]
+    async fn sign_legacy_rejected_record_reopens_with_generic_status() {
+        use linchpin_app::sign_drafts::SubmissionOutcome;
+        let dir = sign_drafts::Dir::new();
+        let (app, _, _) = mount(Err(FirmError::Unknown), &dir);
+        let (id, confirm) = saved(&app).await;
+        let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().clone();
+        assert_eq!(send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await.0, StatusCode::CONFLICT);
+        let request = store.submission(&id, USER).unwrap().unwrap().request_id;
+        store.resolve_submission(&id, USER, &request, SubmissionOutcome::Rejected(None)).unwrap();
+
+        // The encrypted draft record has the same JSON shape as an older record without a reason.
+        let saved = store.read(&id).unwrap();
+        assert!(serde_json::to_value(&saved).unwrap()["submission"].get("pdf_rejection").is_none());
+        let (status, reopened) = send(app.clone(), draft_call("GET", &format!("/{id}"), serde_json::Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        let reopened: serde_json::Value = serde_json::from_str(&reopened).unwrap();
+        assert_eq!(reopened["status"], "rejected");
+        assert!(reopened.get("pdf_rejection").is_none());
+
+        let (status, body) = send(app, draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], "rejected");
     }
 
     #[tokio::test]

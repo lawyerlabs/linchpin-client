@@ -438,13 +438,29 @@ fn forward_error(e: ForwardError) -> FirmError {
     }
 }
 
-/// Lowercase hex SHA-256 of `bytes`.
+/// PDF-specific explanations from a correlated, known rejection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PdfRejection {
+    SignedPdf,
+    UnsupportedPdfForm,
+}
+
+impl PdfRejection {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::SignedPdf => "signed_pdf",
+            Self::UnsupportedPdfForm => "unsupported_pdf_form",
+        }
+    }
+}
+
 /// The final answer of the firm Sign service for one submission.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Settled {
     Accepted,
     AllowanceExhausted,
-    Rejected,
+    Rejected(Option<PdfRejection>),
 }
 
 /// Reads a submission reply. The caller must first match its request ID and snapshot hash.
@@ -453,7 +469,8 @@ pub fn settled(http_status: u16, status: Option<&str>, reason: Option<&str>) -> 
     match (http_status, status, reason) {
         (200, Some("send_accepted"), Some("")) => Some(Settled::Accepted),
         (429, Some("rejected"), Some("allowance_exhausted")) => Some(Settled::AllowanceExhausted),
-        (400, Some("rejected"), Some("unsupported_pdf_form" | "signed_pdf")) => Some(Settled::Rejected),
+        (400, Some("rejected"), Some("unsupported_pdf_form")) => Some(Settled::Rejected(Some(PdfRejection::UnsupportedPdfForm))),
+        (400, Some("rejected"), Some("signed_pdf")) => Some(Settled::Rejected(Some(PdfRejection::SignedPdf))),
         (
             400 | 409 | 413 | 415,
             Some("rejected"),
@@ -467,7 +484,7 @@ pub fn settled(http_status: u16, status: Option<&str>, reason: Option<&str>) -> 
                 | "destination_mismatch"
                 | "unsupported_media_type",
             ),
-        ) => Some(Settled::Rejected),
+        ) => Some(Settled::Rejected(None)),
         _ => None,
     }
 }

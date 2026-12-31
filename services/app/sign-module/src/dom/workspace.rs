@@ -35,6 +35,8 @@ struct Stored {
     id: String,
     revision: String,
     status: String,
+    #[serde(default)]
+    pdf_rejection: Option<String>,
     pdf: String,
     package: Value,
 }
@@ -583,6 +585,12 @@ impl Workspace {
             }
             return;
         }
+        let rejection = (stored.status == "rejected").then(|| {
+            status_message(match stored.pdf_rejection.as_deref() {
+                Some(code @ ("signed_pdf" | "unsupported_pdf_form")) => code,
+                _ => "rejected",
+            })
+        });
         let Ok(bytes) = STANDARD.decode(stored.pdf) else {
             return self.open_failed("The saved PDF could not be read.");
         };
@@ -597,7 +605,7 @@ impl Workspace {
         let pages = match opened {
             Ok(pages) => pages,
             Err(linchpin_pdf_pages::render::RenderError::UnsupportedForm) => {
-                return self.open_failed(&linchpin_pdf_pages::render::RenderError::UnsupportedForm.to_string());
+                return self.open_failed(rejection.unwrap_or(linchpin_pdf_pages::render::UNSUPPORTED_FORM_MESSAGE));
             }
             Err(_) => return self.open_failed("The saved PDF could not be opened."),
         };
@@ -642,7 +650,7 @@ impl Workspace {
         if self.page.render_gen.get() != show_generation || self.page.viewer.hidden() {
             return;
         }
-        self.page.say("Saved draft opened. Check its status before sending.");
+        self.page.say(rejection.unwrap_or("Saved draft opened. Check its status before sending."));
         if self.editor.disabled() {
             let _ = self.check.focus();
         } else {

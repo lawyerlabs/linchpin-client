@@ -111,6 +111,8 @@ struct DraftView<'a> {
     id: &'a str,
     revision: &'a str,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_rejection: Option<firm_sign::PdfRejection>,
 }
 
 /// Every state after acceptance stays `send_accepted`: the document is gone and the request
@@ -133,8 +135,12 @@ fn draft_state(submission: Option<&Submission>) -> &'static str {
     }
 }
 
+fn rejected_pdf(submission: Option<&Submission>) -> Option<firm_sign::PdfRejection> {
+    submission.filter(|submission| submission.status == SubmissionStatus::Rejected).and_then(|submission| submission.pdf_rejection)
+}
+
 fn view(d: &Draft) -> DraftView<'_> {
-    DraftView { id: &d.id, revision: &d.revision, status: draft_state(d.submission.as_ref()) }
+    DraftView { id: &d.id, revision: &d.revision, status: draft_state(d.submission.as_ref()), pdf_rejection: rejected_pdf(d.submission.as_ref()) }
 }
 
 #[derive(Deserialize)]
@@ -202,7 +208,12 @@ pub(super) async fn list(State(s): State<AppState>, headers: HeaderMap, uri: axu
         let views: Vec<_> = drafts
             .iter()
             .filter(|d| owner == a.identity.user_id || d.submission.is_none())
-            .map(|d| DraftView { id: &d.id, revision: &d.revision, status: draft_state(d.submission.as_ref()) })
+            .map(|d| DraftView {
+                id: &d.id,
+                revision: &d.revision,
+                status: draft_state(d.submission.as_ref()),
+                pdf_rejection: rejected_pdf(d.submission.as_ref()),
+            })
             .collect();
         Ok(fixed(StatusCode::OK, views))
     })
@@ -523,7 +534,7 @@ pub(super) async fn status(State(s): State<AppState>, Path(id): Path<String>, he
             return Ok(lifecycle_response(&a, &id, &sub));
         }
         let outcome = match sub.status {
-            SubmissionStatus::Rejected => Known::Rejected("rejected"),
+            SubmissionStatus::Rejected => Known::Rejected(sub.pdf_rejection),
             SubmissionStatus::NotSent => {
                 a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
                 return Ok(fixed(StatusCode::OK, serde_json::json!({"status": "not_sent"})));
@@ -551,7 +562,7 @@ pub(super) async fn status(State(s): State<AppState>, Path(id): Path<String>, he
 #[derive(Clone, Copy)]
 enum Known {
     Accepted,
-    Rejected(&'static str),
+    Rejected(Option<firm_sign::PdfRejection>),
     NotSent(&'static str),
     /// Refused at the monthly limit, with the renewal time that the service gave.
     Exhausted(Option<i64>),
@@ -584,9 +595,7 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
     match firm_sign::settled(reply.status, wire.status, wire.reason) {
         Some(Settled::Accepted) => Known::Accepted,
         Some(Settled::AllowanceExhausted) => Known::Exhausted(wire.resets_at),
-        Some(Settled::Rejected) if wire.reason == Some("unsupported_pdf_form") => Known::Rejected("unsupported_pdf_form"),
-        Some(Settled::Rejected) if wire.reason == Some("signed_pdf") => Known::Rejected("signed_pdf"),
-        Some(Settled::Rejected) => Known::Rejected("rejected"),
+        Some(Settled::Rejected(reason)) => Known::Rejected(reason),
         None => Known::Unknown,
     }
 }
@@ -594,7 +603,8 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
 fn settle(a: &Access, draft_id: &str, owner: &str, sub: &Submission, outcome: Known) -> Known {
     let resolved = match outcome {
         Known::Accepted => SubmissionOutcome::Accepted { request_id: sub.request_id.clone(), body_hash: sub.body_hash },
-        Known::Rejected(_) | Known::Exhausted(_) => SubmissionOutcome::Rejected,
+        Known::Rejected(reason) => SubmissionOutcome::Rejected(reason),
+        Known::Exhausted(_) => SubmissionOutcome::Rejected(None),
         Known::NotSent(_) => SubmissionOutcome::NotSent,
         Known::Unknown => return outcome,
     };
@@ -1338,7 +1348,7 @@ fn outcome_response(outcome: Known) -> Response {
         Known::Exhausted(resets_at) => {
             fixed(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({"error": "allowance_exhausted", "resets_at": resets_at}))
         }
-        Known::Rejected(code) => api_error(StatusCode::UNPROCESSABLE_ENTITY, code),
+        Known::Rejected(reason) => api_error(StatusCode::UNPROCESSABLE_ENTITY, reason.map_or("rejected", firm_sign::PdfRejection::code)),
         Known::NotSent(code) => api_error(StatusCode::SERVICE_UNAVAILABLE, code),
         Known::Unknown => api_error(StatusCode::CONFLICT, "outcome_unknown"),
     }
@@ -1396,6 +1406,7 @@ mod tests {
             revision: "r".into(),
             body_hash: [0; 32],
             status,
+            pdf_rejection: None,
             invitations: [None; 10],
             ledger: vec![LedgerEntry {
                 kind: LedgerKind::Invitation,

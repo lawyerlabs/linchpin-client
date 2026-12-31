@@ -16,6 +16,7 @@
 //!
 //! Drafts are not part of the backup (operator decision, ADR 0017 consequences).
 
+use crate::firm_sign::PdfRejection;
 use linchpin_sealed_store::{
     Cipher, StateLock, StoreError, acquire_state_lock, atomic_write, check_id, ensure_private_dir, load_or_create_key, new_id, read_capped,
     remove_leftovers, sync_dir,
@@ -168,6 +169,9 @@ pub struct Submission {
     pub revision: String,
     pub body_hash: [u8; 32],
     pub status: SubmissionStatus,
+    /// Only the two recognized PDF refusal reasons. Older records omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_rejection: Option<PdfRejection>,
     /// Legacy slot-indexed markers; read-only for old records, rebuilt from `ledger` on read.
     #[serde(default, skip_serializing)]
     pub invitations: [Option<InvitationStatus>; 10],
@@ -393,7 +397,7 @@ pub enum SubmissionStatus {
 #[derive(Debug)]
 pub enum SubmissionOutcome {
     NotSent,
-    Rejected,
+    Rejected(Option<PdfRejection>),
     Accepted { request_id: String, body_hash: [u8; 32] },
 }
 
@@ -580,6 +584,7 @@ impl DraftStore {
             revision: draft.revision.clone(),
             body_hash: Sha256::digest(&*body).into(),
             status: SubmissionStatus::OutcomeUnknown,
+            pdf_rejection: None,
             invitations: [None; 10],
             ledger: Vec::new(),
             closed_at: None,
@@ -617,7 +622,10 @@ impl DraftStore {
         }
         submission.status = match outcome {
             SubmissionOutcome::NotSent => SubmissionStatus::NotSent,
-            SubmissionOutcome::Rejected => SubmissionStatus::Rejected,
+            SubmissionOutcome::Rejected(reason) => {
+                submission.pdf_rejection = reason;
+                SubmissionStatus::Rejected
+            }
             SubmissionOutcome::Accepted { request_id, body_hash } => {
                 if submission.request_id != request_id || submission.body_hash != body_hash {
                     return Err(DraftError::SubmissionConflict);
@@ -1243,6 +1251,7 @@ mod tests {
                 revision: "r".into(),
                 body_hash: [0; 32],
                 status,
+                pdf_rejection: None,
                 invitations: [None; 10],
                 ledger: Vec::new(),
                 closed_at,

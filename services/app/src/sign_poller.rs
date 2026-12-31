@@ -186,7 +186,8 @@ fn poll_outcome_unknown(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, i
     }
     let outcome = match crate::firm_sign::settled(reply.status, wire.status.as_deref(), wire.reason.as_deref()) {
         Some(Settled::Accepted) => SubmissionOutcome::Accepted { request_id: request_id.to_owned(), body_hash },
-        Some(Settled::AllowanceExhausted | Settled::Rejected) => SubmissionOutcome::Rejected,
+        Some(Settled::Rejected(reason)) => SubmissionOutcome::Rejected(reason),
+        Some(Settled::AllowanceExhausted) => SubmissionOutcome::Rejected(None),
         None => return,
     };
     let _ = drafts.resolve_submission(id, owner, request_id, outcome);

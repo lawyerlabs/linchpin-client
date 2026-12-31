@@ -187,10 +187,10 @@ fn submission_retries_require_new_id_and_ignore_stale_updates() {
     let next = s.start_submission(&draft.id, OWNER, &saved.revision, |_, _| Ok(b"next".to_vec())).unwrap();
     assert_ne!(first.submission.request_id, next.submission.request_id);
     assert_eq!(
-        s.resolve_submission(&draft.id, OWNER, &first.submission.request_id, SubmissionOutcome::Rejected),
+        s.resolve_submission(&draft.id, OWNER, &first.submission.request_id, SubmissionOutcome::Rejected(None)),
         Err(DraftError::SubmissionConflict)
     );
-    s.resolve_submission(&draft.id, OWNER, &next.submission.request_id, SubmissionOutcome::Rejected).unwrap();
+    s.resolve_submission(&draft.id, OWNER, &next.submission.request_id, SubmissionOutcome::Rejected(None)).unwrap();
     assert_eq!(s.read(&draft.id).unwrap().pdf.as_slice(), PDF);
     assert_eq!(s.start_submission(&draft.id, OWNER, &saved.revision, |_, _| Ok(vec![])).unwrap_err(), DraftError::SubmissionConflict);
     let corrected = s.save_if_revision(&draft.id, OWNER, &saved.revision, PDF.to_vec(), pkg()).unwrap();
