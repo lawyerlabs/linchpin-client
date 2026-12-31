@@ -453,6 +453,7 @@ pub fn settled(http_status: u16, status: Option<&str>, reason: Option<&str>) -> 
     match (http_status, status, reason) {
         (200, Some("send_accepted"), Some("")) => Some(Settled::Accepted),
         (429, Some("rejected"), Some("allowance_exhausted")) => Some(Settled::AllowanceExhausted),
+        (400, Some("rejected"), Some("unsupported_pdf_form")) => Some(Settled::Rejected),
         (
             400 | 409 | 413 | 415,
             Some("rejected"),
@@ -461,7 +462,6 @@ pub fn settled(http_status: u16, status: Option<&str>, reason: Option<&str>) -> 
                 | "invalid_package"
                 | "not_canonical"
                 | "invalid_pdf"
-                | "unsupported_pdf_form"
                 | "pdf_hash_mismatch"
                 | "pdf_too_large"
                 | "destination_mismatch"

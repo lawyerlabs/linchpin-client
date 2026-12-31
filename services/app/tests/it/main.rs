@@ -2495,6 +2495,7 @@ mod sign_relay {
         fail_destination: Mutex<bool>,
         /// Accept each POST, with evidence that matches its request.
         accept: Mutex<bool>,
+        form_refusal_matching_hash: Mutex<Option<bool>>,
     }
 
     impl FirmForward for Firm {
@@ -2503,6 +2504,16 @@ mod sign_relay {
         }
         fn send(&self, request: FirmRequest<'_>) -> Result<Reply, FirmError> {
             self.calls.lock().unwrap().push((request.method, request.submission_id.into(), request.user_id.into(), request.body.to_vec()));
+            if let Some(matching) = *self.form_refusal_matching_hash.lock().unwrap() {
+                let hash = if matching { linchpin_app::firm_sign::sha256_hex(request.body) } else { "00".repeat(32) };
+                let body = serde_json::json!({
+                    "request_id": request.submission_id,
+                    "snapshot_sha256": hash,
+                    "status": "rejected",
+                    "reason": "unsupported_pdf_form",
+                });
+                return Ok(Reply { status: 400, body: body.to_string().into_bytes() });
+            }
             if *self.accept.lock().unwrap() {
                 let hash = linchpin_app::firm_sign::sha256_hex(request.body);
                 let body = serde_json::json!({"request_id": request.submission_id, "snapshot_sha256": hash, "status": "send_accepted", "reason": ""});
@@ -2557,6 +2568,7 @@ mod sign_relay {
             name: "Synthetic Destination".into(),
             fail_destination: Mutex::new(false),
             accept: Mutex::new(false),
+            form_refusal_matching_hash: Mutex::new(None),
         });
         let sign = SignState {
             exchange: auth.clone(),
@@ -2957,6 +2969,27 @@ mod sign_relay {
                 poll_once(&store, &hosted, &mail);
                 assert_eq!(first.deliveries().len(), sent_first);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn sign_form_rejection_requires_matching_identity_and_preserves_the_pdf() {
+        for matching in [true, false] {
+            let dir = sign_drafts::Dir::new();
+            let (app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+            let (id, confirm) = saved(&app).await;
+            let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().clone();
+            let original = store.read(&id).unwrap().pdf;
+            *firm.form_refusal_matching_hash.lock().unwrap() = Some(matching);
+            let (status, body) = send(app, draft_call("POST", &format!("/{id}/send"), confirm)).await;
+            if matching {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert!(body.contains("unsupported_pdf_form"));
+            } else {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert!(body.contains("outcome_unknown"));
+            }
+            assert_eq!(store.read(&id).unwrap().pdf.as_slice(), original.as_slice());
         }
     }
 
