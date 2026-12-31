@@ -227,7 +227,8 @@ backup.
 Policy version 4 (ADR 0024) applies the member-link rule to
 `sign.submission.send`, `sign.submission.read` and the `sign.record.*`
 operations. Auth does not store submission ownership: the product journal
-does.
+does. The app refuses a submission whose owner is not the caller: sending for a
+colleague is not part of 0.1.1.
 
 ## Wire errors exposed to callers
 

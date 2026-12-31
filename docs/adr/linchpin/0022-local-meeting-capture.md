@@ -120,6 +120,9 @@ decisions 4, 5, 7 and 8 for Linchpin Web.
    the person who searches; there is no plain index.
 3. **Backup.** The firm backup does not include recordings, as with Sign drafts.
    A lost disk loses them.
+
+   **Amended (2026-12-31):** the guided setup's backup (archive format 6)
+   includes recordings, transcripts, their key and the speech model.
 4. **Parts.** The browser sends a complete WebM Opus file each minute and
    repeats an upload until the server has it. If the browser is lost, the server
    keeps the parts that arrived, and says that the recording was interrupted. A
@@ -128,7 +131,7 @@ decisions 4, 5, 7 and 8 for Linchpin Web.
    arrive. Stop does not wait for it. A restart continues the work. A failed part
    does not lose the others and can be tried again. The words are English only.
 6. **Consent.** Staff confirm permission before each recording. A firm admin can
-   add the firm's own text in Settings, under Recording (open question 5).
+   add the firm's own text on Admin > Recording (open question 5).
    Linchpin ships no legal text of its own.
 7. **Retention.** Each person chooses how long audio is kept. The default is 90
    days. Transcripts stay until the person deletes the recording (open question

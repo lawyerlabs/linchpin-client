@@ -92,6 +92,19 @@ Without internet access, put `config.json`, `tokenizer.json` and `model.safetens
 `docker compose restart app`. Setup keeps this choice, and any other `capture` setting that you
 made.
 
+## Sign
+
+Setup prepares Sign when the stack has the Share device. It contacts no Sign
+service for a new installation.
+
+**This build has no registration screen.** A new installation cannot activate
+Sign yet. Sign also needs outgoing email, which you set up on **Admin > Email**.
+
+Sign keeps each signed PDF, signing certificate page and audit log on your server.
+The backup includes these filed records. **It does not include Sign drafts, or
+requests that are not filed yet.** Keep your own backups. Linchpin cannot
+recover a record that you lose after the signing service erases its copy.
+
 ## Operate
 
 `./linchpin-stack check .` checks the running images and service health. Backup archives are

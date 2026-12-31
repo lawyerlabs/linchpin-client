@@ -319,8 +319,10 @@ recipient received it. After loss of a response, use **Check status**; do not
 create a fresh request to work around an unknown result. For an accepted Send,
 **Send pending invitations** attempts only invitations not started previously.
 Never resend an uncertain invitation without reconciliation. Signers can sign in
-any order. Signing in sequence needs a paid Sign plan. The app emails completed
-copies to each signer and the owner. Live delivery is not qualified. These settings are not installed-Windows qualification evidence.
+any order. Signing in sequence needs a paid Sign plan. The app emails the
+signed PDF to each signer. It emails the sender the signed PDF, signing
+certificate page and audit log, if they fit in one message. Live delivery is
+not qualified. These settings are not installed-Windows qualification evidence.
 
 ## Record (optional)
 
@@ -344,7 +346,7 @@ the server. Without a `capture` block, staff do not see Record.
 - **Unavailable:** a missing or damaged model, or an unusable `data_dir`, does not stop the app. The
   app checks the model at each start with one second of silence, and again each minute until it passes.
   Until then staff cannot start a recording, saved recordings can be listed and deleted, and waiting
-  parts stay waiting. Settings, under Recording, says why.
+  parts stay waiting. **Admin > Recording** says why.
 - **Memory:** after the app dies three times on one part, that part is marked as failed and its audio is
   kept. After it dies three times while it checks the model, it stops checking: replace the model files,
   or delete `data_dir/model-check`.
@@ -357,7 +359,7 @@ the server. Without a `capture` block, staff do not see Record.
 - **Space:** about 15 MB for each hour, until the audio expires. Only audio with a finished transcript
   expires: audio of a failed transcription is kept, and counts towards the person's storage, until it
   is transcribed or its owner deletes it. Transcripts stay until staff delete them.
-- **Notice:** set the firm's own text in Settings, under Recording.
+- **Notice:** set the firm's own text on **Admin > Recording**.
 - **Trial data:** Capture is unavailable while `data_dir` holds a `capture.sqlite` file from the trial,
   because it is not encrypted. Move it to a safe place.
 

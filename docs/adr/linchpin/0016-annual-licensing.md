@@ -34,6 +34,11 @@ continues counting successful publications and enforcing operational limits.
 A current LM1 Share grant with an explicit monthly limit still applies its
 signed limit.
 
+## Free Sign amendment (2026-12-31)
+
+The single-firm Sign limit in decision 1 is superseded. Free Sign now gives
+ten accepted Sign sends each UTC calendar month, in single-firm mode and in hosted firm mode. A Paid plan has no monthly limit.
+
 ## Decision
 
 1. **Terms.** CAD $100 buys one year of Sign and Share for one deployment.

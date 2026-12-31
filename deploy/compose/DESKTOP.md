@@ -122,29 +122,44 @@ licence.
 To remove a key, delete it from `.env` and from `keys` in
 `data/share-config/plan.json`. Then run `docker compose restart share share-manage`.
 
+## Record
+
+Guided setup turns Record (Capture) on for every staff member. Each person sees
+only their own recordings. It transcribes English only.
+
+Setup downloads the `openai/whisper-tiny` speech model (154 MB) from
+`huggingface.co`. Allow HTTPS to `huggingface.co` and `*.hf.co`. If this
+computer uses a proxy, set `HTTPS_PROXY` in `.env` first.
+
+If the download fails, setup says why and still finishes. To try again:
+
+```sh
+docker compose run --rm init
+docker compose restart app
+```
+
+To turn Record off, set `"capture": null` in `data/app-config/app.json`, then
+run `docker compose restart app`. A later setup keeps this choice. See
+[Capture](../../docs/features/capture.md) for limits.
+
 ## Add Sign
 
-**Warning:** Sign sends documents to services that Linchpin operates. Get the
+**Warning:** Sign sends documents to services that LawyerLabs operates. Get the
 firm's approval first.
 
-Sign is in the image, but it stays off until this deployment is enrolled.
+Setup prepares Sign when the stack has the Share device. It has the service
+addresses built in. It contacts neither service for a new installation.
 
-**Warning:** Sign needs the Share device. If you left Share for later, setup does not add Sign,
-and it shows no message. Add the Share device first.
+**This build has no registration screen.** A new installation cannot activate
+Sign yet. See [Document signing](../../docs/features/document-signing.md#activation).
 
-1. Set up email. Sign cannot send invitations without it.
-2. Get the two service addresses from Linchpin. Add them to `.env`:
-
-   ```sh
-   LINCHPIN_LICENCE_ORIGIN=https://licence.example.invalid
-   LINCHPIN_SIGN_ORIGIN=https://sign.example.invalid
-   ```
-
-3. Run `docker compose run --rm init` again. Setup enrols this deployment and
-   prints its deployment ID.
-4. Run `docker compose restart app`.
-5. Give the deployment ID to Linchpin. Linchpin adds the firm to the signing
-   service. Until then, `/app/sign` opens but cannot send.
+- **Warning:** Sign needs the Share device. If you left Share for later, setup
+  does not add Sign. It says so. Add the Share device first.
+- Set up email. Sign cannot send invitations without it.
+- An installation that already has saved Sign addresses keeps them, and keeps
+  working. Setup does not ask such a firm to register.
+- Setup on a new installation requires registration, also when `.env` names the
+  addresses.
 
 ## Use Convert
 
@@ -426,6 +441,9 @@ delete it, and do not copy it while Linchpin runs. Use [a backup](#back-up-and-r
 **Warning:** The backup does not include Sign drafts or Sign requests that are not filed yet. A
 restored Linchpin does not file a request that was not filed at the time of the backup.
 
+**Warning:** Ask staff to stop and save all recordings before a backup. Audio that the browser has
+not sent yet is not in the backup.
+
 `backup` makes one encrypted file of the stack in `backups/`. It includes the Tailscale
 devices, so a restored stack keeps its address and its passkeys. The stack must be stopped:
 
@@ -440,10 +458,15 @@ docker compose up -d
 - Each backup is read back and compared before it gets its name.
 - `docker compose run --rm backup check` proves that the saved key opens the newest backup.
 - `docker compose run --rm backup new-key` replaces the key for later backups.
-- Filed signed records (signed PDFs, certificates and audit logs) are included, with the key that
+- Filed signed records (signed PDFs, signing certificate pages and audit logs) are included, with the key that
   opens them, `data/app-state/draft.key`. Backups from earlier Linchpin versions do not have them.
   Make a new backup after an update. An earlier version cannot restore the new backup.
 - Sign drafts and Sign requests that are not filed yet are not included.
+- This version makes backups of format 6. They include recordings, transcripts, their key and the
+  speech model. Older formats have no recordings, and `restore` says so before you confirm. A
+  version before 0.1.1 cannot read format 6.
+- `backup check` says whether the file has Capture data and its key, and how many audio parts.
+- An old backup still has recordings that you deleted later. A restore brings them back.
 - Draft documents and their key are included (ADR 0026).
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
@@ -473,8 +496,8 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
 
 ## Limitations
 
-- Sign needs the licensing and signing services that Linchpin operates. See
-  [Add Sign](#add-sign).
+- Sign needs the licensing and signing services that LawyerLabs operates. A new
+  installation cannot activate Sign yet. See [Add Sign](#add-sign).
 - Sign can send to one signer, or to several signers at the same time. Signing in
   sequence needs a paid Sign plan. Sign reads it from the licensing service.
 - Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).

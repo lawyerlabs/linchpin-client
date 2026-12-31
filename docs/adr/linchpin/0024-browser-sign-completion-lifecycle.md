@@ -23,6 +23,24 @@ lists the known gaps.
   copy must not be deleted" under Consequences once erasure is on; the firm's
   own backups are then the only other copy.
 
+**Amended (2026-12-31, second):** The operator decided these points for the
+first implementation. They replace the parts of decision 6 and the first
+amendment of this date that differ.
+
+- Signer and sender messages stay separate, also when both go to one mailbox.
+- Signers get the signed PDF only. The sender gets the signed PDF, the signing
+  certificate page and the audit log.
+- There is one staff copy, to the sender. A separate owner copy is not part of
+  the first implementation.
+- A message over 16 MiB after encoding marks delivery incomplete, and staff must
+  follow up. **Not in code:** the app leaves files out, says so in the message
+  and records the copy as sent.
+- **Decision 4 is deferred. It is not part of 0.1.1.** The text of decision 4
+  stays below as a record. Auth has the member-link rule
+  (`services/auth/src/store/admission.rs`). The app refuses a submission whose
+  owner is not the signed-in user (`crates/auth-client/src/admission.rs`). So
+  each person sends their own requests, and the sender is also the owner.
+
 Builds on [ADR 0015](0015-firm-container-stack.md) decision 4 and
 [ADR 0017](0017-sign-pwa-drafts-and-recovery-ids.md). Keeps
 [ADR 0003](0003-shared-signing-service.md) and

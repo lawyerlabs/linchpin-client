@@ -14,6 +14,8 @@ Linchpin is and how to build it, start with the [root README](../README.md).
 - `operations/` — runbooks and operational notes.
 - `dependencies/` — dependency records.
 - `progress/` — dated progress fragments.
+- `releases/` — release notes.
+- [`troubleshooting.md`](troubleshooting.md) — user and administrator fixes.
 
 ## `linchpin/`
 

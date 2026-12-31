@@ -86,7 +86,8 @@ Count only durably recorded acceptances in the UTC month of confirmation. Derive
 usage from journaled accepted records so recovery cannot count twice. In hosted
 firm mode, all staff share ten confirmed sends per connected Free firm per UTC
 calendar month. In single-firm mode, all callers and both native and legacy send
-paths share five confirmed sends per deployment per UTC calendar month. Check authorization and allowance before distribution; the new
+paths share ten confirmed sends per deployment per UTC calendar month. A Paid
+plan has no monthly limit. Check authorization and allowance before distribution; the new
 native path also checks before upload so known exhaustion creates no remote draft.
 Unknown outcomes remain uncounted and blocked. Rejections/preparation consume none.
 Concurrent requests share the existing handler admission gate; a busy caller gets
@@ -102,6 +103,6 @@ a stub provider. Cover exact package/PDF/caller binding; destination mismatch;
 no calls before confirmation; duplicate IDs with same and changed payloads;
 accepted response loss and fresh-client GET with zero redispatch; genuine provider
 uncertainty, invalid block responses and corrupt state; acceptance-persistence
-failure; five accepts and a rejected sixth in single-firm mode, ten accepts and
-a rejected eleventh in hosted firm mode, shared callers, UTC month rollover,
+failure; ten accepts and a rejected eleventh in single-firm mode and in hosted
+firm mode, shared callers, UTC month rollover,
 month-spanning acceptance and concurrent sends. No live invitations or credentials.
