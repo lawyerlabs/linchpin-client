@@ -333,7 +333,7 @@ mod chat;
 mod layout;
 mod sign_mockups;
 
-const SCREENS: [(&str, &str); 17] = [
+const SCREENS: [(&str, &str); 43] = [
     ("parts", "All parts"),
     ("layout", "Fields and settings"),
     ("chat", "Chat walkthrough"),
@@ -351,6 +351,32 @@ const SCREENS: [(&str, &str); 17] = [
     ("plugin", "Manage a plugin"),
     ("personal-ai", "My AI connections"),
     ("firm-ai", "Firm AI"),
+    ("mock-1-not-registered", "Sign approval: Register for Sign"),
+    ("mock-2-check-email", "Sign approval: Enter the email code"),
+    ("mock-3-wrong-code", "Sign approval: Incorrect email code"),
+    ("mock-4-set-up-email", "Sign approval: Set up outgoing email"),
+    ("mock-5-active", "Sign approval: Signing allowance"),
+    ("mock-6-limit-reached", "Sign approval: Allowance reached"),
+    ("mock-7-turn-off", "Sign approval: Confirm turning off Sign"),
+    ("mock-8-move", "Sign approval: Move Sign"),
+    ("mock-9-get-started", "Sign approval: Get started"),
+    ("mock-10-get-started-code", "Sign approval: Get started with a code pending"),
+    ("mock-11-staff-not-ready", "Sign approval: Signing is unavailable to staff"),
+    ("mock-12-code-email", "Sign approval: Registration code email"),
+    ("mock-13-first-send-notice", "Sign approval: First-send review"),
+    ("mock-14-signer-copy-email", "Sign approval: Signer copy email"),
+    ("mock-15-sender-copy-email", "Sign approval: Sender copy email"),
+    ("mock-16-expired-code", "Sign approval: Expired email code"),
+    ("mock-17-change-email", "Sign approval: Change administrator email"),
+    ("mock-18-change-email-code", "Sign approval: Confirm changed email"),
+    ("mock-19-move-confirm", "Sign approval: Confirm moving Sign"),
+    ("mock-20-under-review", "Sign approval: Registration under review"),
+    ("mock-21-unavailable", "Sign approval: Signing setup unavailable"),
+    ("mock-22-suspended", "Sign approval: Registration suspended"),
+    ("mock-23-attempts-used", "Sign approval: Code attempts used"),
+    ("mock-24-staff-limit", "Sign approval: Staff allowance reached"),
+    ("mock-25-reviewed-draft", "Sign approval: Review after acknowledgment"),
+    ("mock-26-saved-draft", "Sign approval: Saved draft"),
 ];
 
 /// A page of the app with the real frame. The modules of Sign and Share do not run here, so their pages start open.
@@ -411,15 +437,21 @@ async fn view(Path((scheme, name)): Path<(String, String)>) -> Response {
     let body = String::from_utf8_lossy(&body).replace("href=\"/app/shell.css\"", &format!("href=\"/view/{scheme}/shell.css\""));
     // The overview shows the pages in frames. The app forbids that.
     head.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"));
-    // These mockups submit only to another read-only catalogue view.
-    let review_navigation = matches!(name.as_str(), "mock-13-first-send-notice" | "mock-26-saved-draft");
-    if (name.starts_with("mock-") && !review_navigation)
-        || matches!(name.as_str(), "layout" | "personal-ai" | "firm-ai" | "application-assistant" | "plugin")
-    {
-        head.headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("form-action 'none'"));
+    if let Some(policy) = preview_form_policy(&name) {
+        head.headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
     }
     head.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(head, body.into())
+}
+
+fn preview_form_policy(name: &str) -> Option<&'static str> {
+    match name {
+        // The walkthrough forms navigate to another read-only view on this origin.
+        "mock-13-first-send-notice" | "mock-26-saved-draft" => Some("form-action 'self'"),
+        "layout" | "personal-ai" | "firm-ai" | "application-assistant" | "plugin" => Some("form-action 'none'"),
+        name if name.starts_with("mock-") => Some("form-action 'none'"),
+        _ => None,
+    }
 }
 
 async fn overview(name: Option<Path<String>>) -> Response {

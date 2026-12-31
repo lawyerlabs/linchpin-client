@@ -80,7 +80,7 @@ fn review(first_send: bool, editing: bool) -> String {
         actions(&[quiet_link(DRAFT, "Edit request"), Button::main("Send").disabled(true).to_string()])
     };
     let request = if editing {
-        field("sign-pkg-title", "Title", "<input id=\"sign-pkg-title\" value=\"Retainer agreement\">", "")
+        "<dl><dt>Title</dt><dd>Retainer agreement</dd></dl>".to_owned()
     } else {
         "<h2>Review before sending</h2><p>Check these saved details and the PDF below. Nothing is sent until you select Send.</p>".to_owned()
     };
@@ -96,7 +96,11 @@ fn review(first_send: bool, editing: bool) -> String {
     format!(
         "<div class=\"product-grid sign-product-grid\" data-workspace-name=\"Sign\">\
          <section class=\"product-panel product-workspace\" data-panel-name=\"Request setup\" data-short-name=\"Setup\" aria-label=\"Workspace\">\
-         <h2>Request setup</h2><dl><dt>Recipient</dt><dd>Alex Example</dd><dt>Signing order</dt><dd>All at once (parallel)</dd></dl></section>\
+         <h2>Workspace</h2><fieldset data-product-tabs=\"sign-workspace\" aria-label=\"Sign workspace views\">\
+         <details open data-product-tab><summary>Request</summary>\
+         <dl><dt>Recipient</dt><dd>Alex Example</dd><dt>Signing order</dt><dd>All at once (parallel)</dd></dl></details>\
+         <details data-product-tab><summary>Document</summary><dl><dt>PDF</dt><dd>retainer-agreement.pdf</dd>\
+         <dt>Pages</dt><dd>1</dd></dl></details></fieldset></section>\
          <section class=\"product-preview\" aria-label=\"Document preview\">\
          <div class=\"task-head\"><header class=\"product-taskbar\"><div><h1>Retainer agreement</h1><p>Saved draft</p></div>{header_actions}</header></div>\
          <div class=\"product-preview-content\"><section class=\"card\">{request}\
@@ -106,8 +110,9 @@ fn review(first_send: bool, editing: bool) -> String {
          <p class=\"sign-pager\"><span id=\"sign-page-label\">Page 1 of 1</span></p>\
          <div class=\"sign-page\"><div class=\"product-preview-content document-text\">Retainer agreement\n\nSynthetic document for review\n\nSignature of Alex Example: __________________</div></div>\
          </section></div></section>\
-         <section class=\"product-panel product-tools\" data-short-name=\"Fields\" aria-label=\"Tools\">\
-         <h2>Fields</h2><dl><dt>Signature</dt><dd>Alex Example, page 1</dd></dl></section></div>"
+         <section class=\"product-panel product-tools\" data-short-name=\"Fields\" aria-label=\"Tools\" data-product-tabs=\"sign-tools\">\
+         <h2>Tools</h2><details open data-product-tab><summary>Fields</summary>\
+         <dl><dt>Signature</dt><dd>Alex Example, page 1</dd></dl></details></section></div>"
     )
 }
 
