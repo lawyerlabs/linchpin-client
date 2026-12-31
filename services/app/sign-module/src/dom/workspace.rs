@@ -589,13 +589,17 @@ impl Workspace {
         let bytes = std::sync::Arc::new(bytes);
         let open_generation = self.page.render_gen.get().wrapping_add(1);
         self.page.render_gen.set(open_generation);
-        let opened = WORKER.open(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
+        let opened = WORKER.open_for_sign(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
         if self.page.render_gen.get() != open_generation {
             self.busy(false);
             return;
         }
-        let Ok(pages) = opened else {
-            return self.open_failed("The saved PDF could not be opened.");
+        let pages = match opened {
+            Ok(pages) => pages,
+            Err(linchpin_pdf_pages::render::RenderError::UnsupportedForm) => {
+                return self.open_failed(&linchpin_pdf_pages::render::RenderError::UnsupportedForm.to_string());
+            }
+            Err(_) => return self.open_failed("The saved PDF could not be opened."),
         };
         let Ok(draft) = PackageDraft::from_json(stored.package, &bytes, pages) else {
             WORKER.reset();
@@ -756,7 +760,9 @@ impl Workspace {
         self.seal_acknowledged.set(false);
         self.reviewed.set_hidden(true);
         self.busy(false);
-        if code.as_deref() == Some("allowance_exhausted") {
+        if code.as_deref() == Some("unsupported_pdf_form") {
+            self.page.say(&linchpin_pdf_pages::render::RenderError::UnsupportedForm.to_string());
+        } else if code.as_deref() == Some("allowance_exhausted") {
             let renewal = result.as_ref().ok().and_then(|(_, value)| value.get("resets_at")?.as_i64()).map(local_time);
             self.page.say(&crate::flow::allowance_message(renewal.as_deref()));
         } else {

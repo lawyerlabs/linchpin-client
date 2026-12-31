@@ -584,6 +584,7 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
     match firm_sign::settled(reply.status, wire.status, wire.reason) {
         Some(Settled::Accepted) => Known::Accepted,
         Some(Settled::AllowanceExhausted) => Known::Exhausted(wire.resets_at),
+        Some(Settled::Rejected) if wire.reason == Some("unsupported_pdf_form") => Known::Rejected("unsupported_pdf_form"),
         Some(Settled::Rejected) => Known::Rejected("rejected"),
         None => Known::Unknown,
     }

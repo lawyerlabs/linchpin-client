@@ -465,7 +465,7 @@ impl Page {
         if self.render_gen.get() != token {
             return;
         }
-        let opened = WORKER.open(js_sys::Uint8Array::new(&buffer), MAX_PDF_BYTES).await;
+        let opened = WORKER.open_for_sign(js_sys::Uint8Array::new(&buffer), MAX_PDF_BYTES).await;
         if self.render_gen.get() != token {
             return;
         }
@@ -485,7 +485,7 @@ impl Page {
         let token = self.render_gen.get();
         let kept = self.kept.borrow().as_ref().map(|(open, _)| open.bytes.clone());
         if let Some(bytes) = kept {
-            let reopened = WORKER.open(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
+            let reopened = WORKER.open_for_sign(js_sys::Uint8Array::from(bytes.as_slice()), MAX_PDF_BYTES).await;
             if self.render_gen.get() != token {
                 return;
             }
