@@ -25,17 +25,17 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 /// The package of an app. `None`: the app is in the Linchpin release.
-fn package_of(app: AppPlugin) -> Option<PackageId> {
+fn package_of(app: AppPlugin) -> PackageId {
     match app {
-        AppPlugin::Draft => None,
-        AppPlugin::Assistant => Some(PackageId::Assistant),
-        AppPlugin::Finance => Some(PackageId::Finance),
-        AppPlugin::Time => Some(PackageId::Time),
+        AppPlugin::Draft => PackageId::Draft,
+        AppPlugin::Assistant => PackageId::Assistant,
+        AppPlugin::Finance => PackageId::Finance,
+        AppPlugin::Time => PackageId::Time,
     }
 }
 
 pub(super) fn is_separate(app: AppPlugin) -> bool {
-    package_of(app).is_some()
+    app != AppPlugin::Draft
 }
 
 /// The way from another page to the installation. `present`: the server already has a version of the app.
@@ -55,7 +55,7 @@ fn open(address: &str, button: Button) -> String {
 
 /// An app of this list, its package and the installer, or the page that says why there is none.
 fn parts<'a>(s: &'a AppState, admin: &Admin, name: &str) -> Result<(AppPlugin, PackageId, &'a Arc<Installer>), Stop> {
-    let found = AppPlugin::ALL.into_iter().find(|app| app.name() == name).and_then(|app| Some((app, package_of(app)?)));
+    let found = AppPlugin::ALL.into_iter().find(|app| app.name() == name).map(|app| (app, package_of(app)));
     let Some((app, package)) = found else { return Err(admin.stop(StatusCode::NOT_FOUND, "That app was not found.")) };
     let installer = s.licence.as_ref().and_then(|licence| licence.installer.as_ref());
     let installer = installer.ok_or_else(|| admin.stop(StatusCode::SERVICE_UNAVAILABLE, NOT_RUNNING))?;
@@ -158,7 +158,7 @@ fn facts(digest: &str, package: &Package, packages: &[(String, Package)], bytes:
                     html_escape(&other.version)
                 )
             }
-            PackageId::Finance | PackageId::Assistant | PackageId::Time => String::new(),
+            PackageId::Finance | PackageId::Assistant | PackageId::Time | PackageId::Draft => String::new(),
         })
         .collect();
     let network = network_facts(package.id, &package.connections);
@@ -190,7 +190,7 @@ fn network_facts(id: PackageId, connections: &[Connection]) -> String {
 fn only_assistant_discloses_the_optional_provider_relay() {
     let assistant = network_facts(PackageId::Assistant, &[]);
     assert!(assistant.contains("Off by default") && assistant.contains("approved providers over HTTPS") && !assistant.contains("No access"));
-    for app in [PackageId::Finance, PackageId::Time, PackageId::Register] {
+    for app in [PackageId::Draft, PackageId::Finance, PackageId::Time, PackageId::Register] {
         let facts = network_facts(app, &[]);
         assert!(facts.contains("No access") && !facts.contains("relay"));
     }

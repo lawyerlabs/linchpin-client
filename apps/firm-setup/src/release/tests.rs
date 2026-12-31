@@ -234,6 +234,32 @@ pub(crate) fn synthetic_v4(state: &str) -> Vec<u8> {
     v4_envelope(&value.to_string()).into_bytes()
 }
 
+fn v5_value() -> serde_json::Value {
+    let mut value = v4_value();
+    value["schema"] = 5.into();
+    // Schema 5 has no bundled draft image: drop the draft entry, keep the order.
+    value["images"].as_array_mut().unwrap().retain(|image| image["role"] != "draft");
+    value
+}
+
+fn v5_envelope(raw: &str) -> String {
+    signed_with_context(raw, &test_signer(), b"linchpin-release-v5\0")
+}
+
+pub(crate) fn synthetic_v5(state: &str) -> Vec<u8> {
+    let mut value = v5_value();
+    value["state"] = state.into();
+    v5_envelope(&value.to_string()).into_bytes()
+}
+
+pub(crate) fn synthetic_v5_release(revision: u64, release_id: &str) -> Vec<u8> {
+    let mut value = v5_value();
+    value["revision"] = revision.into();
+    value["release_id"] = release_id.into();
+    let raw = value.to_string().replace(&"a".repeat(64), &format!("{revision:064x}"));
+    v5_envelope(&raw).into_bytes()
+}
+
 /// The normal firm-stack configured path, on the deterministic test key: the
 /// schema-3 minimum and the expected channel, without an embedded production key.
 pub(crate) fn verify_configured_test(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
@@ -568,6 +594,73 @@ fn v4_requires_the_channel_and_refuses_payloads() {
 fn windows_refuses_a_release_with_a_service_it_cannot_start() {
     let v3 = verify(&signed_with_context(&v3_value().to_string(), &test_signer(), b"linchpin-release-v3\0")).unwrap();
     let v4 = verify(&v4_envelope(&v4_value().to_string())).unwrap();
+    let v5 = verify(&v5_envelope(&v5_value().to_string())).unwrap();
     assert!(v3.windows_can_start());
     assert!(!v4.windows_can_start());
+    assert!(!v5.windows_can_start());
+}
+
+#[test]
+fn v5_requires_exact_eight_ordered_roles_without_draft() {
+    let base = v5_value();
+    assert_eq!(super::IMAGE_ROLES_V5.len(), 8);
+    assert!(!super::IMAGE_ROLES_V5.contains(&"draft"));
+    assert!(verify_configured_test(v5_envelope(&base.to_string()).as_bytes()).is_ok());
+    let mut invalid = Vec::new();
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().pop();
+    invalid.push(v); // missing canlii
+    let mut v = base.clone();
+    v["images"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"role": "draft", "reference": format!("ghcr.io/lawyerlabs/linchpin/draft@sha256:{}", "a".repeat(64))}));
+    invalid.push(v); // bundled draft reintroduced
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(0, 1);
+    invalid.push(v); // reordered
+    let mut v = base.clone();
+    v["images"][1] = base["images"][0].clone();
+    invalid.push(v); // duplicate
+    let mut v = base.clone();
+    v["images"].as_array_mut().unwrap().swap(6, 7);
+    invalid.push(v); // canlii before plugins
+    for v in invalid {
+        assert!(verify_configured_test(v5_envelope(&v.to_string()).as_bytes()).is_err(), "{v}");
+    }
+    // The schema-4 nine-role list under schema 5, and the schema-5 eight under schema 4.
+    assert!(verify_configured_test(v5_envelope(&v4_value().to_string()).as_bytes()).is_err());
+    assert!(verify_configured_test(v4_envelope(&base.to_string()).as_bytes()).is_err());
+    // Domain separation: v4/v5 signatures do not cross, and a v5 body signed as v4 fails.
+    assert!(verify(&signed_with_context(&base.to_string(), &test_signer(), b"linchpin-release-v4\0")).is_err());
+    assert!(verify(&signed_with_context(&v4_value().to_string(), &test_signer(), b"linchpin-release-v5\0")).is_err());
+}
+
+#[test]
+fn v5_requires_the_channel_and_refuses_payloads_like_v4() {
+    let mut beta = v5_value();
+    beta["channel"] = "beta".into();
+    assert!(matches!(verify_configured_test(v5_envelope(&beta.to_string()).as_bytes()), Err(VerifyError::Channel)));
+    let mut v = v5_value();
+    v.as_object_mut().unwrap().remove("channel");
+    assert!(matches!(verify_configured_test(v5_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)));
+    let mut v = v5_value();
+    v["payloads"] = v3_value()["payloads"].clone();
+    assert!(matches!(verify_configured_test(v5_envelope(&v.to_string()).as_bytes()), Err(VerifyError::Manifest)));
+    assert!(verify_configured_test(&synthetic_v5("published")).is_ok());
+    assert!(!verify_synthetic(&synthetic_v5("withdrawn")).unwrap().is_published());
+}
+
+#[test]
+fn v5_proposes_plugins_but_no_draft_service() {
+    use crate::deployment;
+    let release = verify_configured_test(&synthetic_v5_release(5, "test-release-v5")).unwrap();
+    assert_eq!(release.image_roles().len(), 8);
+    assert!(release.image_roles().iter().all(|role| *role != "draft"));
+    let artifact = deployment::propose_verified(&release, r"C:\FirmData", r"D:\FirmBackup").unwrap();
+    let plugins = artifact.services().iter().find(|s| s.name() == "plugins").unwrap();
+    assert_eq!(plugins.role(), "plugins");
+    assert!(artifact.services().iter().all(|s| s.name() != "draft" && s.role() != "draft"));
+    assert!(artifact.mounts().iter().any(|m| m.service() == "plugins" && m.host() == r"C:\FirmData\plugins" && !m.read_only()));
+    assert!(artifact.mounts().iter().all(|m| m.service() != "draft"));
 }

@@ -52,10 +52,11 @@ pub enum PackageId {
     Finance,
     Time,
     Assistant,
+    Draft,
 }
 
 impl PackageId {
-    pub const ALL: [Self; 4] = [Self::Register, Self::Finance, Self::Time, Self::Assistant];
+    pub const ALL: [Self; 5] = [Self::Register, Self::Finance, Self::Time, Self::Assistant, Self::Draft];
 
     /// The ID in the signed file.
     pub fn id(self) -> &'static str {
@@ -63,6 +64,7 @@ impl PackageId {
             Self::Register => "linchpin.register",
             Self::Finance => "linchpin.finance",
             Self::Time => "linchpin.time",
+            Self::Draft => "linchpin.draft",
             Self::Assistant => "linchpin.assistant",
         }
     }
@@ -73,6 +75,7 @@ impl PackageId {
             Self::Register => "register",
             Self::Finance => "finance",
             Self::Time => "time",
+            Self::Draft => "draft",
             Self::Assistant => "assistant",
         }
     }
@@ -85,6 +88,7 @@ impl PackageId {
     pub fn module(self) -> Option<&'static str> {
         match self {
             Self::Register => None,
+            Self::Draft => Some("draft"),
             Self::Assistant => Some("chat"),
             Self::Finance => Some("finance"),
             Self::Time => Some("time"),
@@ -95,6 +99,7 @@ impl PackageId {
     pub fn connections(self) -> &'static [Connection] {
         match self {
             Self::Register | Self::Assistant => &[],
+            Self::Draft => &[Connection::Auth, Connection::Plugins],
             Self::Finance | Self::Time => &[Connection::Auth, Connection::Plugins, Connection::Register],
         }
     }
@@ -102,6 +107,7 @@ impl PackageId {
     fn dependencies(self) -> &'static [(Self, u64)] {
         match self {
             Self::Register | Self::Assistant => &[],
+            Self::Draft => &[],
             Self::Finance => &[(Self::Register, 1)],
             // Earlier Register packages cannot distinguish absent apps from unreachable ones.
             Self::Time => &[(Self::Register, 2)],
@@ -111,6 +117,7 @@ impl PackageId {
     /// The port where its service listens, on the loopback address of its own network.
     pub fn port(self) -> u16 {
         match self {
+            Self::Draft => 8785,
             Self::Finance => 8786,
             Self::Register => 8787,
             Self::Assistant => 8788,
@@ -328,6 +335,8 @@ impl Service {
             && self.command[0].starts_with('/')
             && self.command.iter().all(|part| argument(part))
             && (app != PackageId::Assistant || self.command == ASSISTANT_COMMAND)
+            && (app != PackageId::Draft
+                || (self.command == ["/opt/linchpin/bin/linchpin-draft-service", "/instance/config/draft.json"] && self.folders.is_empty()))
             && self.folders.len() <= 8
             && self.folders.iter().all(folder)
             && self.folders.is_sorted_by(|one, next| one < next)

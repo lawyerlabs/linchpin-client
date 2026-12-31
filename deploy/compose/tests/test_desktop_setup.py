@@ -119,15 +119,15 @@ class DesktopNetworkTests(unittest.TestCase):
         app_gate = compose.split("\n  app-gate:", 1)[1].split("    entrypoint:", 1)[0]
         addresses = dict(re.findall(r"([A-Z]+_ADDRESS): \$\{SHARE_NETWORK:[^}]+\}\.([0-9]+)", app_gate))
         self.assertEqual(addresses, {"LINCHPIN_ADDRESS": "50", "FINANCE_ADDRESS": "51",
-                                     "ASSISTANT_ADDRESS": "53", "TIME_ADDRESS": "55"})
+                                     "ASSISTANT_ADDRESS": "53", "TIME_ADDRESS": "55", "DRAFT_ADDRESS": "56"})
         self.assertIn("subnet: ${SHARE_NETWORK:-10.197.7}.48/28", compose)
         self.assertIn("com.docker.network.bridge.gateway_mode_ipv4: isolated", compose)
         for name in addresses:
             self.assertIn(f"s/{name}/$${name}/", compose)
-        for name, port in (("FINANCE", 8786), ("ASSISTANT", 8788), ("TIME", 8790)):
+        for name, port in (("FINANCE", 8786), ("ASSISTANT", 8788), ("TIME", 8790), ("DRAFT", 8785)):
             self.assertIn(f"listen 127.0.0.2:{port}; proxy_pass {name}_ADDRESS:{port};", gate)
         for port in (8443, 8784):
-            self.assertIn(f"listen LINCHPIN_ADDRESS:{port}; allow FINANCE_ADDRESS; allow TIME_ADDRESS; deny all;", gate)
+            self.assertIn(f"listen LINCHPIN_ADDRESS:{port}; allow FINANCE_ADDRESS; allow TIME_ADDRESS; allow DRAFT_ADDRESS; deny all;", gate)
 
 
 class PrepareTlsGuardTests(unittest.TestCase):
@@ -447,7 +447,7 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "APPS"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "DRAFT_STATE", "APPS"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
@@ -645,20 +645,42 @@ class ShareAndSignTests(unittest.TestCase):
         path.write_text(json.dumps({key: value for key, value in wanted.items() if key != "finance"}))
         self.assertEqual(self.plugins(), wanted)
 
-    def test_setup_installs_the_draft_package_of_the_image(self):
-        shipped, installed = (Path(self._tmp.name) / name for name in ("shipped", "installed"))
-        shipped.mkdir()
-        installed.mkdir()
-        self.patch("SHIPPED_PACKAGE", shipped)
-        self.patch("DRAFT_PACKAGE", installed)
-        (installed / "manifest.json").write_text("by hand")
-        self.plugins()
-        self.assertEqual((installed / "manifest.json").read_text(), "by hand")
-        for name in ("manifest.json", "manifest.sig"):
-            (shipped / name).write_text(f"new {name}")
-        self.plugins()
-        self.assertEqual({path.name: path.read_text() for path in installed.iterdir()},
-                         {"manifest.json": "new manifest.json", "manifest.sig": "new manifest.sig"})
+    def test_setup_uses_only_installer_manifests_for_draft(self):
+        config = self.plugins()
+        self.assertEqual(config["draft"]["manifest_file"], "/instance/app-packages/draft/manifest.json")
+        self.assertEqual(config["draft"]["signature_file"], "/instance/app-packages/draft/manifest.sig")
+        config["draft"]["manifest_file"] = "/instance/draft-package/manifest.json"
+        (desktop_setup.PLUGINS / "plugins.json").write_text(json.dumps(config))
+        self.assertEqual(self.plugins()["draft"]["manifest_file"], "/instance/app-packages/draft/manifest.json")
+
+    def test_draft_migration_keeps_credentials_and_refuses_incomplete_or_busy_state(self):
+        import fcntl
+        config = self.plugins()
+        config["draft"].update(manifest_file="/instance/draft-package/manifest.json",
+                               signature_file="/instance/draft-package/manifest.sig")
+        path = desktop_setup.PLUGINS / "plugins.json"
+        path.write_text(json.dumps(config))
+        state = desktop_setup.DRAFT_STATE
+        desktop_setup.check_draft_transition()
+        for name in ("drafts", "contents", "proceedings", "audit", "state"):
+            (state / name).mkdir()
+        (state / "lock").touch()
+        with self.assertRaises(SystemExit):
+            desktop_setup.check_draft_transition()
+        (state / "key").write_bytes(b"z" * 32)
+        (state / "key").chmod(0o600)
+        with (state / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(SystemExit, "Stop"):
+                desktop_setup.check_draft_transition()
+        self.assertEqual(json.loads(path.read_text()), config)
+        before = {f.name: f.read_bytes() for f in desktop_setup.DRAFT.iterdir()}
+        desktop_setup.check_draft_transition()
+        first = self.plugins()
+        desktop_setup.check_draft_transition()
+        self.assertEqual(first, self.plugins())
+        self.assertEqual(before, {f.name: f.read_bytes() for f in desktop_setup.DRAFT.iterdir()})
+        self.assertEqual((state / "key").read_bytes(), b"z" * 32)
 
     def test_the_vault_key_is_apart_from_the_plugin_data(self):
         self.assertTrue(self.plugins()["vault_key_file"].startswith("/instance/vault-key/"))
@@ -996,7 +1018,7 @@ class StepTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        for name in ("AUTH", "MAIL", "APP"):
+        for name in ("AUTH", "MAIL", "APP", "PLUGINS", "DRAFT_STATE"):
             folder = Path(directory.name) / name
             folder.mkdir()
             patch = mock.patch.object(desktop_setup, name, folder)

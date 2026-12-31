@@ -202,7 +202,6 @@ services:
       # The key of the saved plugin keys. It is never in a backup.
       - ./data/plugins-vault-key:/instance/vault-key
       - canlii-key:/instance/canlii-key
-      - ./data/draft-package:/instance/draft-package:ro
       # linchpin-stack puts the signed manifest of each installed app here.
       - ./data/app-packages:/instance/app-packages:ro
 
@@ -215,12 +214,13 @@ services:
       LINCHPIN_ADDRESS: ${SHARE_NETWORK:-10.197.7}.50
       FINANCE_ADDRESS: ${SHARE_NETWORK:-10.197.7}.51
       ASSISTANT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.53
+      DRAFT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.56
       TIME_ADDRESS: ${SHARE_NETWORK:-10.197.7}.55
     entrypoint:
       - /bin/sh
       - -c
       - |
-        sed -e "s/LINCHPIN_ADDRESS/$$LINCHPIN_ADDRESS/" -e "s/FINANCE_ADDRESS/$$FINANCE_ADDRESS/" -e "s/ASSISTANT_ADDRESS/$$ASSISTANT_ADDRESS/" -e "s/TIME_ADDRESS/$$TIME_ADDRESS/" /etc/app-gate.conf > /tmp/app-gate.conf
+        sed -e "s/LINCHPIN_ADDRESS/$$LINCHPIN_ADDRESS/" -e "s/FINANCE_ADDRESS/$$FINANCE_ADDRESS/" -e "s/ASSISTANT_ADDRESS/$$ASSISTANT_ADDRESS/" -e "s/DRAFT_ADDRESS/$$DRAFT_ADDRESS/" -e "s/TIME_ADDRESS/$$TIME_ADDRESS/" /etc/app-gate.conf > /tmp/app-gate.conf
         exec nginx -c /tmp/app-gate.conf -g "daemon off;"
     mem_limit: 128m
     pids_limit: 64
@@ -287,21 +287,6 @@ services:
     volumes:
       - ./canlii-proxy.conf:/etc/canlii-proxy.conf:ro
       - ./data/plugins-config/canlii-tls:/instance/tls:ro
-
-  draft:
-    <<: *share
-    image: ${LINCHPIN_RELEASE_DRAFT_IMAGE:-${LINCHPIN_IMAGE}}
-    pull_policy: ${LINCHPIN_PULL_POLICY:-never}
-    entrypoint: [/opt/linchpin/bin/linchpin-draft-service]
-    command: [/instance/config/draft.json]
-    healthcheck:
-      <<: *health
-      test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8785"]
-    # A document change runs in a child process. Both share this limit.
-    mem_limit: 2g
-    volumes:
-      - ./data/draft-config:/instance/config:ro
-      - ./data/draft-state:/instance/state
 
   # The guided setup. It asks its questions in the terminal and prints the first
   # administrator's link, so no log keeps its output.

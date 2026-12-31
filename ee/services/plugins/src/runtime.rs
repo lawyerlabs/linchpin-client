@@ -211,6 +211,14 @@ impl Boundary for Runtime {
         }
     }
 
+    fn packaged_draft(&self) -> bool {
+        self.apps.iter().any(|app| {
+            app.app == AppPlugin::Draft
+                && app.manifest_file == Path::new("/instance/app-packages/draft/manifest.json")
+                && app.signature_file == Path::new("/instance/app-packages/draft/manifest.sig")
+        })
+    }
+
     fn app(&self, app: AppPlugin) -> Option<AppState> {
         let loaded = self.apps.iter().find(|loaded| loaded.app == app)?;
         let (receipt, expires_at) = loaded.receipt.state_and_expiry();

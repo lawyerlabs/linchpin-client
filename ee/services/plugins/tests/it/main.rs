@@ -60,6 +60,7 @@ struct Flags {
     finance: AtomicBool,
     /// The app is configured, and its package is not on the server.
     package_absent: AtomicBool,
+    packaged_draft: AtomicBool,
     /// Shipped draft manifest (raw, signature) injected by tests.
     draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
     assistant_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
@@ -136,6 +137,10 @@ impl Boundary for Synthetic {
 
     fn healthy(&self, _: &str) -> Outcome<()> {
         if self.0.healthy.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
+    }
+
+    fn packaged_draft(&self) -> bool {
+        self.0.packaged_draft.load(SeqCst)
     }
 
     fn app(&self, app: AppPlugin) -> Option<AppState> {

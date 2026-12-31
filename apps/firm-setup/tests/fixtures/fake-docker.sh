@@ -27,6 +27,8 @@ if [ "$2" = --project-name ]; then
   shift 5
   own=$PWD
   app=${own##*/}
+  state="data/apps/$app/state"
+  if [ "$app" = draft ]; then state=data/draft-state; fi
   image=$(grep -o '"image": "sha256:[0-9a-f]*"' compose.json | cut -d'"' -f4)
   cd ../../..
   test "$project" = "test-stack-$app"
@@ -36,9 +38,9 @@ if [ "$2" = --project-name ]; then
     up)
       grep -qxF "$image" fake.images
       echo "$image" >"fake.app-$app"
-      echo "$image" >>"data/apps/$app/state/started"
+      echo "$image" >>"$state/started"
       if [ -e fake.bad-apps ] && grep -qxF "$image" fake.bad-apps; then
-        echo broken >"data/apps/$app/state/books"
+        echo broken >"$state/books"
         rm "fake.app-$app"
         exit 1
       fi ;;
@@ -95,7 +97,8 @@ case "$*" in
       -e "s|@CANLII@|${LINCHPIN_RELEASE_CANLII_IMAGE-}|g" fake.project.json ;;
   run\ --rm\ --name\ *\ backup)
     if [ -e fake.fail ] && grep -qxF -- backup fake.fail; then exit 1; fi ;;
-  "config --services") printf '%s\n' edge app auth plugins draft canlii
+  "config --services") printf '%s\n' edge app auth plugins canlii
+    if [ ! -e fake.optional ]; then echo draft; fi
     if grep -q @SHARE@ fake.project.json; then echo share; fi ;;
   "--profile * stop") rm -f fake.running ;;
   "--profile * rm --force") rm -f fake.leftover ;;

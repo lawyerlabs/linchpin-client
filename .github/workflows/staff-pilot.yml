@@ -131,10 +131,10 @@ jobs:
             --build-context "draft-editor=$RUNNER_TEMP/draft-editor" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
-      - name: Check that the image has the editor and the signed Draft package
+      - name: Check the editor checksum and exclude bundled Draft
         run: |
           docker run --rm --entrypoint sh "$IMAGE" -c \
-            'test -s /opt/linchpin/draft-package/manifest.sig && cd /opt/linchpin/draft-editor && sha256sum --check --quiet SHA256SUMS'
+            'test ! -e /opt/linchpin/draft-package && test ! -e /opt/linchpin/bin/linchpin-draft-service && cd /opt/linchpin/draft-editor && sha256sum --check --quiet SHA256SUMS'
       - name: Install the download in real containers
         run: |
           python3 deploy/compose/make-pilot-zip.py test "$IMAGE" "$RUNNER_TEMP/pilot.zip"

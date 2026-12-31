@@ -87,6 +87,10 @@ pub trait Boundary: Send + Sync + 'static {
     fn post_legalx(&self, _key: &linchpin_auth_client::Secret, _raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         Err(Failure::NotReady)
     }
+    /// True only when the installer supplies Draft. Legacy releases ship a manifest.
+    fn packaged_draft(&self) -> bool {
+        false
+    }
     /// What this server has for an app plugin. `None`: it is not configured.
     fn app(&self, _app: AppPlugin) -> Option<AppState> {
         None
@@ -234,7 +238,8 @@ impl Service {
 
     /// Finance is a separate download, and the download needs its licence. Thus the licence comes first.
     fn awaits_package(&self, app: AppPlugin) -> bool {
-        app != AppPlugin::Draft && self.boundary.app(app).is_some_and(|state| state.available && state.shipped.is_none())
+        (app != AppPlugin::Draft || self.boundary.packaged_draft())
+            && self.boundary.app(app).is_some_and(|state| state.available && state.shipped.is_none())
     }
 
     /// An app is usable only when configured, available, and a trusted key
@@ -280,6 +285,9 @@ impl Service {
                     ReceiptState::Unverifiable => "unavailable",
                 };
                 let mut entry = json!({"package": app.package_id(), "activation": activation});
+                if app == AppPlugin::Draft && self.boundary.packaged_draft() {
+                    entry["separate"] = json!(true);
+                }
                 if absent {
                     entry["absent"] = json!(true);
                 }

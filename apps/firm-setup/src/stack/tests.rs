@@ -74,6 +74,17 @@ impl Fixture {
         fixture
     }
 
+    pub(super) fn optional_draft() -> Self {
+        let fixture = Self::with_backup();
+        let mut project: serde_json::Value = serde_json::from_str(&fixture.read("fake.project.json")).unwrap();
+        project["services"].as_object_mut().unwrap().remove("draft");
+        project["services"]["app-gate"]["environment"]["DRAFT_ADDRESS"] = "10.197.7.56".into();
+        fixture.write("fake.project.json", &project.to_string());
+        fixture.write("fake.optional", "");
+        assert_eq!(fixture.install(1), Ok(()));
+        fixture
+    }
+
     fn with_backup() -> Self {
         let fixture = Self::new();
         let project = fixture.read("fake.project.json");
@@ -102,7 +113,8 @@ impl Fixture {
 
     fn release(&self, revision: u64) -> PathBuf {
         let path = self.path("release.json");
-        fs::write(&path, synthetic_v4_release(revision, &format!("release-{revision}"))).unwrap();
+        let make = if self.path("fake.optional").exists() { crate::release::tests::synthetic_v5_release } else { synthetic_v4_release };
+        fs::write(&path, make(revision, &format!("release-{revision}"))).unwrap();
         path
     }
 
@@ -1019,4 +1031,17 @@ fn a_command_that_does_not_end_keeps_the_lock_and_stops_all_later_steps() {
     let other = Stack::with(fixture.folder.path(), &fixture.stack.docker, verify_synthetic, apps::tests::verify).unwrap();
     assert_eq!(other.stop(), Err(Error::Busy));
     assert!(!fixture.read("fake.log").contains("stop"));
+}
+
+#[test]
+fn image_lines_cover_schema_5_roles_and_the_legacy_draft_line() {
+    // Every schema-5 role is a managed image line, the schema-4 `draft` line is
+    // still stripped on update, and an unknown role is never treated as one.
+    for role in ["APP", "AUTH", "SHARE", "INIT", "BACKUP", "TAILSCALE", "PLUGINS", "CANLII", "DRAFT"] {
+        assert!(is_image_line(&format!("LINCHPIN_RELEASE_{role}_IMAGE=ghcr.io/linchpin/app@sha256:{}", "a".repeat(64))), "{role}");
+    }
+    assert!(!is_image_line(
+        "LINCHPIN_RELEASE_OTHER_IMAGE=ghcr.io/linchpin/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ));
+    assert!(!is_image_line("LINCHPIN_RELEASE_APP_IMAGE=\"quoted\""));
 }

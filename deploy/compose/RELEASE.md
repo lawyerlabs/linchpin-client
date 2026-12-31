@@ -2,7 +2,7 @@
 
 `linchpin-stack` installs a signed firm release in a Compose stack, and updates it. It runs on Linux and inside WSL. If an update fails, it restores the data and starts the previous release.
 
-> **Warning:** This is not yet a firm installation. No release with the plugin service, the Draft service and the CanLII backend is published. See [Limits](#limits).
+> **Warning:** This is not yet a firm installation. Schema 5 with optional Draft has not been qualified for production. See [Limits](#limits).
 
 ## What you need
 
@@ -89,7 +89,7 @@ Auth database upgrades require the data that belongs to the older release if you
 onto that version. Keep the pre-update archive. For recovery on a new host, restore it into
 the same release that created it, then check health and staff access before another update.
 
-The copy includes the Draft documents and their key, because a rollback needs both. Only the owner of the stack folder can read it. The copy also includes the encrypted plugin keys and, if the stack has Share, the shared files. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
+Schema 4 copies the bundled Draft documents and key. Schema 5 keeps Draft in the encrypted backup and in the separate installer rollback snapshot. Only the owner of the stack folder can read it. The copy also includes the encrypted plugin keys and, if the stack has Share, the shared files. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
 
 The tool refuses an older release. After a failed update, you can try the same release again or a newer one.
 
@@ -133,7 +133,7 @@ Install an app in the staff app or with commands. The examples use Finance. For 
 
 The private network named `finance` grows from `.40/29` to `.48/28` to give Time its own address. Existing stacks can still run Finance and Assistant on the old network. Before installing Time, schedule downtime and back up the stack and each app separately.
 
-1. Keep the current stack files and settings. With the stack healthy, [update](#update) to a signed release that supports Time. Run `linchpin-stack check <stack folder>`. If the update fails or rolls back, stop here. The old Auth image cannot prepare credentials for Time. Use the matching Auth, staff, plugin and Draft images from the same signed release. Mixing versions can make Draft unavailable.
+1. Keep the current stack files and settings. With the stack healthy, [update](#update) to a signed release that supports Time. Run `linchpin-stack check <stack folder>`. If the update fails or rolls back, stop here. The old Auth image cannot prepare credentials for Time. On schema 4, use the matching Auth, staff, plugin and Draft images from the same signed release. Mixing versions can make Draft unavailable.
 2. Run `linchpin-stack stop <stack folder>` with the new tool while the old stack files are still in place. In that folder run `docker compose down` to release the old network. Keep the data folders and volumes.
 3. Save the old stack files and settings. Install the matching `compose.desktop.yaml`, `desktop-setup.py` and `app-gate.conf`. Keep the release image settings in `.env`. Run `docker compose run --rm init` to prepare the app settings and credentials.
 4. Run `linchpin-stack start <stack folder>` and `linchpin-stack check <stack folder>`. The tool refreshes the installed app gates for the new addresses. Check that staff can open the existing apps before installing Time.
@@ -170,6 +170,8 @@ The installer has no network, in or out. It reads one request file from `data/ap
 If the computer stops during an installation, the installer runs `recover` when it starts. Use `journalctl -u linchpin-installer` if the page says that the installer does not run.
 
 ### Install an app with commands
+
+For Draft on schema 5, use `draft` in place of `finance` below. Read the exact approval title from `app-show`. Confirm staff grants separately. For an existing bundled stack follow the [migration guide](LINUX-BUNDLE.md) first.
 
 1. Download the app and the packages that it needs. The download folder must not be in the stack folder:
 
@@ -222,13 +224,13 @@ docker compose --project-name <project name>-finance --file compose.json ps
 ## Limits
 
 - The release comes from a file. The tool does not read the release feed.
-- The stack must have `auth`, `app`, `plugins`, `draft` and `canlii`.
+- The stack requires `auth`, `app`, `plugins` and `canlii`. Schema 4 also requires `draft`. Schema 5 refuses a bundled Draft service.
 - The tool starts each service in the stack files, for example the proxy of the CanLII backend. It updates only the Linchpin services.
 - It does not use the Tailscale image of the release. It only downloads and checks it. The stack files pin the Tailscale image that runs.
 - Services can use only folders, `tmpfs` and Docker volumes in memory. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.
 - No data folder can be in another one, and no other mount can be inside a data folder. No service can use a file in `.release` or mount a folder that contains `.release`, for example the stack folder. Each file and folder that a service uses must exist.
 - Only `init`, `backup` and `restore` can have more rights (`cap_add`), and only the rights to change the owner of files.
-- `auth`, `app`, `plugins` and `draft` must have the same commands as in the test stack or the guided setup, and keep their data in their data folders. If the stack has a `share` service, it must have the start command of the guided setup and a health check. The data must not contain symbolic links.
+- `auth`, `app`, `plugins` and bundled `draft` (schema 4 only) must have the same commands as in the test stack or the guided setup, and keep their data in their data folders. If the stack has a `share` service, it must have the start command of the guided setup and a health check. The data must not contain symbolic links.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.
 
 ## Rehearse
@@ -245,7 +247,7 @@ python3 deploy/compose/tests/rehearse_release.py --signer /tmp/release-signer \
 To rehearse the guided setup, first build its images. The two Tailscale devices are synthetic.
 
 ```sh
-for role in app auth share init backup plugins draft canlii; do
+for role in app auth share init backup plugins canlii; do
   docker build -f deploy/firm/Dockerfile --target $role -t local/linchpin-role/$role:guided .
 done
 python3 deploy/compose/tests/rehearse_guided_release.py --signer /tmp/release-signer \
@@ -253,3 +255,37 @@ python3 deploy/compose/tests/rehearse_guided_release.py --signer /tmp/release-si
 ```
 
 > **Warning:** Never give a `synthetic-release` build to a firm. Its signing key is public.
+
+### Rehearse optional Draft
+
+Use an isolated Docker host and the guided images above. Set DRAFT_REHEARSAL to a directory
+containing three synthetic signed download folders named rev1, rev2 and rev3. Use a working
+first version, a second image that damages its test key and exits, and a healthy third image.
+The test checks for a startup rollback specifically. A rejected archive does not qualify.
+
+```sh
+export DRAFT_REHEARSAL
+python3 deploy/compose/tests/rehearse_optional_draft.py --signer /tmp/release-signer \
+  --tool "${CARGO_TARGET_DIR:-target}/debug/linchpin-stack"
+```
+
+Expect a free core installation with no Draft key, a separate installation, a failed upgrade
+that restores the original key, a working app upgrade, an independent core update, removal
+and reinstallation, then encrypted restore in a clean directory. Run setup again after restore
+to recreate excluded mounts. Reinstall the app from the verified package and check the original
+key. An administrator must still check staff permissions and document access separately.
+
+For the legacy case, set LEGACY_COMPOSE to the previous checkout's deploy/compose
+directory and LEGACY_IMAGES to the previous local image pattern with a literal
+`{role}` placeholder. The old init image must contain the bundled manifest and
+signature. Use the same DRAFT_REHEARSAL directory as above.
+
+```sh
+export LEGACY_COMPOSE LEGACY_IMAGES
+python3 deploy/compose/tests/rehearse_draft_migration.py --signer /tmp/release-signer \
+  --tool "${CARGO_TARGET_DIR:-target}/debug/linchpin-stack"
+```
+
+The bundled host must refuse the separate package. The restored host must discover
+the new manifest path and open the retained state with its original key. The two
+stacks run sequentially. Never reuse a live stack's device identity in this test.

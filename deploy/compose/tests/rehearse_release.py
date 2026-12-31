@@ -51,6 +51,8 @@ def digest(value):
 
 class Rehearsal:
     """The test stack of dev-setup.py."""
+    schema = 4
+    roles = ROLES
     services = ("app", "auth", "plugins", "draft", "canlii")
     folders = ("auth-state", "plugins-state", "draft-state")
     data_root = "."
@@ -94,10 +96,10 @@ class Rehearsal:
             return self.image(revision, role, extra.get(role, "")) if role in self.services else self.others[role]
 
         with ThreadPoolExecutor(len(self.services)) as pool:
-            images = [{"role": role, "reference": found} for role, found in zip(ROLES, pool.map(reference, ROLES))]
+            images = [{"role": role, "reference": found} for role, found in zip(self.roles, pool.map(reference, self.roles))]
         manifest = self.work / f"{name}.manifest.json"
         manifest.write_text(json.dumps({
-            "schema": 4, "product": "linchpin", "release_id": name, "revision": revision, "release_type": "feature",
+            "schema": self.schema, "product": "linchpin", "release_id": name, "revision": revision, "release_type": "feature",
             "state": "published", "channel": "stable", "images": images}))
         envelope = self.work / f"{name}.json"
         envelope.write_text(run(self.args.signer, "-key-id", KEY_ID, str(manifest),
@@ -193,7 +195,7 @@ class Rehearsal:
 
     def steps(self):
         print("Build and sign the releases")
-        self.others = {role: self.image("all", role) for role in ROLES if role not in self.services}
+        self.others = {role: self.image("all", role) for role in self.roles if role not in self.services}
         contents = (self.bad_updates[0], {}, {}, *self.bad_updates, {})
         broken, first, good, *bad_updates, last = [self.release(number, extra) for number, extra in enumerate(contents, 1)]
         print("Setup")
@@ -211,7 +213,7 @@ class Rehearsal:
         print("Good update")
         self.tool("update", self.stack, good[0], "--approve", good[1])
         before = self.assert_in_service(3, before)
-        assert "draft-state/key" in before
+        assert ("draft-state/key" in before) == ("draft" in self.services)
         for release, name in bad_updates:
             print("Bad update: the old version stays in service")
             self.tool("update", self.stack, release, "--approve", name, code=1)

@@ -71,6 +71,7 @@ fn place(app: PackageId) -> u32 {
         PackageId::Register => 4,
         PackageId::Assistant => 5,
         PackageId::Time => 7,
+        PackageId::Draft => 8,
     }
 }
 
@@ -78,7 +79,7 @@ fn place(app: PackageId) -> u32 {
 fn users(app: PackageId) -> &'static [PackageId] {
     match app {
         PackageId::Register => &[PackageId::Finance, PackageId::Time],
-        PackageId::Finance | PackageId::Time | PackageId::Assistant => &[],
+        PackageId::Finance | PackageId::Time | PackageId::Assistant | PackageId::Draft => &[],
     }
 }
 
@@ -93,6 +94,7 @@ struct Host {
     gate: String,
     assistant_relay: bool,
     time_relay: bool,
+    draft_relay: bool,
     legacy_network: bool,
 }
 
@@ -346,6 +348,9 @@ impl Stack {
                 gate,
                 assistant_relay,
                 time_relay,
+                draft_relay: size == 16
+                    && !project.services.contains_key("draft")
+                    && relay(PackageId::Draft, "/services/app-gate/environment/DRAFT_ADDRESS"),
                 legacy_network: size == 8,
             })
         };
@@ -606,7 +611,9 @@ impl Stack {
         } else {
             "config"
         };
-        let mut volumes = vec![mount(own.join(config), "/instance/config", true)?, mount(own.join("state"), "/instance/state", false)?];
+        // Keep Draft's existing backup paths and lock across the switch from bundled to packaged.
+        let config = if package.id == PackageId::Draft { self.directory.join("data/draft-config") } else { own.join(config) };
+        let mut volumes = vec![mount(config, "/instance/config", true)?, mount(self.state_of(package.id), "/instance/state", false)?];
         if package.id == PackageId::Register && !register_v1 {
             volumes.push(mount(self.directory.join(MANIFESTS), "/instance/app-packages", true)?);
         }
@@ -697,6 +704,9 @@ impl Stack {
     }
 
     fn state_of(&self, app: PackageId) -> PathBuf {
+        if app == PackageId::Draft {
+            return self.directory.join("data/draft-state");
+        }
         self.directory.join(FOLDERS).join(app.name()).join("state")
     }
 
@@ -719,6 +729,7 @@ impl Host {
             PackageId::Assistant if !self.assistant_relay => {
                 Err(Error::Package("the stack files have no Assistant relay. Run the guided setup with the new release first"))
             }
+            PackageId::Draft if !self.draft_relay => Err(Error::Package("Draft requires the optional-app stack without a bundled Draft service")),
             PackageId::Time if !self.time_relay => {
                 Err(Error::Package("the stack files have no Time relay. Run the guided setup with the new release first"))
             }

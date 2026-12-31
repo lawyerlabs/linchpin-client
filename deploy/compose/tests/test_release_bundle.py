@@ -19,7 +19,7 @@ class ReleaseBundle(unittest.TestCase):
             manifest = work / "manifest.json"
             envelope = work / "envelope.json"
             output = work / "release.tar.gz"
-            raw = json.dumps({"schema": 4, "release_id": "v0.1.0"})
+            raw = json.dumps({"schema": 5, "release_id": "v0.1.0"})
             manifest.write_text(raw)
             envelope.write_text('{\n  "manifest": ' + raw + ',\n  "signature": "stub"\n}')
             # This test stubs the binary only. The signed rehearsal exercises its real verifier.
