@@ -204,8 +204,26 @@ the backup**, with its `SHA256SUMS`, `SHA256SUMS.sig` and your trusted `bundle-p
 6. Sign in. Access that you removed after the backup is active again, so remove it again. Then
    make a new backup.
 
-**Warning:** If the backup has Sign data, Sign mail is paused after the restore. Before you let
-staff send, follow [Sign mail after a restore](DESKTOP.md#sign-mail-after-a-restore).
+### Sign mail after a restore
+
+If the backup has Sign data, Sign mail is paused after the restore. Mail that was sent after the
+backup can be missing from the send history. **Do not change the mail settings.**
+
+**Warning:** If you resume without this check, a person can get the same message again.
+
+1. Note the time that `restore` shows. If it also shows `Reconcile from earlier backup`, use the
+   time on that line. The restored backup was made while Sign mail was paused, so its own time is
+   too late.
+2. Compare the deliveries on your mail server since that time with the send history in Sign.
+3. If deliveries are missing from the history, restore a backup that has them. If you cannot
+   account for the mail, leave Sign mail paused.
+4. When the history is complete, run these commands. Type `reconciled` when the tool asks:
+
+   ```sh
+   ./linchpin-stack stop .
+   docker compose run --rm backup resume-sign-mail
+   ./linchpin-stack start .
+   ```
 
 Keep the pre-update archive for its original release. If the Auth schema changes, an older
 release needs its matching database from a compatible backup or rollback copy.

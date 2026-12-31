@@ -511,7 +511,9 @@ paused. **Do not change the mail settings.**
 
 **Warning:** If you resume without this check, a person can get the same message again.
 
-1. Note the backup file name and time that `restore` shows.
+1. Note the time that `restore` shows. If it also shows `Reconcile from earlier backup`, use the
+   time on that line. The restored backup was made while Sign mail was paused, so its own time is
+   too late.
 2. Compare the deliveries on your mail server since that time with the send history in Sign.
 3. If deliveries are missing from the history, restore a backup that has them. If you cannot
    account for the mail, leave Sign mail paused.

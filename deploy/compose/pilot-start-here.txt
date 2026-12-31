@@ -168,7 +168,9 @@ RESTORE ON A NEW COMPUTER
      removed after the backup is active again. Remove it again.
 
   WARNING: If the backup has Sign data, Sign mail is paused after the restore.
-  First compare the deliveries on your mail server since the backup with the
+  Note the time that the restore shows. If it also shows "Reconcile from
+  earlier backup", use the time on that line.
+  First compare the deliveries on your mail server since that time with the
   send history in Sign. If you resume without this check, a person can get the
   same message again. If you cannot account for the mail, leave it paused.
   When the history is complete, run these commands and type "reconciled":
