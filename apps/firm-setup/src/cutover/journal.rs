@@ -35,6 +35,7 @@ pub enum Error {
 pub enum Terminal {
     Succeeded,
     VerifiedRollback,
+    RollbackReady,
     ManualRecovery,
 }
 
@@ -176,6 +177,18 @@ pub fn status(directory: &Path) -> Result<Status, Error> {
         Some(Record { outcome: None, .. }) => Status::Interrupted,
         Some(record) => Status::Terminal { intent: record.intent(), binding: record.binding, outcome: record.outcome.ok_or(Error::Corrupt)? },
     })
+}
+
+/// Confirm the previous release started after its data and configuration were committed.
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_rollback(directory: &Path) -> Result<(), Error> {
+    let _lease = acquire_lease(directory, false)?;
+    let mut record = read_record(directory)?.ok_or(Error::Corrupt)?;
+    if marker_exists(directory)? || record.outcome != Some(Terminal::RollbackReady) {
+        return Err(Error::Interrupted);
+    }
+    record.outcome = Some(Terminal::VerifiedRollback);
+    write_record_with_sync(directory, &record, sync_directory)
 }
 
 /// Forget all attempts. The caller must first restore and check the installation, so that no

@@ -686,12 +686,11 @@ func (s *stack) restore(name string) error {
 		return err
 	}
 	defer release()
-	// It would remove folders that the move does not copy again.
-	if s.moving() {
-		return errors.New("a move of data did not finish. Run the move again before a restore")
+	resuming, err := s.recoveryOwnedBy(byRestore)
+	if err != nil {
+		return err
 	}
-	// Only a restore writes this marker, and only into an installation without data.
-	if !s.recovering() {
+	if !resuming {
 		used, err := s.used()
 		if err != nil {
 			return err
@@ -780,7 +779,7 @@ func (s *stack) extract(file *os.File, identity age.Identity, snapshotID string,
 		return err
 	}
 	defer root.Close()
-	if err := s.startRecovery(""); err != nil {
+	if err := s.startRecovery(byRestore); err != nil {
 		return err
 	}
 	if paused != nil {
@@ -832,16 +831,48 @@ func (s *stack) extract(file *os.File, identity age.Identity, snapshotID string,
 			return err
 		}
 	}
-	return s.finishRecovery()
+	return s.finishRecovery(byRestore)
 }
 
 func (s *stack) recovering() bool {
 	return s.exists(guardMarker) || s.exists(legacyMarker)
 }
 
+const byRestore = "archive-restore\n"
+
+// Called under the directory lock before either operation can change data.
+func (s *stack) recoveryOwnedBy(owner string) (bool, error) {
+	found := false
+	for _, name := range []string{guardMarker, legacyMarker} {
+		file := filepath.Join(s.data, name)
+		info, err := os.Lstat(file)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 128 {
+			return false, errors.New("cannot identify the unfinished recovery; leave its marker in place")
+		}
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return false, err
+		}
+		if string(content) != owner && !(name == legacyMarker && len(content) == 0 && owner == byRestore) {
+			if string(content) == byMove {
+				return false, errors.New("a move of data did not finish. Run the move again before a restore")
+			}
+			return false, errors.New("another recovery did not finish. Finish it with the command that started it")
+		}
+		found = true
+	}
+	return found, nil
+}
+
 func (s *stack) ensureGuard() error {
 	folder := filepath.Join(s.data, guard)
 	if err := os.Mkdir(folder, 0o755); err == nil {
+		if err := os.Chmod(folder, 0o755); err != nil {
+			return err
+		}
 		if err := s.sync("."); err != nil {
 			return err
 		}
@@ -852,8 +883,11 @@ func (s *stack) ensureGuard() error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0o111 != 0o111 {
-		return errors.New("restore-guard must be a traversable directory")
+	if !info.IsDir() {
+		return errors.New("data/restore-guard must be a directory, with no symbolic link")
+	}
+	if info.Mode().Perm()&0o555 != 0o555 || info.Mode().Perm()&0o022 != 0 {
+		return errors.New("services cannot safely use data/restore-guard. Set its permissions to 0755, then retry")
 	}
 	return nil
 }
@@ -879,7 +913,19 @@ func (s *stack) startRecovery(content string) error {
 	if err := s.ensureGuard(); err != nil {
 		return err
 	}
-	return s.setRecoveryFile(guardMarker, content)
+	file, err := os.CreateTemp(filepath.Join(s.data, guard), ".recovery-owner-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = io.WriteString(file, content)
+	if err := errors.Join(err, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), filepath.Join(s.data, guardMarker)); err != nil {
+		return err
+	}
+	return s.sync(guard)
 }
 
 func (s *stack) checkRecoveryMarkers() error {
@@ -957,7 +1003,12 @@ func (s *stack) setRecoveryFile(name, content string) error {
 	return s.sync(filepath.Dir(name))
 }
 
-func (s *stack) finishRecovery() error {
+func (s *stack) finishRecovery(owner string) error {
+	if owned, err := s.recoveryOwnedBy(owner); err != nil {
+		return err
+	} else if !owned {
+		return errors.New("the recovery marker disappeared")
+	}
 	if err := os.Remove(filepath.Join(s.data, legacyMarker)); err == nil {
 		if err := s.sync("setup-data"); err != nil {
 			return err

@@ -17,16 +17,7 @@ import (
 // staging has the copy until it is complete and checked. The programs do not see it.
 const staging, checked = ".moving", ".moving/complete"
 
-// byMove is the content of the marker of a move. The marker of a restore is empty.
 const byMove = "move\n"
-
-func (s *stack) moving() bool {
-	content, err := os.ReadFile(filepath.Join(s.data, guardMarker))
-	if errors.Is(err, fs.ErrNotExist) {
-		content, err = os.ReadFile(filepath.Join(s.data, legacyMarker))
-	}
-	return err == nil && string(content) == byMove
-}
 
 // move copies the whole data of an earlier stack from its Docker volumes to the data folders. The
 // volumes do not change, so a person can go back to them. After an interruption, the same command
@@ -51,7 +42,11 @@ func (s *stack) move() error {
 		return err
 	}
 	defer release()
-	if !s.moving() || !s.exists(checked) {
+	resuming, err := s.recoveryOwnedBy(byMove)
+	if err != nil {
+		return err
+	}
+	if !resuming || !s.exists(checked) {
 		used, err := s.used()
 		if err != nil {
 			return err
@@ -154,7 +149,7 @@ func (s *stack) place() error {
 		}
 	}
 	// Without the marker, what remains of the copy is not used again.
-	if err = s.finishRecovery(); err != nil {
+	if err = s.finishRecovery(byMove); err != nil {
 		return err
 	}
 	return os.RemoveAll(filepath.Join(s.data, staging))

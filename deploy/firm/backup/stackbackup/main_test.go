@@ -39,12 +39,12 @@ func newStack(t *testing.T, backups string) (*stack, *bytes.Buffer) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(data, guard), 0o755); err != nil {
-		t.Fatal(err)
-	}
 	out := &bytes.Buffer{}
 	s := &stack{data: data, owner: owner{os.Getuid(), os.Getgid()}, backups: backups, hostname: host, image: "image:1", out: out,
 		in: bufio.NewReader(strings.NewReader("yes\n")), now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) }}
+	if err := s.ensureGuard(); err != nil {
+		t.Fatal(err)
+	}
 	// The person enters the key that the program showed.
 	s.secret = func(string) (string, error) {
 		return regexp.MustCompile(`AGE-SECRET-KEY-1[A-Z0-9]+`).FindString(out.String()), nil
@@ -898,6 +898,43 @@ func TestResumeSignMailPreservesRestoredState(t *testing.T) {
 	delete(before, signMailPause)
 	if !maps.Equal(before, tree(t, target.data)) {
 		t.Fatal("resuming mail changed restored work or credentials")
+	}
+}
+
+func TestRecoveryGuardPermissionsDoNotDependOnUmask(t *testing.T) {
+	for _, mask := range []int{0o022, 0o027, 0o077} {
+		target, _ := newStack(t, t.TempDir())
+		folder := filepath.Join(target.data, guard)
+		if err := os.Remove(folder); err != nil {
+			t.Fatal(err)
+		}
+		old := syscall.Umask(mask)
+		err := target.ensureGuard()
+		syscall.Umask(old)
+		if err != nil {
+			t.Fatalf("umask %03o: %v", mask, err)
+		}
+		info, err := os.Stat(folder)
+		if err != nil || info.Mode().Perm() != 0o755 {
+			t.Fatalf("umask %03o: wanted mode 0755, got %v (%v)", mask, info, err)
+		}
+		if err := os.Chmod(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		fails(t, target.ensureGuard(), "Set its permissions to 0755")
+	}
+}
+
+func TestRestoreRefusesForeignAndUnknownRecoveryMarkers(t *testing.T) {
+	for _, content := range []string{"linchpin-stack-rollback synthetic\n", "unknown\n", ""} {
+		target, _ := newStack(t, t.TempDir())
+		put(t, target, guardMarker, content, 0o600)
+		put(t, target, "auth-state/auth.db", "existing work", 0o600)
+		before := tree(t, target.data)
+		fails(t, target.restore(""), "another recovery did not finish")
+		if !maps.Equal(before, tree(t, target.data)) {
+			t.Fatalf("restore changed data with marker %q", content)
+		}
 	}
 }
 

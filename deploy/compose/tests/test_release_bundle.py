@@ -19,7 +19,7 @@ class ReleaseBundle(unittest.TestCase):
             manifest = work / "manifest.json"
             envelope = work / "envelope.json"
             output = work / "release.tar.gz"
-            raw = json.dumps({"schema": 5, "release_id": "v0.1.0"})
+            raw = json.dumps({"schema": 5, "recovery_guard": True, "release_id": "v0.1.0"})
             manifest.write_text(raw)
             envelope.write_text('{\n  "manifest": ' + raw + ',\n  "signature": "stub"\n}')
             # This test stubs the binary only. The signed rehearsal exercises its real verifier.
@@ -48,6 +48,20 @@ class ReleaseBundle(unittest.TestCase):
             failure = subprocess.run(command, capture_output=True, text=True)
             self.assertIn("exact attested manifest", failure.stderr)
             self.assertFalse(output.exists())
+
+    def test_refuses_guarded_bundle_without_signed_guard(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            manifest, envelope, output = (work / name for name in ("manifest.json", "envelope.json", "bundle.tar.gz"))
+            for fields in ({}, {"recovery_guard": False}, {"recovery_guard": "true"}):
+                raw = json.dumps({"schema": 5, "release_id": "v0.1.1", **fields})
+                manifest.write_text(raw)
+                envelope.write_text('{\n  "manifest": ' + raw + ',\n  "signature": "stub"\n}')
+                failure = subprocess.run([sys.executable, COMPOSE / "make-release-bundle.py", "/bin/true",
+                                          manifest, envelope, output, "--rehearsal"], capture_output=True, text=True)
+                self.assertNotEqual(failure.returncode, 0)
+                self.assertIn("the release manifest must require the recovery guard", failure.stderr)
+                self.assertFalse(output.exists())
 
     @unittest.skipIf(os.getuid() == 0, "signed setup intentionally refuses root")
     def test_setup_refuses_unsigned_entry_and_classic_store(self):

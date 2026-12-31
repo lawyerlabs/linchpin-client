@@ -148,14 +148,17 @@ func TestMoveContinuesAndKeepsNewerData(t *testing.T) {
 	}
 }
 
-// A restore after an incomplete move makes the copy of the move old.
+// A move cannot use an old staged copy or clear a marker owned by restore.
 func TestAnOldCopyIsNotUsed(t *testing.T) {
 	s := earlierStack(t)
 	put(t, s, "auth-state/auth.db", "restored", 0o600)
 	put(t, s, checked, "", 0o600)
 	put(t, s, "setup-data/"+marker, "", 0o600)
 	put(t, s, staging+"/auth-state/auth.db", "old copy", 0o600)
-	fails(t, s.run([]string{"move"}), "already has data")
+	fails(t, s.run([]string{"move"}), "another recovery did not finish")
+	if !s.exists(legacyMarker) {
+		t.Fatal("move cleared a restore marker")
+	}
 }
 
 func TestMoveFindsAShareThatRuns(t *testing.T) {

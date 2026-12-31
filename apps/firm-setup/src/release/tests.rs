@@ -253,7 +253,14 @@ pub(crate) fn synthetic_v5(state: &str) -> Vec<u8> {
 }
 
 pub(crate) fn synthetic_v5_release(revision: u64, release_id: &str) -> Vec<u8> {
+    synthetic_v5_with_guard(revision, release_id, false)
+}
+
+pub(crate) fn synthetic_v5_with_guard(revision: u64, release_id: &str, guarded: bool) -> Vec<u8> {
     let mut value = v5_value();
+    if guarded {
+        value["recovery_guard"] = true.into();
+    }
     value["revision"] = revision.into();
     value["release_id"] = release_id.into();
     let raw = value.to_string().replace(&"a".repeat(64), &format!("{revision:064x}"));
