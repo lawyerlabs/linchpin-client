@@ -47,8 +47,6 @@ APP_DOWNLOADS, APP_STATUS = Path("/instance/app-downloads"), Path("/instance/app
 # The services write to these. Setup only makes them private.
 SERVICE_FOLDERS = (*(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package")),
                    APPS, APP_PACKAGES, APP_DOWNLOADS, APP_STATUS)
-# The signed Draft package of this image, and the folder where the plugin service reads it.
-SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
@@ -333,7 +331,7 @@ def guide():
           + ("Linchpin starts now." if script else "Start Linchpin with this command:\n  docker compose up -d"))
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
-              "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy"
+              "  docker compose restart auth app share share-manage plugins canlii canlii-proxy"
               + (" legalx legalx-proxy" if has_legalx() else ""))
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
@@ -857,10 +855,6 @@ def configure_plugins():
         write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
     for name in ("receipt", "draft-receipt"):
         (PLUGINS_STATE / name).mkdir(exist_ok=True)
-    # The plugin service checks the signature. An image without the package leaves the folder unchanged.
-    for name in ("manifest.json", "manifest.sig"):
-        if (SHIPPED_PACKAGE / name).is_file():
-            write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
     access = shared_credential("draft-access.credential", PLUGINS, DRAFT)
     connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
     management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
@@ -881,13 +875,11 @@ def configure_plugins():
         "receipt_keys": {},
         "backends": {},
         "vault_key_file": "/instance/vault-key/plugin-vault.key",
-        "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
-                  "manifest_file": "/instance/draft-package/manifest.json",
-                  "signature_file": "/instance/draft-package/manifest.sig",
-                  "access_credential_file": access},
         **configure_apps(connection, plugins_origin, ids),
         **current,
     }
+    # Keep the original receipt and service credentials. Only the installer publishes a manifest.
+    wanted["draft"] = {**package_files("draft", "draft"), "access_credential_file": access}
     if keys:
         wanted["receipt_keys"] = keys
     if "firm.canlii" not in wanted["backends"]:

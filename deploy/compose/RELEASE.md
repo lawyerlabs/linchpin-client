@@ -2,7 +2,7 @@
 
 `linchpin-stack` installs a signed firm release in a Compose stack, and updates it. It runs on Linux and inside WSL. If an update fails, it restores the data and starts the previous release.
 
-> **Warning:** This is not yet a firm installation. No release with the plugin service, the Draft service and the CanLII backend is published. See [Limits](#limits).
+> **Warning:** This is not yet a firm installation. Schema 5 with optional Draft has not been qualified for production. See [Limits](#limits).
 
 ## What you need
 
@@ -89,7 +89,7 @@ Auth database upgrades require the data that belongs to the older release if you
 onto that version. Keep the pre-update archive. For recovery on a new host, restore it into
 the same release that created it, then check health and staff access before another update.
 
-The copy includes the Draft documents and their key, because a rollback needs both. Only the owner of the stack folder can read it. The copy also includes the encrypted plugin keys and, if the stack has Share, the shared files. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
+Schema 4 copies the bundled Draft documents and key. Schema 5 keeps Draft in the encrypted backup and in the separate installer rollback snapshot. Only the owner of the stack folder can read it. The copy also includes the encrypted plugin keys and, if the stack has Share, the shared files. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
 
 The tool refuses an older release. After a failed update, you can try the same release again or a newer one.
 
@@ -222,7 +222,7 @@ docker compose --project-name <project name>-finance --file compose.json ps
 ## Limits
 
 - The release comes from a file. The tool does not read the release feed.
-- The stack must have `auth`, `app`, `plugins`, `draft` and `canlii`.
+- The stack requires `auth`, `app`, `plugins` and `canlii`. Schema 4 also requires `draft`. Schema 5 refuses a bundled Draft service.
 - The tool starts each service in the stack files, for example the proxy of the CanLII backend. It updates only the Linchpin services.
 - It does not use the Tailscale image of the release. It only downloads and checks it. The stack files pin the Tailscale image that runs.
 - Services can use only folders, `tmpfs` and Docker volumes in memory. A `tmpfs` cannot be in a mounted folder. The tool refuses other volumes, `secrets`, `configs` and each Compose service field that it does not know.

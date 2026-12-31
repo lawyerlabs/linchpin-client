@@ -105,7 +105,7 @@ jobs:
       attestations: write
     env:
       REGISTRY: ${{ github.event_name == 'workflow_dispatch' && 'ghcr.io/lawyerlabs/linchpin' || '127.0.0.1:5055/linchpin' }}
-      ROLES: app auth share init backup plugins draft canlii
+      ROLES: app auth share init backup plugins canlii
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

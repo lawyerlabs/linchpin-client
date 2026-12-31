@@ -671,7 +671,9 @@ impl Stack {
                     (Some(service), Some(image)) if service.image.as_deref() == Some(image) => (),
                     (Some(service), Some(_)) if *name == INIT && service.image.as_deref() == self::image(release, "auth") => (),
                     (Some(_), _) => return Err(Error::Stack("a Linchpin service does not use the signed image")),
-                    (None, _) if REQUIRED.contains(name) => return Err(Error::Stack("a Linchpin service is absent")),
+                    (None, image) if REQUIRED.contains(name) && (*name != "draft" || image.is_some()) => {
+                        return Err(Error::Stack("a Linchpin service is absent"));
+                    }
                     (None, _) => (),
                 }
             }
@@ -780,7 +782,10 @@ impl Stack {
         let output = self.compose(release, &["ps", "--all", "--format", "json"], limit(deadline)?)?;
         let running: Vec<Container> = serde_json::Deserializer::from_slice(&output).into_iter().collect::<Result<_, _>>().map_err(|_| PullError)?;
         let expected = String::from_utf8(expected).map_err(|_| PullError)?;
-        Ok(REQUIRED.iter().all(|name| expected.lines().any(|line| line == *name))
+        Ok(REQUIRED
+            .iter()
+            .filter(|name| **name != "draft" || image(release, "draft").is_some())
+            .all(|name| expected.lines().any(|line| line == *name))
             && expected.lines().all(|name| {
                 let signed = SERVICES.iter().find(|(_, services)| services.contains(&name)).map(|(role, _)| image(release, role));
                 running.iter().any(|container| {
@@ -932,6 +937,9 @@ fn ends_on_its_line(line: &str) -> bool {
 fn is_image_line(line: &str) -> bool {
     let Some((name, image)) = line.split_once('=') else { return false };
     let role = name.strip_prefix(VARIABLE_PREFIX).and_then(|name| name.strip_suffix("_IMAGE"));
+    // Schema 5's roles are a subset of schema 4's, so this also recognises every
+    // schema-5 line; the legacy `draft` line stays recognised so an update from
+    // schema 4 strips it instead of leaving a stale image line behind.
     role.is_some_and(|role| crate::release::IMAGE_ROLES_V4.iter().any(|known| known.to_uppercase() == role))
         && image.chars().all(|character| character.is_ascii_alphanumeric() || "./:@_-".contains(character))
 }
@@ -1207,7 +1215,12 @@ impl Project {
             }
         }
         let share = self.services.contains_key(SHARE).then_some(SHARE);
-        if ["auth", "plugins", "draft"].into_iter().chain(share).all(|name| folders.iter().any(|(service, _)| service == name)) {
+        if ["auth", "plugins"]
+            .into_iter()
+            .chain(self.services.contains_key("draft").then_some("draft"))
+            .chain(share)
+            .all(|name| folders.iter().any(|(service, _)| service == name))
+        {
             Ok(Data { project: self.name.clone(), folders })
         } else {
             Err(Error::Stack("the data of a service was not found"))
@@ -1216,7 +1229,7 @@ impl Project {
 
     /// `auth`, `app`, `share` and `draft` must keep their data in the folders that an update copies.
     fn check_data_places(&self) -> Result<(), Error> {
-        let (Some(auth), Some(app), Some(draft)) = (self.services.get("auth"), self.services.get("app"), self.services.get("draft")) else {
+        let (Some(auth), Some(app)) = (self.services.get("auth"), self.services.get("app")) else {
             return Err(Error::Stack("a Linchpin service is absent"));
         };
         let auth_places: AuthPlaces = auth.configuration(&AUTH).ok_or(Error::Stack("the auth service configuration cannot be read"))?;
@@ -1232,6 +1245,7 @@ impl Project {
         if self.services.get(SHARE).is_some_and(|share| !share.starts_share()) {
             return Err(Error::Stack("the share service does not have the start command of the guided setup"));
         }
+        let Some(draft) = self.services.get("draft") else { return Ok(()) };
         let draft_state: DraftState = draft
             .configuration(if draft.entrypoint.is_none() { &DRAFT[1..] } else { &DRAFT })
             .ok_or(Error::Stack("the Draft service configuration cannot be read"))?;

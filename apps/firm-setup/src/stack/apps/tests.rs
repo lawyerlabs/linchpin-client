@@ -655,3 +655,32 @@ fn register_one_uses_finance_only_settings_after_setup_on_the_old_network() {
     fixture.stack.start_installed().unwrap();
     assert!(project().contains("/register/config-v1"));
 }
+
+#[test]
+fn draft_uses_the_retained_store_and_rolls_back_a_failed_upgrade() {
+    let fixture = Fixture::optional_draft();
+    assert!(!fixture.read(".env").contains("RELEASE_DRAFT_IMAGE"));
+    assert!(fixture.stack.apps().unwrap().is_empty());
+    for folder in ["data/draft-config", "data/draft-state"] {
+        fs::create_dir_all(fixture.path(folder)).unwrap();
+    }
+    fixture.write("data/draft-state/books", "retained");
+    let install = |revision| {
+        fixture.download_package(PackageId::Draft, revision);
+        fixture.stack.install_app(&fixture.path("downloads"), PackageId::Draft, Approved::Title(&format!("linchpin.draft {revision}.0.0")))
+    };
+    assert_eq!(install(1), Ok(()));
+    let gate = fixture.read(".release/apps/draft/gate.conf");
+    assert!(gate.contains("listen 10.197.7.56:8785; allow 10.197.7.50; deny all;"));
+    assert!(!gate.contains("8787"));
+    let compose = fixture.read(".release/apps/draft/compose.json");
+    assert!(compose.contains("data/draft-state") && compose.contains("data/draft-config"));
+    fixture.write("fake.bad-apps", &image_of(PackageId::Draft, 2));
+    assert_eq!(install(2), Err(Error::App), "{}", fixture.read("fake.log"));
+    assert_eq!(fixture.read("data/draft-state/books"), "retained");
+    assert_eq!(fixture.stack.apps().unwrap()[0].revision, 1);
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded), "{}", fixture.read("fake.log"));
+    assert_eq!(fixture.stack.remove_app(PackageId::Draft), Ok(()));
+    assert_eq!(fixture.read("data/draft-state/books"), "retained");
+    assert_eq!(install(1), Ok(()));
+}

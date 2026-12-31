@@ -1,4 +1,4 @@
-"""Make the unsigned schema 4 manifest of a firm release from the image digests.
+"""Make the unsigned schema 5 manifest of a firm release from the image digests.
 
 Usage: release_manifest.py TAG security|feature < DIGESTS > manifest.json
 DIGESTS has one line for each image role: ROLE sha256:DIGEST. The owner signs the output as it is.
@@ -9,8 +9,9 @@ import re
 import sys
 
 REPOSITORY = "ghcr.io/lawyerlabs/linchpin"
-# The order is part of the contract: linchpin/contracts/firm-apps/firm-stack-v4.md.
-ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft", "canlii")
+# The order is part of the contract. Schema 5 drops the bundled `draft` image:
+# Draft is an optional package, not a firm-stack image.
+ROLES = ("app", "auth", "share", "init", "backup", "tailscale", "plugins", "canlii")
 
 
 def revision(tag):
@@ -37,7 +38,7 @@ def manifest(tag, release_type, lines):
     if len(digests) != len(ROLES):
         raise ValueError(f"no digest for {sorted(set(ROLES) - set(digests))}")
     return {
-        "schema": 4, "product": "linchpin", "release_id": tag, "revision": revision(tag),
+        "schema": 5, "product": "linchpin", "release_id": tag, "revision": revision(tag),
         "release_type": release_type, "state": "published", "channel": "stable",
         "images": [{"role": role, "reference": f"{REPOSITORY}/{role}@{digests[role]}"} for role in ROLES],
     }

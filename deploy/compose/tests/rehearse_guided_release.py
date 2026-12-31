@@ -16,10 +16,12 @@ from rehearse_release import COMPOSE, bad, run
 
 
 class Guided(rehearse_release.Rehearsal):
-    services = ("app", "auth", "share", "plugins", "draft", "canlii")
-    folders = ("auth-state", "app-state", "share-state", "plugins-state", "draft-state")
+    schema = 5
+    roles = tuple(role for role in rehearse_release.ROLES if role != "draft")
+    services = ("app", "auth", "share", "plugins", "canlii")
+    folders = ("auth-state", "app-state", "share-state", "plugins-state")
     data_root = "data"
-    bad_updates = (bad("plugins", "plugins.db"), bad("share", "share.sqlite", "share-server", "/instance/share-state"), bad("draft", "key"))
+    bad_updates = (bad("plugins", "plugins.db"), bad("share", "share.sqlite", "share-server", "/instance/share-state"),)
 
     def source(self, role):
         # The stack does not use the Tailscale image of the release yet.

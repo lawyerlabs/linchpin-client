@@ -49,6 +49,33 @@ func TestRejectsAKeyIDThatDoesNotMatchTheSeed(t *testing.T) {
 	}
 }
 
+// Schema 5 signs under its own domain, so a schema-4 signature never verifies as schema 5.
+func TestSignsSchema5UnderItsOwnDomain(t *testing.T) {
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{42}, ed25519.SeedSize))
+	manifest := []byte(`{"schema": 5, "product": "linchpin"}`)
+	envelope, err := sign(key, "synthetic-release-test", manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Manifest  json.RawMessage `json:"manifest"`
+		Signature string          `json:"signature"`
+	}
+	if err := json.Unmarshal(envelope, &got); err != nil || !bytes.Equal(got.Manifest, manifest) {
+		t.Fatalf("envelope: %v %s", err, got.Manifest)
+	}
+	signature, err := base64.StdEncoding.DecodeString(got.Signature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(key.Public().(ed25519.PublicKey), append([]byte(domainV5), manifest...), signature) {
+		t.Fatal("schema-5 signature does not verify under domainV5")
+	}
+	if ed25519.Verify(key.Public().(ed25519.PublicKey), append([]byte(domainV4), manifest...), signature) {
+		t.Fatal("schema-5 signature verified under domainV4")
+	}
+}
+
 func TestRejectsBadInput(t *testing.T) {
 	if _, err := keyFromSeed("not a seed"); err == nil {
 		t.Fatal("bad seed accepted")
@@ -71,7 +98,10 @@ func TestDomainForSchema(t *testing.T) {
 	if d, err := domainFor([]byte(`{"schema": 4}`)); err != nil || d != domainV4 {
 		t.Fatalf("schema 4: %q %v", d, err)
 	}
-	for _, bad := range []string{`{}`, `{"schema": 2}`, `{"schema": 5}`, `{"schema": "3"}`, `{"schema": 3.0}`, `{"schema": 3, "schema": 4}`} {
+	if d, err := domainFor([]byte(`{"schema": 5}`)); err != nil || d != domainV5 {
+		t.Fatalf("schema 5: %q %v", d, err)
+	}
+	for _, bad := range []string{`{}`, `{"schema": 2}`, `{"schema": 6}`, `{"schema": "3"}`, `{"schema": 3.0}`, `{"schema": 3, "schema": 4}`, `{"schema": 5, "schema": 5}`} {
 		if _, err := domainFor([]byte(bad)); err == nil {
 			t.Fatalf("manifest %s accepted", bad)
 		}
