@@ -336,18 +336,30 @@ the server. Without a `capture` block, staff do not see Record.
 
 - `data_dir`: a private, writable, persistent directory for this process only. It holds encrypted
   recordings and `capture.key`. Keep them together: without the key, the recordings cannot be read.
+  If the key is missing while recordings exist, Capture is unavailable and no new key is made.
 - `model_dir`: a read-only directory with `config.json`, `tokenizer.json` and `model.safetensors` of a
   multilingual [OpenAI Whisper](https://huggingface.co/openai) model. The English-only `.en` models do
-  not work. Linchpin does not download or include a model. Compare the SHA-256 of `model.safetensors`
-  with the value that the publisher shows. The app does not start if a file is missing.
+  not work. Guided setup downloads and checks a pinned model. For a manual install, compare the
+  SHA-256 of `model.safetensors` with the value the publisher shows.
+- **Unavailable:** a missing or damaged model, or an unusable `data_dir`, does not stop the app. The
+  app checks the model at each start with one second of silence, and again each minute until it passes.
+  Until then staff cannot start a recording, saved recordings can be listed and deleted, and waiting
+  parts stay waiting. Settings, under Recording, says why.
+- **Memory:** after the app dies three times on one part, that part is marked as failed and its audio is
+  kept. After it dies three times while it checks the model, it stops checking: replace the model files,
+  or delete `data_dir/model-check`.
+- **Stop:** the app stops cleanly on SIGTERM, so `docker stop` and a restart lose no saved part and do
+  not count as a death.
 - Staff need HTTPS and a current Chrome or Edge.
-- **Backup:** the firm backup must not include `data_dir`. If its disk is lost, the recordings are lost.
+- **Backup:** guided stack backups in format 6 include the default recording folder, its key and the
+  model. For a manual install, stop Linchpin before backing up the whole recording folder. Keep the
+  backup private: it contains the key that opens the recordings.
 - **Space:** about 15 MB for each hour, until the audio expires. Only audio with a finished transcript
   expires: audio of a failed transcription is kept, and counts towards the person's storage, until it
   is transcribed or its owner deletes it. Transcripts stay until staff delete them.
 - **Notice:** set the firm's own text in Settings, under Recording.
-- **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
-  not encrypted. Move it to a safe place first.
+- **Trial data:** Capture is unavailable while `data_dir` holds a `capture.sqlite` file from the trial,
+  because it is not encrypted. Move it to a safe place.
 
 ## Convert (optional)
 

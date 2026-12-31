@@ -323,7 +323,7 @@ fn shell() -> Shell {
     let mut shell = Shell::guest();
     shell.firm = FirmName::Set("Example Law".to_owned());
     (shell.share, shell.sign, shell.drafts, shell.records) = (true, true, true, true);
-    (shell.draft, shell.capture, shell.convert, shell.plugins) = (true, true, true, true);
+    (shell.draft, shell.capture, shell.record, shell.convert, shell.plugins) = (true, true, true, true, true);
     shell.tag = Some("catalog".to_owned());
     shell
 }

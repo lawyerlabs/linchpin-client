@@ -139,5 +139,23 @@ decisions 4, 5, 7 and 8 for Linchpin Web.
    until it is transcribed or its owner deletes it, so that the period never
    destroys the only copy of what was said.
 8. **Agents.** `capture-mcp` cannot read these encrypted recordings.
-9. **Trial data.** The app does not start if the recording folder holds the
-   unencrypted database of the trial. It does not delete or convert it.
+9. **Trial data.** Capture is unavailable while the recording folder holds the
+   unencrypted database of the trial. The app does not delete or convert it.
+
+   **Amended (2026-12-31):** this used to stop the whole app. See rule 10.
+10. **A fault in Capture does not stop Linchpin (added 2026-12-31).** The app
+    opens the folder at start and checks the model in the background with one
+    second of silence, so that a damaged model is found before a recording
+    needs it. The states are loading, ready and unavailable, with a reason.
+    While Capture is unavailable, new recordings are refused with 503 (the
+    browser ends a recording on 404), lists and deletion work where the folder
+    can be used, and waiting parts are not marked as failed. It checks again
+    each minute. Ready is final until a restart, so that a later error does not
+    take Record away from a person who is recording.
+11. **The key is not replaced (added 2026-12-31).** When recordings exist and
+    `capture.key` does not, Capture is unavailable. A new key could not open
+    them.
+12. **No crash loop (added 2026-12-31).** The app counts on disk the part it
+    is about to transcribe. After three deaths on one part, it marks the part as
+    failed and keeps the audio. A requested stop (Ctrl-C or SIGTERM) takes the
+    count back. The model check is counted in the same way.

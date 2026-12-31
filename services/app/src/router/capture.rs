@@ -1,5 +1,5 @@
 use super::ui::{Button, Message, field};
-use super::{AppState, NOSNIFF, Shell, admin_gate, exact_origin, gate, html_escape, identity, navigation, page, session_tag};
+use super::{AppState, NOSNIFF, Shell, admin_gate, exact_origin, html_escape, identity, navigation, page, session_tag};
 use axum::{
     Form, Router,
     extract::State,
@@ -39,7 +39,15 @@ async fn notice(State(s): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
-    let state = if s.capture.is_some() { "Record is set up on this server." } else { "Record is not set up on this server." };
+    use crate::capture::Health;
+    let state = match s.capture.as_ref().map(crate::capture::Capture::health) {
+        None => "Record is not set up on this server.",
+        Some(Health::Ready) => "Record is set up on this server.",
+        Some(Health::Loading) => "Record is set up on this server. Linchpin is checking the speech model.",
+        Some(Health::Unavailable(_)) => "Record is set up on this server, but it is not available. Linchpin checks again each minute.",
+    };
+    let problem = s.capture.as_ref().and_then(crate::capture::Capture::problem);
+    let problem = problem.map(|why| Message::warn(&html_escape(&why)).to_string()).unwrap_or_default();
     let form = if s.firm_settings.is_some() {
         format!(
             "<form method=\"post\" action=\"/app/admin/recording\" data-guard>\
@@ -60,7 +68,7 @@ fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
     } else {
         "<p>Firm settings are not configured, so the firm cannot add its own text.</p>".to_owned()
     };
-    format!("<h1>Recording</h1><p>{state}</p>{message}{form}")
+    format!("<h1>Recording</h1><p>{state}</p>{problem}{message}{form}")
 }
 
 async fn admin_recording(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -106,16 +114,36 @@ async fn save_notice(State(s): State<AppState>, headers: HeaderMap, Form(form): 
 }
 
 async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
+    let (token, user_id, _) = match identity(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
     let shell = Shell::read(&s).await.signed_in(&token);
-    let main = match &s.capture {
-        None => "<h1>Recordings</h1><p>Recordings are not available yet.</p>",
-        Some(_) => include_str!("../../assets/capture-workspace.html"),
-    };
-    navigation(page(StatusCode::OK, "Recordings", "capture", &shell, main), &headers, &session_tag(&token))
+    let main = workspace(s.capture.clone(), user_id).await;
+    navigation(page(StatusCode::OK, "Recordings", "capture", &shell, &main), &headers, &session_tag(&token))
+}
+
+/// The list of recordings. While Record does not work, a person who has recordings can still
+/// reach and delete them, without the button that starts a new one.
+async fn workspace(capture: Option<crate::capture::Capture>, user_id: String) -> String {
+    const NONE: &str = "<h1>Recordings</h1><p>Recordings are not available yet.</p>";
+    const WORKSPACE: &str = include_str!("../../assets/capture-workspace.html");
+    let Some(capture) = capture else { return NONE.to_owned() };
+    match capture.health() {
+        crate::capture::Health::Unavailable(_) => {}
+        _ => return WORKSPACE.to_owned(),
+    }
+    if !matches!(tokio::task::spawn_blocking(move || capture.has_recordings(&user_id)).await, Ok(Ok(true))) {
+        return NONE.to_owned();
+    }
+    let parts = WORKSPACE.split_once("<!-- new-recording -->").and_then(|(before, rest)| {
+        let (_, after) = rest.split_once("<!-- /new-recording -->")?;
+        Some((before, after))
+    });
+    match parts {
+        Some((before, after)) => format!("{before}{after}"),
+        None => WORKSPACE.to_owned(),
+    }
 }
 
 const RETENTION: [(i64, &str); 4] = [(0, "Forever"), (30, "30 days"), (90, "90 days"), (365, "1 year")];

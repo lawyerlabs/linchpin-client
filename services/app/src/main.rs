@@ -359,6 +359,7 @@ fn serve() -> ExitCode {
         Ok(capture) => capture,
         Err(e) => return fail(&format!("capture configuration: {e}")),
     };
+    let recordings = capture.clone();
     let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
         Ok(plugins) => plugins,
         Err(e) => return fail(&e),
@@ -445,13 +446,30 @@ fn serve() -> ExitCode {
             }
         };
         log::info!("listening on {}", config.listen);
-        axum::serve(listener, app).with_graceful_shutdown(shutdown()).await.expect("server");
+        axum::serve(listener, app).with_graceful_shutdown(shutdown(recordings)).await.expect("server");
     });
     ExitCode::SUCCESS
 }
 
-async fn shutdown() {
+/// Waits for Ctrl-C, or for the SIGTERM that `docker stop` sends.
+async fn shutdown(capture: Option<linchpin_app::capture::Capture>) {
+    #[cfg(unix)]
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        },
+        Err(e) => {
+            log::warn!("cannot watch for SIGTERM: {e}");
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+    // Now, not after the last request: a slow request can outlast the time that Docker gives.
+    if let Some(capture) = capture {
+        capture.stop();
+    }
 }
 
 /// Validates the `plugins` block. Errors name the field, never a secret.

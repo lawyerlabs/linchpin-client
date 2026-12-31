@@ -1,6 +1,11 @@
 use super::*;
 use axum::{Router, body::to_bytes, http::Method};
-use linchpin_app::{capture::Capture, config::CaptureConfig, firm_settings::FirmSettingsStore};
+use linchpin_app::{
+    capture::{Capture, Health},
+    config::CaptureConfig,
+    firm_settings::FirmSettingsStore,
+};
+use std::time::Duration;
 
 struct StaffIdentities;
 
@@ -61,12 +66,37 @@ fn synthetic_wav(data_len: usize) -> Vec<u8> {
     wav
 }
 
-pub(super) fn capture_state(dir: &std::path::Path) -> AppState {
-    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
-        std::fs::File::create(dir.join(file)).unwrap();
+/// A stand-in for the model. It refuses the short part that these tests upload, as
+/// damaged audio would be refused.
+struct Synthetic;
+
+impl linchpin_stt::Transcriber for Synthetic {
+    fn transcribe(&self, chunks: &[Vec<u8>]) -> Result<String, linchpin_stt::TranscribeError> {
+        if chunks[0].len() == synthetic_wav(64).len() {
+            return Err(linchpin_stt::TranscribeError("synthetic".into()));
+        }
+        linchpin_stt::TestTranscriber.transcribe(chunks)
     }
+}
+
+/// Capture whose simulated model is ready.
+fn ready_capture(dir: &std::path::Path) -> Capture {
+    let capture = Capture::with_transcriber(&dir.join("data"), Arc::new(Synthetic), Duration::from_millis(20)).unwrap();
+    wait_until(&capture, |health| *health == Health::Ready);
+    capture
+}
+
+fn wait_until(capture: &Capture, wanted: impl Fn(&Health) -> bool) {
+    let limit = std::time::Instant::now() + Duration::from_secs(60);
+    while !wanted(&capture.health()) {
+        assert!(std::time::Instant::now() < limit, "Capture did not reach the state");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub(super) fn capture_state(dir: &std::path::Path) -> AppState {
     let mut state = make_staff_state();
-    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.join("data"), model_dir: dir.into() }).unwrap());
+    state.capture = Some(ready_capture(dir));
     state.bridge = Arc::new(StaffIdentities);
     state
 }
@@ -159,6 +189,63 @@ async fn retention_is_a_personal_setting() {
     assert!(app_page(&app, editor).await.contains("<option value=\"45\" selected>45 days</option>"));
 }
 
+/// An admin, who is also staff with recordings of their own.
+fn admin_app(capture: Capture) -> Router {
+    let mut state = make_staff_state();
+    state.bridge = Arc::new(Stub(true));
+    state.capture = Some(capture);
+    routes(state)
+}
+
+#[tokio::test]
+async fn a_bad_model_leaves_the_app_up_and_says_why_without_404() {
+    let dir = tempfile::tempdir().unwrap();
+    // Missing files, checked by the real startup path.
+    let capture = Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().join("no-model") }).unwrap();
+    wait_until(&capture, |health| matches!(health, Health::Unavailable(_)));
+    let app = admin_app(capture);
+    let origin = format!("https://{HOST}");
+
+    let started = request(&app, Method::POST, SESSIONS, Some(SESSION), Some(&origin)).await;
+    assert_eq!(started.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(request(&app, Method::GET, "/app/capture/api/recordings", Some(SESSION), None).await.status(), StatusCode::OK);
+    let delete = format!("{SESSIONS}/none");
+    assert_eq!(request(&app, Method::DELETE, &delete, Some(SESSION), Some(&origin)).await.status(), StatusCode::OK);
+
+    assert!(!app_page(&app, "/app/").await.contains("data-record"), "no new recordings");
+    assert!(app_page(&app, "/app/capture").await.contains("Recordings are not available yet."));
+    let admin = app_page(&app, "/app/admin/recording").await;
+    assert!(admin.contains("not available") && admin.contains("capture.model_dir is missing"));
+}
+
+#[tokio::test]
+async fn saved_recordings_stay_reachable_while_the_model_is_bad() {
+    let dir = tempfile::tempdir().unwrap();
+    let origin = format!("https://{HOST}");
+    // A recording that is in progress when the app restarts.
+    let app = admin_app(ready_capture(dir.path()));
+    let created = request(&app, Method::POST, SESSIONS, Some(SESSION), Some(&origin)).await;
+    let created: serde_json::Value = serde_json::from_slice(&to_bytes(created.into_body(), 4096).await.unwrap()).unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    let consent = format!("{SESSIONS}/{id}/consent");
+    assert_eq!(request(&app, Method::POST, &consent, Some(SESSION), Some(&origin)).await.status(), StatusCode::OK);
+    drop(app);
+    // The worker lets go of the folder a moment after the app closes.
+    while linchpin_sealed_store::acquire_state_lock(&dir.path().join("data")).is_err() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let capture = Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().join("no-model") }).unwrap();
+    wait_until(&capture, |health| matches!(health, Health::Unavailable(why) if why.contains("model_dir")));
+    let app = admin_app(capture);
+    let part = format!("{SESSIONS}/{id}/chunks?seq=0&duration_ms=2");
+    let upload = send(&app, Method::POST, &part, Some(SESSION), Some(&origin), None, synthetic_wav(64)).await;
+    assert_eq!(upload.status(), StatusCode::CREATED, "the browser's audio is saved");
+    let page = app_page(&app, "/app/capture").await;
+    let (main, _) = page.split_once("</main>").unwrap();
+    assert!(main.contains("data-recordings") && !main.contains("data-open-tool=\"record\""));
+}
+
 async fn app_page(app: &Router, path: &str) -> String {
     let response = request(app, Method::GET, path, Some(SESSION), None).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -228,11 +315,8 @@ async fn capture_mount_enforces_session_origin_and_staff_ownership() {
     assert!(std::str::from_utf8(&page).unwrap().contains("Recordings are not available yet."));
 
     let dir = tempfile::tempdir().unwrap();
-    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
-        std::fs::File::create(dir.path().join(file)).unwrap();
-    }
-    // Model loading happens on transcription. These requests exercise the actual app wiring.
-    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().into() }).unwrap());
+    // The model is simulated. These requests exercise the actual app wiring.
+    state.capture = Some(ready_capture(dir.path()));
     state.bridge = Arc::new(StaffIdentities);
     let app = routes(state);
     assert_eq!(request(&app, Method::GET, SESSIONS, None, None).await.status(), StatusCode::UNAUTHORIZED);
@@ -274,10 +358,7 @@ async fn capture_mount_enforces_session_origin_and_staff_ownership() {
 async fn stored_wav_plays_and_seeks_only_for_its_staff() {
     let mut state = make_staff_state();
     let dir = tempfile::tempdir().unwrap();
-    for file in ["config.json", "tokenizer.json", "model.safetensors"] {
-        std::fs::File::create(dir.path().join(file)).unwrap();
-    }
-    state.capture = Some(Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().into() }).unwrap());
+    state.capture = Some(ready_capture(dir.path()));
     state.bridge = Arc::new(StaffIdentities);
     let app = routes(state);
     let origin = format!("https://{HOST}");
@@ -306,7 +387,7 @@ async fn stored_wav_plays_and_seeks_only_for_its_staff() {
     let receipt = request(&app, Method::POST, &complete, Some(SESSION), Some(&origin)).await;
     assert_eq!(receipt.status(), StatusCode::OK);
     assert_eq!(to_bytes(receipt.into_body(), 4096).await.unwrap(), r#"{"chunk_count":1}"#);
-    // The stub model files cannot transcribe, so the recording fails and keeps
+    // The simulated model refuses this part, so the recording fails and keeps
     // its audio; committed audio is then playable.
     assert_eq!(request(&app, Method::POST, &stop, Some(SESSION), Some(&origin)).await.status(), StatusCode::ACCEPTED);
     assert_eq!(finished(&app, &id).await["status"], "failed");

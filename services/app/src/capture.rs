@@ -8,13 +8,14 @@ use axum::{
     routing::{delete, get, post},
 };
 use linchpin_sealed_store::{Cipher, StoreError};
-use linchpin_stt::Transcriber;
+use linchpin_stt::{TranscribeError, Transcriber};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path as FsPath, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    time::{Duration, Instant},
 };
 
 /// Axum's default request-body limit: the largest part that an upload can commit.
@@ -28,6 +29,10 @@ const MAX_PERSON_BYTES: i64 = 5 * 1024 * 1024 * 1024;
 /// A recording that receives no audio for this long has lost its browser.
 const ABANDONED_AFTER_DAYS: f64 = 0.5;
 const MISSING_PART: &str = "[Part of this recording could not be transcribed.]";
+/// How long an unavailable Capture waits before it checks the folder and the model again.
+const RECHECK: Duration = Duration::from_secs(60);
+/// The app dies this many times on the same work, and then stops trying it.
+const MAX_CRASHES: i64 = 3;
 
 /// Times, states and sizes are plain so that SQLite can select on them. Words and audio are sealed.
 const SCHEMA: &str = "
@@ -43,6 +48,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     text BLOB, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (session_id, seq)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS attempts (session_id TEXT NOT NULL, seq INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (session_id, seq));
 CREATE TABLE IF NOT EXISTS transcripts (session_id TEXT PRIMARY KEY, text BLOB NOT NULL, created_at TEXT NOT NULL);
 ";
 
@@ -50,7 +56,8 @@ CREATE TABLE IF NOT EXISTS transcripts (session_id TEXT PRIMARY KEY, text BLOB N
 struct Store {
     db: Arc<std::sync::Mutex<Connection>>,
     audio_dir: PathBuf,
-    cipher: Arc<Cipher>,
+    /// `None` when `capture.key` is unavailable. Recordings can then be listed and deleted.
+    cipher: Option<Arc<Cipher>>,
 }
 
 fn text(error: impl std::fmt::Display) -> String {
@@ -62,17 +69,21 @@ fn now() -> String {
 }
 
 impl Store {
-    fn open(db_path: &FsPath, audio_dir: &FsPath, cipher: Arc<Cipher>) -> Result<Self, String> {
+    fn open(db_path: &FsPath, audio_dir: &FsPath, cipher: Option<Arc<Cipher>>) -> Result<Self, String> {
         fs::create_dir_all(audio_dir).map_err(text)?;
         let conn = Connection::open(db_path).map_err(text)?;
         // The transcription thread and requests share this file, and a slow disk holds a write for seconds.
-        conn.busy_timeout(std::time::Duration::from_secs(30)).map_err(text)?;
+        conn.busy_timeout(Duration::from_secs(30)).map_err(text)?;
         conn.execute_batch(SCHEMA).map_err(text)?;
         Ok(Self { db: Arc::new(std::sync::Mutex::new(conn)), audio_dir: audio_dir.to_path_buf(), cipher })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        lock(&self.db)
+    }
+
+    fn cipher(&self) -> Result<&Cipher, String> {
+        self.cipher.as_deref().ok_or_else(|| "capture.key is unavailable".to_owned())
     }
 
     fn audio_path(&self, session_id: &str, seq: i64) -> PathBuf {
@@ -80,18 +91,18 @@ impl Store {
     }
 
     fn seal(&self, plain: &[u8], record: &str) -> Result<Vec<u8>, String> {
-        self.cipher.seal(plain, record.as_bytes()).map_err(text)
+        self.cipher()?.seal(plain, record.as_bytes()).map_err(text)
     }
 
     fn unseal(&self, sealed: &[u8], record: &str) -> Result<String, String> {
-        String::from_utf8(self.cipher.open(sealed, record.as_bytes()).map_err(text)?.to_vec()).map_err(text)
+        String::from_utf8(self.cipher()?.open(sealed, record.as_bytes()).map_err(text)?.to_vec()).map_err(text)
     }
 
     /// The stored bytes of one part. `None` when the file is gone.
     fn audio(&self, session_id: &str, seq: i64) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, String> {
         // The sealed record adds a version, a nonce and a tag to the part.
         match linchpin_sealed_store::read_capped(&self.audio_path(session_id, seq), MAX_CHUNK_BYTES + 64) {
-            Ok(sealed) => self.cipher.open(&sealed, format!("audio/{session_id}/{seq}").as_bytes()).map(Some).map_err(text),
+            Ok(sealed) => self.cipher()?.open(&sealed, format!("audio/{session_id}/{seq}").as_bytes()).map(Some).map_err(text),
             Err(StoreError::NotFound) => Ok(None),
             Err(e) => Err(e.to_string()),
         }
@@ -152,7 +163,7 @@ impl Store {
         }
         tx.execute("UPDATE sessions SET size_bytes = size_bytes + ?2, updated_at = ?3 WHERE id = ?1", params![session_id, bytes.len() as i64, now])
             .map_err(text)?;
-        let sealed = self.cipher.seal(bytes, format!("audio/{session_id}/{seq}").as_bytes()).map_err(text)?;
+        let sealed = self.cipher()?.seal(bytes, format!("audio/{session_id}/{seq}").as_bytes()).map_err(text)?;
         linchpin_sealed_store::atomic_write(&self.audio_dir, &self.audio_path(session_id, seq), &sealed).map_err(text)?;
         tx.commit().map_err(text)?;
         Ok(true)
@@ -218,35 +229,52 @@ impl Store {
     }
 
     /// Transcribes the oldest waiting part. The database is free while the model works.
-    /// Returns whether there was a part.
-    fn transcribe_next(&self, stt: &dyn Transcriber) -> Result<bool, String> {
-        let next: Option<(String, i64, bool)> = self
+    /// Returns whether there was a part. An error leaves the part waiting.
+    fn transcribe_next(&self, stt: &dyn Transcriber, crashes: &Crashes) -> Result<bool, String> {
+        let next: Option<(String, i64, bool, i64)> = self
             .conn()
             .query_row(
-                "SELECT c.session_id, c.seq, s.webm FROM chunks c JOIN sessions s ON s.id = c.session_id
+                "SELECT c.session_id, c.seq, s.webm, COALESCE(a.count, 0) FROM chunks c JOIN sessions s ON s.id = c.session_id
+                 LEFT JOIN attempts a ON a.session_id = c.session_id AND a.seq = c.seq
                  WHERE c.text IS NULL AND NOT c.failed ORDER BY s.started_at, s.id, c.seq LIMIT 1",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(text)?;
-        let Some((id, seq, webm)) = next else { return Ok(false) };
+        let Some((id, seq, webm, died)) = next else { return Ok(false) };
+        let work = Work::Part { store: self.clone(), id: id.clone(), seq };
+        // The app has died on this part each time. Its audio stays, and the person can try again.
+        if died >= MAX_CRASHES {
+            self.conn().execute("UPDATE chunks SET failed = 1 WHERE session_id = ?1 AND seq = ?2", params![id, seq]).map_err(text)?;
+            work.forget()?;
+            return Ok(true);
+        }
+        if !crashes.begin(work)? {
+            return Ok(false);
+        }
         // Bad audio must not stop the worker, which serves every person.
-        let work = std::panic::AssertUnwindSafe(|| self.transcribe_part(&id, seq, webm, stt));
-        let done = std::panic::catch_unwind(work).unwrap_or_else(|_| Err("transcription stopped".into()));
+        let attempt = std::panic::AssertUnwindSafe(|| self.transcribe_part(&id, seq, webm, stt));
+        let done = std::panic::catch_unwind(attempt).unwrap_or_else(|_| Err("transcription stopped".into()));
         // A part that was deleted meanwhile updates no row.
-        match done {
+        let saved = match done {
             Ok((words, duration_ms)) => {
                 let sealed = self.seal(words.as_bytes(), &format!("part/{id}/{seq}"))?;
-                self.conn().execute(
-                    "UPDATE chunks SET text = ?3, duration_ms = COALESCE(?4, duration_ms) WHERE session_id = ?1 AND seq = ?2",
-                    params![id, seq, sealed, duration_ms],
-                )
+                self.conn()
+                    .execute(
+                        "UPDATE chunks SET text = ?3, duration_ms = COALESCE(?4, duration_ms) WHERE session_id = ?1 AND seq = ?2",
+                        params![id, seq, sealed, duration_ms],
+                    )
+                    .map_err(text)
+                    .map(drop)
             }
-            Err(_) => self.conn().execute("UPDATE chunks SET failed = 1 WHERE session_id = ?1 AND seq = ?2", params![id, seq]),
-        }
-        .map_err(text)?;
-        Ok(true)
+            // A model that no longer works is not the fault of this part.
+            Err(_) => check_model(stt).and_then(|()| {
+                self.conn().execute("UPDATE chunks SET failed = 1 WHERE session_id = ?1 AND seq = ?2", params![id, seq]).map_err(text).map(drop)
+            }),
+        };
+        crashes.end()?;
+        saved.map(|()| true)
     }
 
     /// The words of one part, and its duration when only decoding could tell it.
@@ -496,9 +524,10 @@ impl Store {
             stmt.query_map([session_id], |row| row.get(0)).map_err(text)?.collect::<Result<_, _>>().map_err(text)?
         };
         for seq in parts {
-            remove_audio(&self.audio_path(session_id, seq))?;
+            remove_file(&self.audio_path(session_id, seq))?;
         }
         tx.execute("DELETE FROM chunks WHERE session_id = ?1", [session_id]).map_err(text)?;
+        tx.execute("DELETE FROM attempts WHERE session_id = ?1", [session_id]).map_err(text)?;
         if everything {
             tx.execute("DELETE FROM transcripts WHERE session_id = ?1", [session_id]).map_err(text)?;
             tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id]).map_err(text)?;
@@ -535,14 +564,6 @@ fn decode_webm(webm: &[u8], segment_seconds: usize) -> Result<Vec<Vec<u8>>, Stri
     }
 }
 
-fn remove_audio(path: &FsPath) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
 #[derive(Serialize)]
 struct ApiError {
     error: String,
@@ -554,6 +575,7 @@ fn err(msg: &str) -> axum::response::Response {
 #[derive(Clone)]
 pub(crate) struct CaptureSession {
     store: Store,
+    shared: Arc<Shared>,
     /// Tells the transcription thread that there may be work.
     wake: mpsc::Sender<()>,
 }
@@ -567,6 +589,10 @@ struct StartQuery {
 }
 
 async fn start(Extension(s): Extension<CaptureSession>, Query(query): Query<StartQuery>) -> axum::response::Response {
+    // Not 404: the browser ends a recording on an answer that will not change.
+    if s.shared.status().health != Health::Ready {
+        return unavailable();
+    }
     let now = now();
     let mut raw = [0_u8; 16];
     if getrandom::fill(&mut raw).is_err() {
@@ -622,6 +648,10 @@ async fn chunk(
     };
     if chunk.seq < 0 || chunk.duration_ms != duration_ms {
         return err("invalid chunk metadata");
+    }
+    // The browser keeps the part and sends it again.
+    if s.store.cipher.is_none() {
+        return unavailable();
     }
     on_storage_thread(move || match s.store.add_chunk(&id, chunk.seq, &body, duration_ms, &now()) {
         Ok(true) => {
@@ -936,51 +966,253 @@ fn storage_error() -> axum::response::Response {
     (StatusCode::INTERNAL_SERVER_ERROR, "Capture storage unavailable").into_response()
 }
 
+fn unavailable() -> axum::response::Response {
+    (StatusCode::SERVICE_UNAVAILABLE, "Recordings are not available yet").into_response()
+}
+
 const DATABASE: &str = "recordings.sqlite";
 /// The database of the 2026 trial. Its words and audio are not encrypted.
 const TRIAL_DATABASE: &str = "capture.sqlite";
 
+/// Whether the server can record and transcribe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Health {
+    /// The first check of the speech model has not ended.
+    Loading,
+    /// This is final until the app restarts, so that a later error never takes Record away.
+    Ready,
+    /// Why, for an administrator.
+    Unavailable(String),
+}
+
+pub(crate) struct Status {
+    pub(crate) health: Health,
+    /// A speech model that stopped working after it was ready. Parts wait for it.
+    pub(crate) problem: Option<String>,
+    /// `None` when the folder cannot be used. `Some(None)` when only the key is unavailable.
+    storage: Option<Option<Arc<Cipher>>>,
+}
+
+struct Shared {
+    status: Mutex<Status>,
+    crashes: Crashes,
+}
+
+impl Shared {
+    fn status(&self) -> MutexGuard<'_, Status> {
+        lock(&self.status)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Work that can kill the app, for example when it needs more memory than there is. It is
+/// counted on disk before it starts and forgotten when it ends, so only a death leaves a count.
+#[derive(Default)]
+struct Crashes(Mutex<Running>);
+
+#[derive(Default)]
+struct Running {
+    work: Option<Work>,
+    stopping: bool,
+}
+
+enum Work {
+    /// The check of the model. The text identifies the model files, so that new files start again.
+    Check {
+        marker: PathBuf,
+        model: String,
+    },
+    Part {
+        store: Store,
+        id: String,
+        seq: i64,
+    },
+}
+
+/// How often the app died while it checked these model files.
+fn check_crashes(marker: &FsPath, model: &str) -> i64 {
+    let saved = fs::read_to_string(marker).unwrap_or_default();
+    saved.split_once(' ').filter(|(_, saved)| *saved == model).and_then(|(count, _)| count.parse().ok()).unwrap_or(0)
+}
+
+impl Work {
+    fn count(&self, change: i64) -> Result<(), String> {
+        match self {
+            Self::Check { marker, model } => match check_crashes(marker, model) + change {
+                count if count > 0 => fs::write(marker, format!("{count} {model}")).map_err(text),
+                _ => remove_file(marker),
+            },
+            Self::Part { store, id, seq } => store
+                .conn()
+                .execute(
+                    "INSERT INTO attempts (session_id, seq, count) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (session_id, seq) DO UPDATE SET count = count + ?3",
+                    params![id, seq, change],
+                )
+                .map(drop)
+                .map_err(text),
+        }
+    }
+
+    fn forget(&self) -> Result<(), String> {
+        match self {
+            Self::Check { marker, .. } => remove_file(marker),
+            Self::Part { store, id, seq } => {
+                store.conn().execute("DELETE FROM attempts WHERE session_id = ?1 AND seq = ?2", params![id, seq]).map(drop).map_err(text)
+            }
+        }
+    }
+}
+
+impl Crashes {
+    /// `false` when the app is stopping, and then the work must not start.
+    fn begin(&self, work: Work) -> Result<bool, String> {
+        let mut running = lock(&self.0);
+        if running.stopping {
+            return Ok(false);
+        }
+        work.count(1)?;
+        running.work = Some(work);
+        Ok(true)
+    }
+
+    fn end(&self) -> Result<(), String> {
+        lock(&self.0).work.take().map_or(Ok(()), |work| work.forget())
+    }
+
+    /// A requested stop is not a death: takes back the count of the work that it interrupts.
+    fn stop(&self) {
+        let mut running = lock(&self.0);
+        running.stopping = true;
+        if let Some(work) = running.work.take()
+            && let Err(e) = work.count(-1)
+        {
+            eprintln!("capture: the interrupted work could not be noted: {e}");
+        }
+    }
+}
+
+/// One second of silence. A model that cannot turn this into text cannot transcribe.
+fn check_model(stt: &dyn Transcriber) -> Result<(), String> {
+    const DATA: u32 = 32_000;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend_from_slice(&(36 + DATA).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\x00\x7d\0\0\x02\0\x10\0data");
+    wav.extend_from_slice(&DATA.to_le_bytes());
+    wav.resize(wav.len() + DATA as usize, 0);
+    let check = std::panic::AssertUnwindSafe(|| stt.transcribe(std::slice::from_ref(&wav)).map(drop).map_err(text));
+    std::panic::catch_unwind(check)
+        .unwrap_or_else(|_| Err("the model stopped with an internal error".into()))
+        .map_err(|e| format!("The speech model cannot be used: {e}"))
+}
+
+/// The Whisper model in `capture.model_dir`.
+struct ModelDir {
+    dir: PathBuf,
+    model: linchpin_stt::candle_whisper::CandleTranscriber,
+}
+
+const MODEL_FILES: [&str; 3] = ["config.json", "tokenizer.json", "model.safetensors"];
+
+impl Transcriber for ModelDir {
+    fn transcribe(&self, chunks: &[Vec<u8>]) -> Result<String, TranscribeError> {
+        if let Some(file) = MODEL_FILES.iter().find(|file| !self.dir.join(file).is_file()) {
+            return Err(TranscribeError(format!("capture.model_dir is missing {file}")));
+        }
+        self.model.transcribe(chunks)
+    }
+}
+
+/// The sizes and times of the model files.
+fn model_identity(dir: &FsPath) -> String {
+    MODEL_FILES
+        .iter()
+        .map(|file| {
+            let Ok(meta) = fs::metadata(dir.join(file)) else { return "-".to_owned() };
+            let changed = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+            format!("{}.{changed}", meta.len())
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[derive(Clone)]
 pub struct Capture {
     data_dir: PathBuf,
-    cipher: Arc<Cipher>,
+    shared: Arc<Shared>,
     wake: mpsc::Sender<()>,
 }
 
 impl Capture {
+    /// Never refuses a bad folder or model, because the rest of the app must still start.
     pub fn open(config: crate::config::CaptureConfig) -> Result<Self, String> {
-        for file in ["config.json", "tokenizer.json", "model.safetensors"] {
-            if !config.model_dir.join(file).is_file() {
-                return Err(format!("capture.model_dir is missing {file}"));
-            }
-        }
-        Self::with_transcriber(&config.data_dir, Arc::new(linchpin_stt::candle_whisper::CandleTranscriber::new(config.model_dir)))
+        let model = linchpin_stt::candle_whisper::CandleTranscriber::new(config.model_dir.clone());
+        let stt = Arc::new(ModelDir { dir: config.model_dir.clone(), model });
+        Self::start(&config.data_dir, Some(config.model_dir), stt, RECHECK)
     }
 
-    fn with_transcriber(root: &FsPath, stt: Arc<dyn Transcriber>) -> Result<Self, String> {
+    /// Capture with another transcriber, which tests use in place of a model.
+    pub fn with_transcriber(root: &FsPath, stt: Arc<dyn Transcriber>, recheck: Duration) -> Result<Self, String> {
+        Self::start(root, None, stt, recheck)
+    }
+
+    fn start(root: &FsPath, model_dir: Option<PathBuf>, stt: Arc<dyn Transcriber>, recheck: Duration) -> Result<Self, String> {
         let data_dir = root.join("staff");
-        linchpin_sealed_store::ensure_private_dir(root).map_err(text)?;
-        linchpin_sealed_store::ensure_private_dir(&data_dir).map_err(text)?;
-        let lock = linchpin_sealed_store::acquire_state_lock(root).map_err(text)?;
-        for person in people(&data_dir)? {
-            if person.join(TRIAL_DATABASE).exists() {
-                return Err(format!("{} holds trial recordings that are not encrypted. Move them out of capture.data_dir", person.display()));
-            }
-        }
-        let key = linchpin_sealed_store::load_or_create_key(&root.join("capture.key"), root).map_err(text)?;
-        let cipher = Arc::new(Cipher::new(&key));
+        let shared =
+            Arc::new(Shared { status: Mutex::new(Status { health: Health::Loading, problem: None, storage: None }), crashes: Crashes::default() });
         let (wake, work) = mpsc::channel();
-        let worker = Worker { data_dir: data_dir.clone(), cipher: cipher.clone(), stt, _lock: lock };
-        std::thread::Builder::new().name("capture-transcribe".into()).spawn(move || worker.run(&work)).map_err(text)?;
-        Ok(Self { data_dir, cipher, wake })
+        let mut worker = Worker { root: root.to_path_buf(), model_dir, shared: shared.clone(), stt, recheck, lock: None };
+        // Storage opens now, so that recordings can be listed while the model is checked.
+        if let Err(why) = worker.open_storage() {
+            worker.unavailable(why);
+        }
+        if let Err(error) = std::thread::Builder::new().name("capture-transcribe".into()).spawn(move || worker.run(&work)) {
+            eprintln!("capture: cannot start the worker: {error}");
+            let mut status = shared.status();
+            status.storage = None;
+            status.health = Health::Unavailable("Linchpin could not start the recording service. Restart Linchpin to try again.".into());
+        }
+        Ok(Self { data_dir, shared, wake })
+    }
+
+    pub fn health(&self) -> Health {
+        self.shared.status().health.clone()
+    }
+
+    /// Why Record does not work, for an administrator.
+    pub(crate) fn problem(&self) -> Option<String> {
+        let status = self.shared.status();
+        match &status.health {
+            Health::Unavailable(why) => Some(why.clone()),
+            _ => status.problem.clone(),
+        }
+    }
+
+    /// Call when the process is asked to stop, so that the work it interrupts is not counted
+    /// as a crash. The work continues after the next start.
+    pub fn stop(&self) {
+        self.shared.crashes.stop();
+    }
+
+    fn person_dir(&self, user_id: &str) -> PathBuf {
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use sha2::{Digest, Sha256};
+        self.data_dir.join(URL_SAFE_NO_PAD.encode(Sha256::digest(user_id.as_bytes())))
     }
 
     pub(crate) fn session(&self, user_id: &str) -> Result<CaptureSession, String> {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-        use sha2::{Digest, Sha256};
-        let dir = self.data_dir.join(URL_SAFE_NO_PAD.encode(Sha256::digest(user_id.as_bytes())));
-        let store = Store::open(&dir.join(DATABASE), &dir.join("audio"), self.cipher.clone())?;
-        Ok(CaptureSession { store, wake: self.wake.clone() })
+        let cipher = self.shared.status().storage.clone().ok_or("capture storage is unavailable")?;
+        let dir = self.person_dir(user_id);
+        let store = Store::open(&dir.join(DATABASE), &dir.join("audio"), cipher)?;
+        Ok(CaptureSession { store, shared: self.shared.clone(), wake: self.wake.clone() })
+    }
+
+    /// Whether this person has anything in storage that the Recordings page can list.
+    pub(crate) fn has_recordings(&self, user_id: &str) -> Result<bool, String> {
+        Ok(self.person_dir(user_id).join(DATABASE).try_exists().map_err(text)? && !self.session(user_id)?.store.recordings().map_err(text)?.is_empty())
     }
 }
 
@@ -988,48 +1220,186 @@ fn people(data_dir: &FsPath) -> Result<Vec<PathBuf>, String> {
     fs::read_dir(data_dir).map_err(text)?.map(|entry| entry.map(|entry| entry.path()).map_err(text)).collect()
 }
 
+/// Whether any person has audio or words that only the key can open.
+fn has_sealed_data(data_dir: &FsPath) -> Result<bool, String> {
+    for person in people(data_dir)? {
+        match fs::read_dir(person.join("audio")) {
+            Ok(mut files) => {
+                if files.next().transpose().map_err(text)?.is_some() {
+                    return Ok(true);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(text(e)),
+        }
+        let database = person.join(DATABASE);
+        if database.try_exists().map_err(text)? {
+            let conn = Connection::open(&database).map_err(text)?;
+            let found: bool =
+                conn.query_row("SELECT EXISTS (SELECT 1 FROM chunks) OR EXISTS (SELECT 1 FROM transcripts)", [], |row| row.get(0)).map_err(text)?;
+            if found {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The key of the folder. A new key is made only when nothing was sealed with an earlier one.
+fn open_key(root: &FsPath) -> Result<Cipher, String> {
+    let path = root.join("capture.key");
+    if matches!(fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) && has_sealed_data(&root.join("staff"))? {
+        return Err(
+            "capture.key is missing, and there are recordings that only it can open. Put the key back from a backup, or delete the recordings".into(),
+        );
+    }
+    linchpin_sealed_store::load_or_create_key(&path, root).map(|key| Cipher::new(&key)).map_err(text)
+}
+
 /// One thread transcribes for everyone, because the model uses every processor core.
 struct Worker {
-    data_dir: PathBuf,
-    cipher: Arc<Cipher>,
+    root: PathBuf,
+    model_dir: Option<PathBuf>,
+    shared: Arc<Shared>,
     stt: Arc<dyn Transcriber>,
+    recheck: Duration,
     /// Held here, so that a new process waits until this one stops writing.
-    _lock: linchpin_sealed_store::StateLock,
+    lock: Option<linchpin_sealed_store::StateLock>,
 }
 
 impl Worker {
+    /// Opens the folder, and its key if it can. Without the key the folder is still usable
+    /// for lists and deletion, and the error says why the key is not.
+    fn open_storage(&mut self) -> Result<(), String> {
+        let data_dir = self.root.join("staff");
+        linchpin_sealed_store::ensure_private_dir(&self.root).map_err(text)?;
+        linchpin_sealed_store::ensure_private_dir(&data_dir).map_err(text)?;
+        if self.lock.is_none() {
+            self.lock = Some(linchpin_sealed_store::acquire_state_lock(&self.root).map_err(text)?);
+        }
+        for person in people(&data_dir)? {
+            if person.join(TRIAL_DATABASE).exists() {
+                return Err(format!("{} holds trial recordings that are not encrypted. Move them out of capture.data_dir", person.display()));
+            }
+        }
+        match open_key(&self.root) {
+            Ok(cipher) => {
+                self.shared.status().storage = Some(Some(Arc::new(cipher)));
+                Ok(())
+            }
+            Err(why) => {
+                self.shared.status().storage = Some(None);
+                Err(why)
+            }
+        }
+    }
+
+    fn unavailable(&self, why: String) {
+        let mut status = self.shared.status();
+        let why = Health::Unavailable(why);
+        if status.health != why {
+            eprintln!("capture: unavailable: {why:?}");
+            status.health = why;
+        }
+    }
+
+    /// Tries to make Capture ready. A failure is reported, and tried again later.
+    fn check(&mut self) {
+        match self.open_storage().and_then(|()| self.check_guarded()) {
+            Ok(true) => self.shared.status().health = Health::Ready,
+            Ok(false) => {}
+            Err(why) => self.unavailable(why),
+        }
+    }
+
+    /// Checks the model, unless that has killed the app each time. `false` when stopping.
+    fn check_guarded(&self) -> Result<bool, String> {
+        let marker = self.root.join("model-check");
+        let model = self.model_dir.as_deref().map(model_identity).unwrap_or_default();
+        if check_crashes(&marker, &model) >= MAX_CRASHES {
+            return Err(format!(
+                "Linchpin stopped {MAX_CRASHES} times while it checked the speech model, perhaps because there is not enough memory. Replace the model, or delete {} to try again",
+                marker.display()
+            ));
+        }
+        if !self.shared.crashes.begin(Work::Check { marker, model })? {
+            return Ok(false);
+        }
+        let checked = check_model(self.stt.as_ref());
+        self.shared.crashes.end()?;
+        checked.map(|()| true)
+    }
+
     /// Works at start, when a part or Stop arrives, and each hour for expired audio. Work that
     /// a restart interrupted is still in the database, so the first pass continues it.
-    fn run(&self, work: &mpsc::Receiver<()>) {
+    fn run(mut self, work: &mpsc::Receiver<()>) {
+        let mut checked: Option<Instant> = None;
         loop {
-            self.each_person(|store| {
-                store.finish_interrupted(None, &now())?;
-                store.purge_expired_audio(&now()).map(|()| false)
-            });
-            // One part for each person in turn, so that a long meeting does not hold up the rest.
-            while self.each_person(|store| {
-                let worked = store.transcribe_next(self.stt.as_ref())?;
-                store.finish(&now()).map(|()| worked)
-            }) {}
-            if matches!(work.recv_timeout(std::time::Duration::from_secs(3600)), Err(mpsc::RecvTimeoutError::Disconnected)) {
+            if self.shared.status().health != Health::Ready && checked.is_none_or(|at| at.elapsed() >= self.recheck) {
+                self.check();
+                checked = Some(Instant::now());
+            }
+            self.pass();
+            let waiting = {
+                let status = self.shared.status();
+                status.health != Health::Ready || status.problem.is_some()
+            };
+            let pause = if waiting { self.recheck } else { Duration::from_secs(3600) };
+            if matches!(work.recv_timeout(pause), Err(mpsc::RecvTimeoutError::Disconnected)) {
                 return;
             }
             while work.try_recv().is_ok() {}
         }
     }
 
+    fn pass(&self) {
+        let (ready, storage) = {
+            let status = self.shared.status();
+            (status.health == Health::Ready, status.storage.clone())
+        };
+        let Some(cipher) = storage else { return };
+        self.each_person(&cipher, |store| {
+            store.finish_interrupted(None, &now())?;
+            store.purge_expired_audio(&now()).map(|()| false)
+        });
+        if cipher.is_none() {
+            return;
+        }
+        let failure = std::cell::RefCell::new(None);
+        // One part for each person in turn, so that a long meeting does not hold up the rest.
+        while self.each_person(&cipher, |store| {
+            // Without a working model the parts wait.
+            let worked = if ready { store.transcribe_next(self.stt.as_ref(), &self.shared.crashes) } else { Ok(false) };
+            if let Err(why) = &worked {
+                *failure.borrow_mut() = Some(why.clone());
+            }
+            store.finish(&now()).and(worked)
+        }) {}
+        if ready {
+            self.shared.status().problem = failure.into_inner();
+        }
+    }
+
     /// Whether any person had work. One person's damaged store does not stop the others.
-    fn each_person(&self, step: impl Fn(&Store) -> Result<bool, String>) -> bool {
-        let people = people(&self.data_dir).unwrap_or_default();
+    fn each_person(&self, cipher: &Option<Arc<Cipher>>, step: impl Fn(&Store) -> Result<bool, String>) -> bool {
+        let people = people(&self.root.join("staff")).unwrap_or_default();
         let mut worked = false;
         for dir in people {
-            let result = Store::open(&dir.join(DATABASE), &dir.join("audio"), self.cipher.clone()).and_then(|store| step(&store));
+            let result = Store::open(&dir.join(DATABASE), &dir.join("audio"), cipher.clone()).and_then(|store| step(&store));
             match result {
                 Ok(did) => worked |= did,
                 Err(e) => eprintln!("capture: a person's recordings could not be processed: {e}"),
             }
         }
         worked
+    }
+}
+
+fn remove_file(path: &FsPath) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -1041,7 +1411,7 @@ mod tests {
     const TONE: &[u8] = include_bytes!("../tests/fixtures/capture-tone.webm");
 
     fn open(dir: &FsPath) -> Store {
-        Store::open(&dir.join("db.sqlite"), &dir.join("audio"), Arc::new(Cipher::new(&[7; 32]))).unwrap()
+        Store::open(&dir.join("db.sqlite"), &dir.join("audio"), Some(Arc::new(Cipher::new(&[7; 32])))).unwrap()
     }
 
     fn tmp_store() -> (tempfile::TempDir, Store) {
@@ -1051,7 +1421,7 @@ mod tests {
     }
 
     fn transcribe(store: &Store, stt: &dyn Transcriber) {
-        while store.transcribe_next(stt).unwrap() {}
+        while store.transcribe_next(stt, &Crashes::default()).unwrap() {}
         store.finish("2026-12-21T00:01:00Z").unwrap();
     }
 
@@ -1236,7 +1606,14 @@ mod tests {
         assert!(store.add_chunk("s1", 0, &wav, 2, at).unwrap());
         store.complete_upload("s1", 1).unwrap();
         store.stop("s1", at).unwrap();
-        transcribe(&store, &Fails(b"R"));
+        /// Fails for the uploaded part, but not for the silence that checks the model.
+        struct Rejects(usize);
+        impl Transcriber for Rejects {
+            fn transcribe(&self, chunks: &[Vec<u8>]) -> Result<String, linchpin_stt::TranscribeError> {
+                if chunks[0].len() == self.0 { Err(linchpin_stt::TranscribeError("synthetic".into())) } else { TestTranscriber.transcribe(chunks) }
+            }
+        }
+        transcribe(&store, &Rejects(wav.len()));
         assert_eq!(status(&store, "s1"), "failed");
         store.set_retention_days(1).unwrap();
         store.purge_expired_audio(later).unwrap();
@@ -1299,7 +1676,7 @@ mod tests {
             }
         }
         // Check while the part is waiting to be joined, and again after.
-        store.transcribe_next(&Words).unwrap();
+        store.transcribe_next(&Words, &Crashes::default()).unwrap();
         for _ in 0..2 {
             let mut files = vec![dir.path().join("audio/s1-0.bin")];
             files.extend(fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file()));
@@ -1395,13 +1772,30 @@ mod tests {
         }
     }
 
+    fn start(root: &FsPath, stt: Arc<dyn Transcriber>) -> Capture {
+        Capture::with_transcriber(root, stt, Duration::from_millis(20)).unwrap()
+    }
+
+    fn ready(capture: &Capture) {
+        wait_for(|| (capture.health() == Health::Ready).then_some(()));
+    }
+
+    fn why_unavailable(capture: &Capture) -> String {
+        wait_for(|| match capture.health() {
+            Health::Unavailable(why) => Some(why),
+            _ => None,
+        })
+    }
+
     #[test]
     fn work_continues_after_a_restart_and_trial_data_is_refused() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path().join("capture");
         let open = || {
             // The worker lets go of the folder a moment after the last handle closes.
-            wait_for(|| Capture::with_transcriber(&root, Arc::new(TestTranscriber)).map_err(|e| assert!(e.contains("in use"), "{e}")).ok())
+            let capture = start(&root, Arc::new(TestTranscriber));
+            ready(&capture);
+            capture
         };
         let first = open();
         let session = first.session("person").unwrap();
@@ -1418,7 +1812,141 @@ mod tests {
         drop((second, store));
         let person = people(&root.join("staff")).unwrap().remove(0);
         fs::write(person.join(TRIAL_DATABASE), b"").unwrap();
-        let refused = wait_for(|| Capture::with_transcriber(&root, Arc::new(TestTranscriber)).err().filter(|e| !e.contains("in use")));
-        assert!(refused.contains("not encrypted"));
+        let third = start(&root, Arc::new(TestTranscriber));
+        wait_for(|| Some(why_unavailable(&third)).filter(|why| why.contains("not encrypted")));
+        assert!(third.session("person").is_err());
+    }
+
+    /// A model that fails until it is repaired.
+    #[derive(Default)]
+    struct Repairable(std::sync::atomic::AtomicBool);
+
+    impl Transcriber for Repairable {
+        fn transcribe(&self, chunks: &[Vec<u8>]) -> Result<String, linchpin_stt::TranscribeError> {
+            if self.0.load(std::sync::atomic::Ordering::SeqCst) {
+                TestTranscriber.transcribe(chunks)
+            } else {
+                Err(linchpin_stt::TranscribeError("synthetic damage".into()))
+            }
+        }
+    }
+
+    /// A stopped recording of one part, made as an earlier run of the app left it.
+    fn waiting_recording(root: &FsPath) {
+        let capture = start(root, Arc::new(Repairable::default()));
+        let store = capture.session("person").unwrap().store;
+        recorded_at(&store, "s1", false, &[b"abc"], &now());
+        store.complete_upload("s1", 1).unwrap();
+        store.stop("s1", &now()).unwrap();
+        drop(capture);
+        wait_for(|| linchpin_sealed_store::acquire_state_lock(root).ok().map(drop));
+    }
+
+    #[test]
+    fn parts_wait_for_a_bad_model_and_follow_its_repair_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capture");
+        waiting_recording(&root);
+        let model = Arc::new(Repairable::default());
+        let capture = start(&root, model.clone());
+        assert!(why_unavailable(&capture).contains("synthetic damage"));
+        let store = capture.session("person").unwrap().store;
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(status(&store, "s1"), "transcribing", "a waiting part is not a failed part");
+        model.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        ready(&capture);
+        wait_for(|| store.get_transcript("s1").unwrap());
+        // A later failure of the model neither takes Record away nor fails the part.
+        model.0.store(false, std::sync::atomic::Ordering::SeqCst);
+        recorded_at(&store, "s2", false, &[b"abcd"], &now());
+        store.complete_upload("s2", 1).unwrap();
+        store.stop("s2", &now()).unwrap();
+        capture.wake.send(()).unwrap();
+        wait_for(|| capture.problem());
+        assert_eq!((capture.health(), status(&store, "s2")), (Health::Ready, "transcribing".into()));
+        model.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        wait_for(|| store.get_transcript("s2").unwrap());
+    }
+
+    #[test]
+    fn a_damaged_model_is_found_before_any_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in MODEL_FILES {
+            fs::write(dir.path().join(file), b"damaged").unwrap();
+        }
+        let capture = Capture::open(crate::config::CaptureConfig { data_dir: dir.path().join("capture"), model_dir: dir.path().into() }).unwrap();
+        assert!(why_unavailable(&capture).contains("speech model"));
+        assert!(capture.session("person").unwrap().store.recordings().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_missing_key_is_not_replaced_while_recordings_need_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capture");
+        waiting_recording(&root);
+        let key = root.join("capture.key");
+        let saved = fs::read(&key).unwrap();
+        fs::remove_file(&key).unwrap();
+        let capture = start(&root, Arc::new(TestTranscriber));
+        assert!(why_unavailable(&capture).contains("capture.key is missing"));
+        assert!(!key.exists());
+        let store = capture.session("person").unwrap().store;
+        assert_eq!(status(&store, "s1"), "transcribing", "the list still works");
+        linchpin_sealed_store::atomic_write(&root, &key, &saved).unwrap();
+        ready(&capture);
+        let store = capture.session("person").unwrap().store;
+        assert_eq!(wait_for(|| store.get_transcript("s1").unwrap()), "3");
+        // Once the recordings are deleted, nothing needs the old key.
+        store.purge("s1").unwrap();
+        drop(capture);
+        fs::remove_file(&key).unwrap();
+        ready(&start(&root, Arc::new(TestTranscriber)));
+        assert!(key.exists());
+    }
+
+    fn begin_part(crashes: &Crashes, store: &Store) {
+        assert!(crashes.begin(Work::Part { store: store.clone(), id: "s1".into(), seq: 0 }).unwrap());
+    }
+
+    #[test]
+    fn a_part_that_keeps_killing_the_app_is_failed_and_keeps_its_audio() {
+        let (dir, store) = tmp_store();
+        recorded(&store, "s1", false, &[b"abc"]);
+        store.complete_upload("s1", 1).unwrap();
+        store.stop("s1", "2026-12-21T00:01:00Z").unwrap();
+        // Requested stops in the middle of the part do not count.
+        for _ in 0..MAX_CRASHES * 2 {
+            let crashes = Crashes::default();
+            begin_part(&crashes, &store);
+            crashes.stop();
+            assert!(!crashes.begin(Work::Part { store: store.clone(), id: "s1".into(), seq: 0 }).unwrap());
+        }
+        // A death is work that begins and never ends.
+        for _ in 0..MAX_CRASHES - 1 {
+            begin_part(&Crashes::default(), &store);
+        }
+        let crashes = Crashes::default();
+        begin_part(&crashes, &store);
+        transcribe(&store, &TestTranscriber);
+        assert_eq!(status(&store, "s1"), "failed");
+        assert!(dir.path().join("audio/s1-0.bin").exists());
+        assert!(store.retry("s1").unwrap());
+        transcribe(&store, &TestTranscriber);
+        assert_eq!(status(&store, "s1"), "done", "the person's retry starts a new count");
+    }
+
+    #[test]
+    fn a_model_check_that_keeps_killing_the_app_is_not_repeated() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("capture");
+        ready(&start(&root, Arc::new(TestTranscriber)));
+        let marker = root.join("model-check");
+        for _ in 0..MAX_CRASHES {
+            Work::Check { marker: marker.clone(), model: String::new() }.count(1).unwrap();
+        }
+        let capture = start(&root, Arc::new(TestTranscriber));
+        wait_for(|| Some(why_unavailable(&capture)).filter(|why| why.contains("model-check")));
+        fs::remove_file(&marker).unwrap();
+        ready(&capture);
     }
 }

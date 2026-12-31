@@ -617,7 +617,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     if shell.convert {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/convert\"><strong>Convert a file to text</strong><span>Get the text from a PDF or Word file</span></a></li>");
     }
-    if shell.capture {
+    if shell.record {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
@@ -1196,6 +1196,8 @@ struct Shell {
     finance: bool,
     time: bool,
     capture: bool,
+    /// The Record tool: Capture is set up and not known to be unavailable.
+    record: bool,
     /// In-process first-party tools the staff admission layer has made available.
     app_tools: Vec<AppTool>,
     app_destinations: Vec<AppDestination>,
@@ -1218,6 +1220,7 @@ impl Shell {
             finance: false,
             time: false,
             capture: false,
+            record: false,
             app_tools: Vec::new(),
             app_destinations: Vec::new(),
             convert: false,
@@ -1237,6 +1240,7 @@ impl Shell {
             finance: menu::shown().finance,
             time: menu::shown().time,
             capture: s.capture.is_some(),
+            record: s.capture.as_ref().is_some_and(|c| !matches!(c.health(), crate::capture::Health::Unavailable(_))),
             app_tools: if menu::shown().time { vec![TIME_TOOL] } else { Vec::new() },
             app_destinations: Vec::new(),
             convert: s.convert.is_some(),
@@ -2405,7 +2409,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         more_tools = format!("<ul class=\"rail-tools\" aria-label=\"Tools\">{buttons}</ul>");
     }
     let tools = match current {
-        _ if shell.tag.is_some() => tool_strip(shell.capture, app_tools),
+        _ if shell.tag.is_some() => tool_strip(shell.record, app_tools),
         // The Draft editor loads as its own page, which would end a recording, so it has no Record.
         "draft-item" => tool_strip(false, app_tools),
         _ => String::new(),
@@ -2588,6 +2592,7 @@ mod shell_tests {
     async fn admitted_app_placements_require_a_signed_in_shell() {
         let mut shell = Shell::guest();
         shell.capture = true;
+        shell.record = true;
         shell.app_destinations.push(AppDestination { id: "first-party-app", href: "/app/example", label: "Example & notes" });
         shell.app_tools.push(AppTool {
             id: "example",

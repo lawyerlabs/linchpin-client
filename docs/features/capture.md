@@ -14,6 +14,28 @@ Status: Built, not released. Last updated 2026-12-26.
   recording whose transcription failed, in all or in part, is kept until it is
   transcribed or its owner deletes it.
 
+## When Record is unavailable
+
+A missing or damaged speech model, or a recording folder that cannot be used,
+does not stop Linchpin. The server checks the model at each start with one second
+of silence. While the check fails:
+
+- No new recording can start, and staff do not see the Record tool.
+- A person who has recordings can still list and delete them. Parts wait for
+  their transcript and are not marked as failed.
+- Admin, Recording says why. The server checks again each minute, so a repair
+  needs no restart.
+
+Once the check passes, Record stays until the server restarts. If the model
+fails later, parts wait and Admin, Recording says why.
+
+If `capture.key` is missing and recordings exist, Capture is unavailable and no
+new key is made. Lists and deletion still work.
+
+If Linchpin dies three times while it transcribes one part (for example, from a
+lack of memory), that part is marked as failed. Its audio is kept and staff can
+try again. A requested stop or restart does not count.
+
 ## Limits
 
 - **Setup is manual.** Record appears only if the server's configuration has a
