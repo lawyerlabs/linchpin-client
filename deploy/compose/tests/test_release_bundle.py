@@ -59,6 +59,15 @@ class ReleaseBundle(unittest.TestCase):
             tool = work / "linchpin-stack"
             tool.write_text("#!/bin/sh\nexit 0\n")
             tool.chmod(0o755)
+            uname = work / "uname"
+            uname.write_text("""#!/bin/sh
+case "$1" in
+    -s) echo Linux ;;
+    -m) echo x86_64 ;;
+    *) exit 99 ;;
+esac
+""")
+            uname.chmod(0o755)
             docker = work / "docker"
             docker.write_text("""#!/bin/sh
 case "$*" in
