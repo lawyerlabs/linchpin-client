@@ -284,7 +284,7 @@ func TestReadsTheEarlierVersion(t *testing.T) {
 		volumes []string
 		want    string
 	}{{1, firstVolumes, ""}, {2, secondVolumes, ""}, {2, firstVolumes, "plugins-state is missing"},
-		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, ""}, {6, volumes, "another version"}} {
+		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, ""}, {6, volumes, ""}, {7, volumes, "another version"}} {
 		sealed := &bytes.Buffer{}
 		encrypted, err := age.Encrypt(sealed, identity.Recipient())
 		if err != nil {

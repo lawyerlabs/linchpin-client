@@ -5,6 +5,7 @@
 #   fake.share-health, fake.canlii-health  the health of these services
 #   fake.leftover  a container that an interrupted Compose left; a start fails until it is removed
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
+#   fake.free     the free space that the copy steps see
 #   fake.images   the images that `docker image load` added. In the tests, an archive has only its image ID
 #   fake.app-*    the image of each app that runs   fake.bad-apps  app images that change data and fail
 # The copy steps run for real, on the real folders.
@@ -70,14 +71,18 @@ if [ "$1" = run ]; then
   step=
   stack=${rollback%/.release/*}
   script=${5}
-  case "$script" in *'rm -rf /rollback/data; mkdir'*) step=save ;; *-delete*) step=restore ;; *) step=discard ;; esac
+  case "$script" in *'df --output'*) step=space ;; *'rm -rf /rollback/data; mkdir'*) step=save ;; *-delete*) step=restore ;; *) step=discard ;; esac
   echo "copy $step" >>"$stack/fake.log"
   if [ -e "$stack/fake.fail" ] && grep -qx "copy $step" "$stack/fake.fail"; then exit 1; fi
   live=$(mktemp -d)
   trap 'rm -rf "$live"' EXIT
   for mount in "${mounts[@]}"; do ln -s "${mount%,target=*}" "$live/${mount##*/live/}"; done
   script=${script//\/live\//$live/}
-  /bin/sh -c "${script//\/rollback/$rollback}"
+  script=${script//\/rollback/$rollback}
+  # fake.free replaces the free space of the disk, in KiB.
+  if [ -e "$stack/fake.free" ]; then script="df() { echo Avail; cat '$stack/fake.free'; }
+$script"; fi
+  /bin/sh -c "$script"
   exit
 fi
 

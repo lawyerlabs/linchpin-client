@@ -12,6 +12,33 @@
 > prior archives. The archive contains the stack's configuration and restore
 > data, except the plugin vault key, which must stay outside it.
 
+### Capture recordings (archive format 6)
+
+The stack backup includes all of `data/app-state/capture` except `lock` and temporary files
+(`.tmp-*`): each person's sealed database and audio parts, and `capture.key`, the only key that
+opens them. The speech model in `data/app-config/models/` is included too, so a restore needs no
+download. Modes are kept, and the files go to the user that runs Linchpin on the new computer.
+
+`backup` makes no file when `capture.data_dir` in `app.json` is not
+`/instance/app-state/capture`, when `capture.key` is missing while `capture/staff/` has files, or
+while Capture holds `capture/lock`. `backup check` says whether the file has Capture data and its
+key, and how many audio parts.
+
+This version reads formats 1 to 6. Formats before 6 hold no recordings or transcripts, and
+`restore` says so before it asks for `yes`. An earlier version cannot read format 6. A restore
+never replaces data, and checks the free space before it asks.
+
+- Finish recordings before a backup. Parts that the browser has not sent yet are not on the
+  server.
+- A backup holds recordings that were deleted or expired later, and a restore brings them back.
+  Audio with a finished transcript is deleted at the first start if it is past the person's
+  retention setting. Audio without a finished transcript does not expire.
+- Whoever has a backup and the recovery key can decrypt all recordings.
+- Backups are not compressed or pruned. `linchpin-stack update` needs room for the backup and
+  then for the rollback copy of the data, and it checks the second after it writes the first.
+- `update` makes its backup with the release that is installed. An update from a release with
+  format 5 or older therefore makes a backup without recordings: back up again after it.
+
 **The library below is a synthetic experiment, not the stack backup implementation.**
 The production backup and restore command is `stackbackup/`, built into the
 backup image. Local tests do not establish a real power-loss recovery or pass

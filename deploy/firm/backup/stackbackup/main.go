@@ -50,7 +50,11 @@ type stack struct {
 	secret    func(prompt string) (string, error)
 	out       io.Writer
 	now       func() time.Time
+	free      func(folder string) (uint64, error) // nil asks the system
 }
+
+// captureDataDir is data/app-state/capture as the app sees it.
+const captureDataDir = "/instance/app-state/capture"
 
 func main() {
 	in := bufio.NewReader(os.Stdin)
@@ -214,7 +218,9 @@ func inUse(path string) (bool, error) {
 }
 
 func (s *stack) locks() []string {
-	paths := []string{filepath.Join(s.data, "setup-data", setupLock), filepath.Join(s.data, "auth-state")}
+	paths := []string{filepath.Join(s.data, "setup-data", setupLock), filepath.Join(s.data, "auth-state"),
+		// Capture locks this file while it can write.
+		filepath.Join(s.data, "app-state", captureLock)}
 	if s.earlier != "" {
 		paths = append(paths, filepath.Join(s.earlier, "setup-data", setupLock), filepath.Join(s.earlier, "auth-state"),
 			// The app locks this file while it runs.
@@ -226,6 +232,89 @@ func (s *stack) locks() []string {
 func (s *stack) exists(name string) bool {
 	_, err := os.Lstat(filepath.Join(s.data, name))
 	return err == nil
+}
+
+// checkCapture refuses a stack whose backup would miss recordings, or have recordings that nothing opens.
+func (s *stack) checkCapture() error {
+	config, err := os.ReadFile(filepath.Join(s.data, "app-config/app.json"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		var app struct {
+			Capture *struct {
+				DataDir string `json:"data_dir"`
+			} `json:"capture"`
+		}
+		if err = json.Unmarshal(config, &app); err != nil {
+			return fmt.Errorf("data/app-config/app.json: %w", err)
+		}
+		if app.Capture != nil && app.Capture.DataDir != captureDataDir {
+			return errors.New("no backup was made: in data/app-config/app.json, capture.data_dir is not " + captureDataDir +
+				". The backup would not include the recordings")
+		}
+	}
+	if s.exists("app-state/" + captureKey) {
+		return nil
+	}
+	err = fs.WalkDir(os.DirFS(s.data), "app-state/"+captured+"/staff", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || strings.HasPrefix(entry.Name(), ".tmp-") {
+			return err
+		}
+		return errors.New("no backup was made: data/app-state/" + captureKey + " is missing, and it opens the recordings")
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// freeSpace is the space on the disk of a folder that a program can still use.
+func (s *stack) freeSpace(folder string) (uint64, error) {
+	if s.free != nil {
+		return s.free(folder)
+	}
+	var disk unix.Statfs_t
+	if err := unix.Statfs(folder, &disk); err != nil {
+		return 0, fmt.Errorf("cannot check free space: %w", err)
+	}
+	if disk.Bsize <= 0 {
+		return 0, errors.New("cannot check free space")
+	}
+	return uint64(disk.Bavail) * uint64(disk.Bsize), nil
+}
+
+// checkRestoreSpace refuses a disk that cannot hold the data of this backup file. The archive is not
+// compressed, so its size is a little more than the size of the data.
+func (s *stack) checkRestoreSpace(file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	needed := uint64(info.Size()) + uint64(info.Size())/100 + 1<<20
+	// The container has one mount for each folder, so data/ itself is not on the firm's disk.
+	available, err := s.freeSpace(filepath.Join(s.data, "app-state"))
+	if err != nil {
+		return err
+	}
+	// A restore first removes what an earlier attempt wrote.
+	root, err := os.OpenRoot(s.data)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if err = walk(root, volumes, all, func(_ string, info fs.FileInfo) error {
+		if !info.IsDir() {
+			available += uint64(info.Size())
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if available < needed {
+		return fmt.Errorf("not enough free disk space to restore, so nothing was changed: need at least %d bytes, have %d", needed, available)
+	}
+	return nil
 }
 
 // checkVaultKey refuses a stack that keeps the vault key outside its own folder: a backup would have
@@ -272,6 +361,9 @@ func (s *stack) create() error {
 	if err = s.checkVaultKey(); err != nil {
 		return err
 	}
+	if err = s.checkCapture(); err != nil {
+		return err
+	}
 	// Without the key, nobody could read the records after a restore.
 	if s.exists("app-state/"+records) && !s.exists("app-state/draft.key") {
 		return errors.New("no backup was made: data/app-state/draft.key is missing, and it opens the filed Sign records")
@@ -310,14 +402,11 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 	if err != nil {
 		return "", err
 	}
-	var disk unix.Statfs_t
-	if err = unix.Statfs(s.backups, &disk); err != nil {
-		return "", fmt.Errorf("cannot check free space for the backup: %w", err)
+	available, err := s.freeSpace(s.backups)
+	if err != nil {
+		return "", err
 	}
-	if disk.Bsize <= 0 {
-		return "", errors.New("cannot check free space for the backup")
-	}
-	if err = requireSpace(needed, uint64(disk.Bavail)*uint64(disk.Bsize)); err != nil {
+	if err = requireSpace(needed, available); err != nil {
 		return "", err
 	}
 	created := s.now().UTC()
@@ -436,34 +525,58 @@ func (s *stack) find(name string) (string, error) {
 }
 
 // open asks for the key and checks the whole file before anything uses it.
-func (s *stack) open(name string) (*os.File, *age.X25519Identity, manifest, error) {
+func (s *stack) open(name string) (*os.File, *age.X25519Identity, manifest, contents, error) {
 	path, err := s.find(name)
 	if err != nil {
-		return nil, nil, manifest{}, err
+		return nil, nil, manifest{}, nil, err
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, nil, manifest{}, fmt.Errorf("cannot open the backup: %w", err)
+		return nil, nil, manifest{}, nil, fmt.Errorf("cannot open the backup: %w", err)
 	}
 	fmt.Fprintf(s.out, "\nBackup: %s\n", filepath.Base(path))
 	identity, err := s.askKey()
 	if err != nil {
-		return nil, nil, manifest{}, errors.Join(err, file.Close())
+		return nil, nil, manifest{}, nil, errors.Join(err, file.Close())
 	}
-	m, _, err := readArchive(file, identity, nil, owner{})
+	m, found, err := readArchive(file, identity, nil, owner{})
 	if err != nil {
-		return nil, nil, manifest{}, errors.Join(err, file.Close())
+		return nil, nil, manifest{}, nil, errors.Join(err, file.Close())
 	}
-	return file, identity, m, nil
+	return file, identity, m, found, nil
+}
+
+const noCapture = "This backup is from before backups included Capture. It holds no recordings or transcripts."
+
+// captureSummary says what a backup has of Capture.
+func captureSummary(version int, found contents) string {
+	if version < captureVersion {
+		return noCapture
+	}
+	if found["app-state/"+captured] == "" {
+		return "Capture: this backup has no Capture data."
+	}
+	parts := 0
+	for name := range found {
+		if audio, _ := path.Match("app-state/"+captured+"/staff/*/audio/*.bin", name); audio {
+			parts++
+		}
+	}
+	// A backup without the key has no data of a person: create refuses that.
+	if found["app-state/"+captureKey] == "" {
+		return "Capture: this backup has no recordings and no Capture key."
+	}
+	return fmt.Sprintf("Capture: the data and its key are in this backup. Audio parts: %d.", parts)
 }
 
 func (s *stack) check(name string) error {
-	file, _, m, err := s.open(name)
+	file, _, m, found, err := s.open(name)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	fmt.Fprintf(s.out, "\nThis key opens the backup, and the backup is complete.\nMade: %s\nTailscale name: %s\n", m.Created, m.Hostname)
+	fmt.Fprintf(s.out, "\nThis key opens the backup, and the backup is complete.\nMade: %s\nTailscale name: %s\n%s\n",
+		m.Created, m.Hostname, captureSummary(m.Version, found))
 	return nil
 }
 
@@ -530,7 +643,7 @@ func (s *stack) restore(name string) error {
 				"Restore into a new installation. See START-HERE.txt")
 		}
 	}
-	file, identity, m, err := s.open(name)
+	file, identity, m, _, err := s.open(name)
 	if err != nil {
 		return err
 	}
@@ -539,7 +652,13 @@ func (s *stack) restore(name string) error {
 		return fmt.Errorf("the backup is from the Tailscale device %q, but this installation uses %q.\n"+
 			"Change TS_HOSTNAME in the file .env to %[1]s, then run this command again", m.Hostname, s.hostname)
 	}
+	if err = s.checkRestoreSpace(file); err != nil {
+		return err
+	}
 	fmt.Fprintf(s.out, "\nThe backup is complete. It was made on %s.\n", m.Created)
+	if m.Version < captureVersion {
+		fmt.Fprintf(s.out, "\nWARNING: %s\nTo use Capture after the restore, run setup before you start Linchpin:\n  docker compose run --rm init\n", noCapture)
+	}
 	if m.Image != s.image {
 		fmt.Fprintf(s.out, "\nWARNING: Another version of Linchpin made it:\n  backup: %s\n  here:   %s\n"+
 			"An older version cannot use the data of a newer one. Continue only if this version is newer.\n", m.Image, s.image)

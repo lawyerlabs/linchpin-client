@@ -164,7 +164,13 @@ const HARMLESS: [&str; 20] = [
 /// stack have more than one owner. With other rights, a service could mount or change other files.
 const OWNER_RIGHTS: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"];
 
-// `cp`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
+// SPACE refuses a disk that cannot hold the copy, with 1 % and 10 MiB to spare. It first removes an
+// old copy, which SAVE also does.
+const SPACE: &str = "set -eu; rm -rf /rollback/data
+used=$(du -skc /live/*/); need=$(printf '%s\\n' \"$used\" | tail -n 1 | cut -f 1)
+free=$(df --output=avail -k /rollback); free=$(printf '%s\\n' \"$free\" | tail -n 1 | tr -d ' ')
+test \"$free\" -gt $((need + need / 100 + 10240))";
+// `cp`, `df`, `du`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
 // SAVE refuses a symbolic link in the data, because the files behind it are not copied.
 // `sync -f` waits only for the disk of that folder. A plain `sync` also waits for each other disk.
 const SAVE: &str = "set -eu; rm -rf /rollback/data; mkdir -m 700 /rollback/data
@@ -197,6 +203,8 @@ pub enum Error {
     Images,
     /// The encrypted pre-update backup could not be created and verified.
     Backup,
+    /// The rollback copy does not fit on the disk, or the space could not be checked.
+    Space,
     /// The installed release is not healthy, so a rollback would have no safe target.
     Unhealthy,
     /// The first start failed. The data from before the installation is back.
@@ -227,6 +235,7 @@ impl std::fmt::Display for Error {
             Self::Interrupted => "An earlier install or update did not finish. Run recover.",
             Self::Images => "The images could not be downloaded and checked. The running services did not change.",
             Self::Backup => "The encrypted pre-update backup could not be created and verified. Check the saved backup key and free space in backups/. The previous release and its data are in service.",
+            Self::Space => "There is not enough free disk space for the rollback copy of the data, or it could not be checked. Free space on the disk of the stack folder, then update again. The new backup is in backups/. The previous release and its data are in service.",
             Self::Unhealthy => "The installed release is not healthy. Repair it before an update.",
             Self::Start => "The release did not start correctly. The services are stopped, and the data from before the installation is back.",
             Self::Copy => "The data could not be copied before the installation. The services are stopped. The data did not change.",
@@ -438,6 +447,14 @@ impl Stack {
                 Ok(Updated::ManualRecovery)
             };
         }
+        // The backup can be on the same disk, so look at the space after it is written.
+        if self.check_space(&live, &image).is_err() {
+            return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                Err(Error::Space)
+            } else {
+                Ok(Updated::ManualRecovery)
+            };
+        }
         let saved = self.save(&previous_envelope, &live, &image).is_ok();
         let outcome = if saved {
             let verified = |reference: &str| VerifiedIdentity { binding: binding.clone(), reference: reference.to_owned(), verified: true };
@@ -524,6 +541,12 @@ impl Stack {
         let from = serde_json::to_vec(live).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED_FROM), &from).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED), release).map_err(|_| PullError)
+    }
+
+    /// Whether the disk of the stack folder can hold the rollback copy.
+    fn check_space(&self, live: &Data, image: &str) -> Result<(), PullError> {
+        self.forget_copy().map_err(|_| PullError)?;
+        self.copy(SPACE, live, image, Place::Release)
     }
 
     /// Create an encrypted archive through the stack's existing backup service. The command

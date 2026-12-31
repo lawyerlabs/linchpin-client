@@ -273,6 +273,17 @@ fn an_update_that_cannot_copy_the_data_starts_the_previous_release() {
 }
 
 #[test]
+fn an_update_without_room_for_the_rollback_copy_starts_the_previous_release() {
+    let fixture = Fixture::installed();
+    fixture.write("fake.free", "1000\n");
+    assert_eq!(fixture.update(2), Err(Error::Space));
+    fixture.assert_in_service(1);
+    assert!(!fixture.copy_exists() && !fixture.read("fake.log").contains("copy save"));
+    fixture.write("fake.free", "100000000\n");
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+}
+
+#[test]
 fn the_vault_key_is_never_copied_with_the_data() {
     let fixture = Fixture::installed();
     fixture.write("plugins-state/plugin-vault.key", "vault key");

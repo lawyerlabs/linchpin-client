@@ -61,7 +61,7 @@ func requireSpace(required, available uint64) error {
 const (
 	manifestName = "linchpin-backup.json"
 	format       = "linchpin-staff-backup"
-	version      = 5
+	version      = 6
 	maxManifest  = 64 << 10
 )
 
@@ -91,12 +91,24 @@ var firstVolumes = []string{"setup-data", "auth-state", "app-state", "share-stat
 // secondVolumes are the folders of an archive of version 2, from before the shared mail setting.
 var secondVolumes = slices.DeleteFunc(slices.Clone(volumes), func(volume string) bool { return volume == "mail-config" })
 
-// appStateFiles and records, the folder of the filed Sign records, are all that a backup has of
-// app-state. draft.key encrypts the records, so they go together. Sign drafts and the pending
+// appStateFiles, records (the folder of the filed Sign records) and captured are all that a backup
+// has of app-state. draft.key encrypts the records, so they go together. Sign drafts and the pending
 // sends, which are in the drafts, stay out (ADR 0017, decision 1).
 var appStateFiles = []string{"firm-settings.bin", "firm.key", "draft.key"}
 
 const records = "records"
+
+// captured is the folder of Capture: the recordings, the transcripts and the key that opens them.
+// An archive before captureVersion does not have it.
+const (
+	captured       = "capture"
+	captureLock    = captured + "/lock"
+	captureKey     = captured + "/capture.key"
+	captureVersion = 6
+)
+
+// inCapture reports whether a path below app-state is Capture data.
+func inCapture(name string) bool { return name == captured || strings.HasPrefix(name, captured+"/") }
 
 // manifest is the first record of an archive.
 type manifest struct {
@@ -120,6 +132,10 @@ func included(volume, name string) bool {
 		return name == "." || name == "assistant" || strings.HasPrefix(name, "assistant/")
 	}
 	if volume == "app-state" && name != "." {
+		if inCapture(name) {
+			// The app makes the lock again. A temporary file is what a stopped write left.
+			return name != captureLock && !strings.HasPrefix(path.Base(name), ".tmp-")
+		}
 		return slices.Contains(appStateFiles, name) || name == records || strings.HasPrefix(name, records+"/")
 	}
 	return !(volume == "setup-data" && (name == marker || name == setupLock))
@@ -280,7 +296,7 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	}
 	volumes := volumes
 	switch m.Version {
-	case version:
+	case version, 5:
 		volumes = archiveVolumes
 		// Version 3 is from before the filed records. Versions 3 and 4 have no installed apps.
 	case 4, 3:
@@ -306,7 +322,8 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 			relative = "."
 		}
 		if !fs.ValidPath(name) || !slices.Contains(volumes, volume) || !included(volume, relative) ||
-			header.Mode != header.Mode&0o777 || found[name] != "" {
+			header.Mode != header.Mode&0o777 || found[name] != "" ||
+			(m.Version < captureVersion && volume == "app-state" && inCapture(relative)) {
 			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
 		}
 		if (name == "apps" || name == assistantFolder) && header.Typeflag != tar.TypeDir {
