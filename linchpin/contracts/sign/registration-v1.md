@@ -14,6 +14,9 @@ This contract covers three callers. All values below are synthetic.
 - `deployment` is the lowercase UUID of the installation. `credential` is its 32 random
   bytes as base64url without padding. Both already exist for licensing
   (`POST /v1/firm/enrol`). Ops keeps only the SHA-256 of the credential.
+- The built-in licensing address is `https://licensing.linchpinpractice.com`. A saved
+  address wins over it, and `licensing.lawyerxlabs.com` stays live for the installations
+  that have it saved. Nothing in this contract signs or compares a host name.
 - Times are Unix seconds, UTC.
 - A server ignores request fields that it does not know. A client ignores response
   fields that it does not know. A client treats an unknown `state` as "not available".
@@ -32,8 +35,8 @@ Sign service) may ask `GET /v1/allowance` without a registration.
 | `state` | Meaning |
 |---|---|
 | `none` | This installation is enrolled but has no registration. |
-| `pending` | A confirmation link was sent and was not used. |
-| `expired` | The link expired unused. Register again for a new link. |
+| `pending` | A code was emailed and is not yet entered. |
+| `expired` | The code expired or had too many wrong attempts. Register again for a new one. |
 | `under_review` | The email is confirmed. An operator must review it. |
 | `active` | Confirmed, and this installation holds the account. |
 | `move_required` | The email is confirmed, but another installation holds the account. |
@@ -47,8 +50,8 @@ Sign service) may ask `GET /v1/allowance` without a registration.
 ### `POST /v1/sign/register`
 
 One call. It enrols the installation if it is not yet enrolled, with the same rules as
-`/v1/firm/enrol`. It starts a registration, sends a new link for a pending or expired
-one, or asks to change the email of an active one.
+`/v1/firm/enrol`. It starts a registration, sends a new code for a pending or expired
+one, or asks to change the email of an active one. There is no link and no web page.
 
 ```json
 {
@@ -68,22 +71,18 @@ compares it in lower case. `terms_version` matches `^[A-Za-z0-9._-]{1,32}$`; Ops
 {
   "state": "pending",
   "email": "admin@example.test",
-  "code": "482913",
-  "expires_at": 1798848000
+  "expires_at": 1798762500
 }
 ```
 
-- `code` is six digits. The app and the email show the same code so that a person can
-  compare them. It is not a secret and nobody types it. It stays the same when the link
-  is sent again to the same address.
+- `expires_at` is when the code stops working. The reply never holds the code.
 - The reply does not say whether the address already has an account.
-- A repeat with the same address returns the same pending registration and sends a new
-  link. The earlier link stops working.
-- A different address while `pending` or `expired` replaces the address.
+- A repeat with the same address emails a new code. The earlier code stops working.
+- A different address while `pending` or `expired` replaces the address and cancels the
+  earlier code.
 - A different address while `active` keeps the account active. The reply adds
-  `pending_email`, `code` and `expires_at`. The address changes when the new one is
-  confirmed; Ops then tells the old address. An address that has another account is
-  refused on the confirmation page.
+  `pending_email` and `expires_at`. The address changes when its code is confirmed; Ops
+  then tells the old address.
 
 | Status | `error` | When | App shows |
 |---|---|---|---|
@@ -96,6 +95,64 @@ compares it in lower case. `terms_version` matches `^[A-Za-z0-9._-]{1,32}$`; Ops
 | 404 | (any body) | Ops has no such feature | Not available yet |
 
 Limits: per client address; per email address 3, then 1 in 10 minutes; a global limit.
+
+### `POST /v1/sign/confirm`
+
+The administrator types the emailed code in the app. The body adds `code` to the
+`registration` body.
+
+```json
+{
+  "deployment": "123e4567-e89b-12d3-a456-426614174000",
+  "credential": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "code": "482913"
+}
+```
+
+The code:
+
+- is six digits from a secure random source, stored only as a hash, and never logged;
+- works once, for 15 minutes;
+- belongs to the deployment, the credential and the address that asked for it, so another
+  installation cannot use it;
+- allows 5 wrong attempts, and then a new code is needed.
+
+`200`: the registration after the confirmation. `state` is `active`, `under_review`, or
+`move_required`; for a change of address it is `active` with the new `email` and no
+`pending_email`. A repeat of the accepted code by the same installation answers `200`
+again and changes nothing.
+
+| Status | `error` | When | App shows |
+|---|---|---|---|
+| 400 | `invalid_request` | Not six digits, or a malformed body | Check the code |
+| 403 | `forbidden` | Unknown deployment or wrong credential | Unavailable |
+| 409 | `wrong_code` | Wrong code; `attempts_left` is in the body | Check the code |
+| 409 | `code_expired` | The code is too old | Send a new code |
+| 409 | `too_many_attempts` | The fifth wrong attempt, and after it | Send a new code |
+| 409 | `no_code` | This installation has no code waiting | Send a new code |
+| 409 | `email_in_use` | Change of address only: the new address has another account | Use another address |
+| 429, 503 | as for `register` | | |
+
+```json
+{ "error": "wrong_code", "attempts_left": 3 }
+```
+
+`email_in_use` is answered only after the right code, so only the holder of the address
+learns it.
+
+### Code email
+
+Plain text, from Ops:
+
+```text
+Subject: Your Linchpin Sign code
+
+Your code is 482913.
+
+Type it on Admin > Signing in Linchpin. It works once, for 15 minutes.
+
+If you did not ask for this code, ignore this email.
+```
 
 ### `POST /v1/sign/registration`
 
@@ -125,12 +182,12 @@ open, not more than once in 5 seconds.
 
 `contact` is optional and is present for `under_review`, `suspended` and `revoked`.
 `403` `forbidden`: unknown deployment or wrong credential. `429` and `503` as above.
-This route, `move` and `deactivate` keep working when registration is switched off.
+This route, `confirm`, `move` and `deactivate` keep working when registration is switched off.
 
 ### `POST /v1/sign/move`
 
-Same body as `registration`. Allowed only in `move_required`, after the email was
-confirmed from this installation. The account and its count of sends move here; the
+Same body as `registration`. Allowed only in `move_required`, after the code for the
+account's address was confirmed from this installation. The account and its count of sends move here; the
 earlier installation becomes `moved`. `200` with `{"state":"active",...}`. A repeat is
 accepted. `409` `not_verified` in another state. `429` `move_limit` after 3 moves in
 30 days.
@@ -140,7 +197,7 @@ accepted. `409` `not_verified` in another state. `429` `move_limit` after 3 move
 Same body. Turns free Sign off: no new sends; requests already sent can finish and be
 collected. `200` with `{"state":"deactivated",...}`. A repeat is accepted. `409`
 `not_active` when there is no registration. To turn Sign on again, register with the
-same address and confirm it.
+same address and confirm the code.
 
 ### `POST /v1/sign/rotate`
 
@@ -148,13 +205,6 @@ Replaces the credential. The body adds `"new_credential"` (32 random bytes, base
 to the `registration` body. `204`. A repeat with the new credential as `credential` and
 `new_credential` is accepted. `403` `forbidden` for a wrong current credential. The app
 does not call this in 0.1.1.
-
-### Confirmation link
-
-Ops sends one plain-text email with the code and a link
-`https://<ops>/sign/confirm?token=<random>`. The token is random, single use, stored as
-a hash and valid for 24 hours. `GET` shows a page with a Confirm button and changes
-nothing. `POST` confirms. A used or expired link says so and changes nothing.
 
 ## Sign service to Ops
 
