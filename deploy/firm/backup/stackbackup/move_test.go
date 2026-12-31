@@ -98,7 +98,7 @@ func TestInterruptedMoveStartsAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	fails(t, s.run([]string{"move"}), "did not finish")
-	if s.exists("auth-config/auth.json") || !s.exists("setup-data/"+marker) {
+	if s.exists("auth-config/auth.json") || !s.recovering() {
 		t.Error("programs can start on half-moved data")
 	}
 	if err := os.Remove(link); err != nil {
@@ -107,7 +107,7 @@ func TestInterruptedMoveStartsAgain(t *testing.T) {
 	if err := s.run([]string{"move"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := tree(t, s.data)["auth-state/auth.db"]; !strings.HasSuffix(got, "people") || s.exists("setup-data/"+marker) {
+	if got := tree(t, s.data)["auth-state/auth.db"]; !strings.HasSuffix(got, "people") || s.recovering() {
 		t.Error("the second move is not complete")
 	}
 }

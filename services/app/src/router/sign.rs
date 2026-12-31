@@ -1443,6 +1443,7 @@ mod tests {
             fault: None,
             filing_failures: 0,
             copies_pending: false,
+            owner_notice_pending: false,
         }
     }
 

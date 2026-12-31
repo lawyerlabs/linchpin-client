@@ -176,6 +176,14 @@ fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let (recovery_guard, args) = match linchpin_sealed_store::RecoveryGuard::for_args(&args) {
+        Ok(guard_and_args) => guard_and_args,
+        Err(error) => return fail(&format!("cannot take the recovery guard: {error}")),
+    };
+    let restore_mail_paused = match recovery_guard.as_ref().map(|guard| guard.marker_present("sign-mail-paused")).transpose() {
+        Ok(paused) => paused.unwrap_or(false),
+        Err(error) => return fail(&format!("cannot check the Sign mail pause: {error}")),
+    };
     let mut config_path: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
@@ -310,9 +318,15 @@ fn serve() -> ExitCode {
         Ok(mail) => mail.map(Arc::new),
         Err(message) => return fail(message),
     };
+    let sign_mail = if restore_mail_paused {
+        use linchpin_sendmail::{FirmMail, MailSetting, MailSource, OffWord};
+        Some(Arc::new(FirmMail::sign(MailSource::Fixed(MailSetting::Off(OffWord::Disabled)))))
+    } else {
+        mail.clone()
+    };
     let sign = match config.sign {
         None => None,
-        Some(ref sc) => match build_sign(sc, mail.clone(), config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
+        Some(ref sc) => match build_sign(sc, sign_mail, config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
             Ok(sign) => {
                 if sign.is_some() {
                     checks.sign = Some(router::CredentialCheck { checked_at: router::now_secs() });
@@ -422,7 +436,15 @@ fn serve() -> ExitCode {
                     let s = Arc::clone(&store);
                     let f = Arc::clone(&firm);
                     let m = Arc::clone(&mail);
-                    match tokio::task::spawn_blocking(move || linchpin_app::sign_poller::poll_once(&s, &f, &m)).await {
+                    match tokio::task::spawn_blocking(move || {
+                        if restore_mail_paused {
+                            linchpin_app::sign_poller::poll_once_during_restore_pause(&s, &f)
+                        } else {
+                            linchpin_app::sign_poller::poll_once(&s, &f, &m)
+                        }
+                    })
+                    .await
+                    {
                         Ok((checked, inv, fi, errors)) if errors > 0 => {
                             log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
                         }

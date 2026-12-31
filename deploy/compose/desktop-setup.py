@@ -191,7 +191,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("Another Linchpin setup is running.")
-        if (SETUP / ".restore-incomplete").exists():
+        guard = Path("/instance/restore-guard")
+        if (SETUP / ".restore-incomplete").exists() or (guard / ".restore-incomplete").exists():
             sys.exit("A restore or a move of data did not finish. Run that command again.")
         try:
             guide()

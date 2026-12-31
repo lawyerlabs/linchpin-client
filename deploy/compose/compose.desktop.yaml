@@ -56,7 +56,69 @@ x-health: &health
   timeout: 3s
   retries: 12
 
+# Restore needs the network holder, but restored programs must wait until extraction is durable.
+x-restore-entrypoint: &restore-entrypoint
+  - /bin/sh
+  - -ec
+  - |
+    if [ ! -x /instance/restore-guard ]; then
+      echo "Cannot read the Linchpin restore status." >&2
+      exit 1
+    fi
+    exec 9</instance/restore-guard
+    if ! flock -sn 9; then
+      echo "Linchpin recovery or offline backup is running. Wait for it to finish." >&2
+      exit 1
+    fi
+    if [ -e /instance/restore-guard/.restore-incomplete ] || [ -L /instance/restore-guard/.restore-incomplete ]; then
+      echo "A restore or a move of data did not finish. Run that command again." >&2
+      exit 1
+    fi
+    previous=
+    if [ -r /instance/restore-guard/ready ]; then
+      read -r previous </instance/restore-guard/ready || previous=
+    fi
+    for attempt in 1 2 3 4 5 6 7 8; do
+      if [ -e /instance/restore-guard/.restore-incomplete ] || [ -L /instance/restore-guard/.restore-incomplete ]; then
+        break
+      fi
+      if [ -r /instance/restore-guard/ready ] &&
+         read -r current </instance/restore-guard/ready &&
+         [ -n "$$current" ] && [ "$$current" != "$$previous" ]; then
+        case "$$1" in
+          /opt/linchpin/bin/linchpin-app|/opt/linchpin/bin/auth-server)
+            executable=$$1
+            shift
+            exec "$$executable" --recovery-guard /instance/restore-guard "$$@" 9<&-
+            ;;
+        esac
+        exec "$$@"
+      fi
+      sleep 1
+    done
+    echo "Linchpin could not verify that recovery is complete. Check docker compose logs guard-init." >&2
+    exit 1
+  - restore-guard
+
+x-recovery-check: &recovery-check
+  guard-init:
+    condition: service_started
+
 services:
+  # The backup helper checks the private legacy marker and refreshes the public readiness token.
+  guard-init:
+    <<: *backup
+    profiles: []
+    network_mode: none
+    cap_add: [DAC_OVERRIDE]
+    logging: {driver: local}
+    restart: unless-stopped
+    command: [watch-guard]
+    volumes:
+      - ./compose.yaml:/stack.yaml:ro
+      - ./data/setup-data:/data/setup-data:ro
+      - ./data/restore-guard:/data/restore-guard
+
   # Holds the network that the staff device and the programs share. It does nothing else, so it
   # does not restart. If the staff device held this network, its restart would leave the programs
   # on the old one, and staff could not open Linchpin.
@@ -82,10 +144,14 @@ services:
   edge: !override
     <<: *tailscale
     network_mode: service:net
+    depends_on: *recovery-check
+    entrypoint: *restore-entrypoint
+    command: [/usr/local/bin/containerboot]
     environment:
       <<: *tailscale-environment
       TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}
     volumes:
+      - ./data/restore-guard:/instance/restore-guard:ro
       - ./data/tailnet-state:/var/lib/tailscale
       - staff-socket:/run/linchpin-tailscale
       - ./serve.json:/etc/linchpin/serve.json:ro
@@ -95,10 +161,14 @@ services:
   share-edge:
     <<: *tailscale
     hostname: ${TS_HOSTNAME:?set TS_HOSTNAME}-share
+    depends_on: *recovery-check
+    entrypoint: *restore-entrypoint
+    command: [/usr/local/bin/containerboot]
     environment:
       <<: *tailscale-environment
       TS_HOSTNAME: ${TS_HOSTNAME:?set TS_HOSTNAME}-share
     volumes:
+      - ./data/restore-guard:/instance/restore-guard:ro
       - ./data/share-tailnet-state:/var/lib/tailscale
       - share-socket:/run/linchpin-tailscale
       - ./share-serve.json:/etc/linchpin/serve.json:ro
@@ -117,7 +187,9 @@ services:
       SSL_CERT_FILE: /instance/config/ca.pem
       RECIPIENT_ADDRESS: ${SHARE_NETWORK:-10.197.7}.2
       PUBLIC_DEVICE_ADDRESS: ${SHARE_NETWORK:-10.197.7}.3
-    entrypoint:
+    depends_on: *recovery-check
+    entrypoint: *restore-entrypoint
+    command:
       - /bin/sh
       - -c
       - |
@@ -131,6 +203,7 @@ services:
           --sender-management-config /instance/config/senders.json \
           --staff-config /instance/config/staff.json
     volumes:
+      - ./data/restore-guard:/instance/restore-guard:ro
       - ./data/share-config:/instance/config:ro
       - ./data/share-state:/instance/share-state
     healthcheck:
@@ -161,7 +234,11 @@ services:
     healthcheck:
       <<: *health
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8080 && </dev/tcp/127.0.0.2/8443"]
+    depends_on: *recovery-check
+    entrypoint: *restore-entrypoint
+    command: [/opt/linchpin/bin/auth-server, serve, --config, /instance/config/auth.json, --admission]
     volumes: !override
+      - ./data/restore-guard:/instance/restore-guard:ro
       - ./data/auth-config:/instance/config:ro
       # Only Auth can change the mail setting.
       - ./data/mail-config:/instance/mail
@@ -181,7 +258,11 @@ services:
       LINCHPIN_SIGN_TERMS_URL: ${LINCHPIN_SIGN_TERMS_URL:-}
       LINCHPIN_SIGN_PRIVACY_URL: ${LINCHPIN_SIGN_PRIVACY_URL:-}
       LINCHPIN_SIGN_TERMS_VERSION: ${LINCHPIN_SIGN_TERMS_VERSION:-}
+    depends_on: *recovery-check
+    entrypoint: *restore-entrypoint
+    command: [/opt/linchpin/bin/linchpin-app, --config, /instance/config/app.json]
     volumes: !override
+      - ./data/restore-guard:/instance/restore-guard:ro
       - ./data/app-config:/instance/config:ro
       - ./data/mail-config:/instance/mail:ro
       - ./data/app-state:/instance/app-state
@@ -194,12 +275,14 @@ services:
     <<: *share
     image: ${LINCHPIN_RELEASE_PLUGINS_IMAGE:-${LINCHPIN_IMAGE}}
     pull_policy: ${LINCHPIN_PULL_POLICY:-never}
-    entrypoint: [/opt/linchpin/bin/linchpin-plugins-service]
-    command: [/instance/config/plugins.json]
+    depends_on: *recovery-check
+    entrypoint: *restore-entrypoint
+    command: [/opt/linchpin/bin/linchpin-plugins-service, /instance/config/plugins.json]
     healthcheck:
       <<: *health
       test: [CMD, bash, -c, "</dev/tcp/127.0.0.2/8784"]
     volumes:
+      - ./data/restore-guard:/instance/restore-guard:ro
       - ./data/plugins-config:/instance/config:ro
       - ./data/plugins-state:/instance/state
       # The key of the saved plugin keys. It is never in a backup.
@@ -319,7 +402,8 @@ services:
       no_proxy:
       # "off" skips the download of the speech model. The rehearsals use it.
       LINCHPIN_MODEL_DOWNLOAD:
-    entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
+    entrypoint: *restore-entrypoint
+    command: [/usr/bin/python3, /instance/desktop-setup.py]
     volumes: !override
       - ./bootstrap.sh:/instance/bootstrap.sh:ro
       - ./desktop-setup.py:/instance/desktop-setup.py:ro
@@ -341,12 +425,17 @@ services:
       - ./data/app-downloads:/instance/app-downloads
       - ./data/app-status:/instance/app-status
       - ./data/setup-data:/instance/setup
+      - ./data/restore-guard:/instance/restore-guard:ro
       - staff-socket:/run/linchpin-tailscale:ro
       - share-socket:/run/linchpin-share-tailscale:ro
 
   admin-link:
     image: ${LINCHPIN_RELEASE_AUTH_IMAGE:-${LINCHPIN_IMAGE}}
+    depends_on: *recovery-check
+    entrypoint: *restore-entrypoint
+    command: [/opt/linchpin/bin/auth-server, bootstrap-link, --config, /instance/config/auth.json]
     volumes: !override
+      - ./data/restore-guard:/instance/restore-guard:ro
       - ./data/auth-config:/instance/config:ro
       - ./data/mail-config:/instance/mail:ro
       - ./data/auth-state:/instance/state
@@ -359,6 +448,7 @@ services:
       - ./compose.yaml:/stack.yaml:ro
       - ./backups:/backups
       - ./data/setup-data:/data/setup-data
+      - ./data/restore-guard:/data/restore-guard
       - ./data/auth-state:/data/auth-state:ro
       - ./data/mail-config:/data/mail-config:ro
       - ./data/auth-config:/data/auth-config:ro
@@ -384,6 +474,7 @@ services:
       - ./compose.yaml:/stack.yaml:ro
       - ./backups:/backups:ro
       - ./data/setup-data:/data/setup-data
+      - ./data/restore-guard:/data/restore-guard
       - ./data/auth-state:/data/auth-state
       - ./data/mail-config:/data/mail-config
       - ./data/auth-config:/data/auth-config
