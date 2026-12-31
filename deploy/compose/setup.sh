@@ -123,6 +123,9 @@ if [ -n "$release" ]; then
         stop 'Run signed setup without shell overrides for Linchpin or Compose. Set firm options in .env.'
     fi
     ./linchpin-stack show release.json || stop 'The release could not be verified.'
+    retry="sh setup.sh --signed $release"
+else
+    retry='sh setup.sh'
 fi
 
 # A variable of the terminal would replace the value in .env.
@@ -155,7 +158,7 @@ if [ -n "$release" ]; then
     ./linchpin-stack prepare . release.json --approve "$release"
 fi
 docker compose run --rm -e LINCHPIN_SETUP_SCRIPT=on init || stop 'Setup did not finish, and this script did not start Linchpin. Read the message above.
-Then run this script again: sh setup.sh'
+'"Then run this script again: $retry"
 echo
 if [ -n "$release" ]; then
     ./linchpin-stack install . release.json --approve "$release"
