@@ -55,6 +55,7 @@ type stack struct {
 
 // captureDataDir is data/app-state/capture as the app sees it.
 const captureDataDir = "/instance/app-state/capture"
+const signStateDir = "/instance/app-state"
 
 func main() {
 	in := bufio.NewReader(os.Stdin)
@@ -221,7 +222,8 @@ func inUse(path string) (bool, error) {
 func (s *stack) locks() []string {
 	paths := []string{filepath.Join(s.data, "setup-data", setupLock), filepath.Join(s.data, "auth-state"),
 		// Capture locks this file while it can write.
-		filepath.Join(s.data, "app-state", captureLock)}
+		filepath.Join(s.data, "app-state", captureLock),
+		filepath.Join(s.data, "app-state", "lock")}
 	if s.earlier != "" {
 		paths = append(paths, filepath.Join(s.earlier, "setup-data", setupLock), filepath.Join(s.earlier, "auth-state"),
 			// The app locks this file while it runs.
@@ -235,8 +237,8 @@ func (s *stack) exists(name string) bool {
 	return err == nil
 }
 
-// checkCapture refuses a stack whose backup would miss recordings, or have recordings that nothing opens.
-func (s *stack) checkCapture() error {
+// checkAppState refuses a backup that would omit app state or leave recordings unreadable.
+func (s *stack) checkAppState() error {
 	config, err := os.ReadFile(filepath.Join(s.data, "app-config/app.json"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -246,9 +248,16 @@ func (s *stack) checkCapture() error {
 			Capture *struct {
 				DataDir string `json:"data_dir"`
 			} `json:"capture"`
+			Sign *struct {
+				StateDir string `json:"state_dir"`
+			} `json:"sign"`
 		}
 		if err = json.Unmarshal(config, &app); err != nil {
 			return fmt.Errorf("data/app-config/app.json: %w", err)
+		}
+		if app.Sign != nil && app.Sign.StateDir != signStateDir {
+			return errors.New("no backup was made: in data/app-config/app.json, sign.state_dir is not " + signStateDir +
+				". The backup would not include the Sign drafts and records")
 		}
 		if app.Capture != nil && app.Capture.DataDir != captureDataDir {
 			return errors.New("no backup was made: in data/app-config/app.json, capture.data_dir is not " + captureDataDir +
@@ -362,12 +371,8 @@ func (s *stack) create() error {
 	if err = s.checkVaultKey(); err != nil {
 		return err
 	}
-	if err = s.checkCapture(); err != nil {
+	if err = s.checkAppState(); err != nil {
 		return err
-	}
-	// Without the key, nobody could read the records after a restore.
-	if s.exists("app-state/"+records) && !s.exists("app-state/draft.key") {
-		return errors.New("no backup was made: data/app-state/draft.key is missing, and it opens the filed Sign records")
 	}
 	line, err := os.ReadFile(filepath.Join(s.data, recipientFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -389,7 +394,7 @@ func (s *stack) create() error {
 	}
 	fmt.Fprintf(s.out, "\nThe backup is complete, and Linchpin read it back to check it:\n  backups/%s\n\n"+
 		"Copy this file to another computer or drive. It cannot help you if this computer is lost.\n"+
-		"It does not include Sign drafts, Sign requests that are not filed yet, or the key that opens\nthe saved plugin keys.\n\nStart Linchpin again:\n  docker compose up -d\n", name)
+		"It includes Sign drafts, outstanding requests and filed records. The key that opens\nthe saved plugin keys is separate.\n\nStart Linchpin again:\n  docker compose up -d\n", name)
 	return nil
 }
 
@@ -547,6 +552,8 @@ func (s *stack) open(name string) (*os.File, *age.X25519Identity, manifest, cont
 	return file, identity, m, found, nil
 }
 
+const noSignDrafts = "This backup is from before backups included Sign drafts, outstanding requests and registration state."
+
 const noCapture = "This backup is from before backups included Capture. It holds no recordings or transcripts."
 
 // captureSummary says what a backup has of Capture.
@@ -578,6 +585,9 @@ func (s *stack) check(name string) error {
 	defer file.Close()
 	fmt.Fprintf(s.out, "\nThis key opens the backup, and the backup is complete.\nMade: %s\nTailscale name: %s\n%s\n",
 		m.Created, m.Hostname, captureSummary(m.Version, found))
+	if m.Version < signRecoveryVersion {
+		fmt.Fprintln(s.out, noSignDrafts)
+	}
 	return nil
 }
 
@@ -659,6 +669,9 @@ func (s *stack) restore(name string) error {
 	fmt.Fprintf(s.out, "\nThe backup is complete. It was made on %s.\n", m.Created)
 	if m.Version < captureVersion {
 		fmt.Fprintf(s.out, "\nWARNING: %s\nTo use Capture after the restore, run setup before you start Linchpin:\n  docker compose run --rm init\n", noCapture)
+	}
+	if m.Version < signRecoveryVersion {
+		fmt.Fprintf(s.out, "\nWARNING: %s\n", noSignDrafts)
 	}
 	if m.Image != s.image {
 		fmt.Fprintf(s.out, "\nWARNING: Another version of Linchpin made it:\n  backup: %s\n  here:   %s\n"+

@@ -112,6 +112,9 @@ func writeAs(t *testing.T, source *stack, version int) (key string) {
 func TestABackupFromBeforeCaptureWarnsAndDestroysNothing(t *testing.T) {
 	source, _ := newStack(t, t.TempDir())
 	useStack(t, source)
+	if err := os.RemoveAll(filepath.Join(source.data, "app-state/drafts")); err != nil {
+		t.Fatal(err)
+	}
 	key := writeAs(t, source, 5)
 
 	// An installation with recordings keeps them.
@@ -132,6 +135,7 @@ func TestABackupFromBeforeCaptureWarnsAndDestroysNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	said(t, target, noCapture)
+	said(t, target, noSignDrafts)
 	target.out.(interface{ Reset() }).Reset()
 	target.in = bufio.NewReader(strings.NewReader("no\n"))
 	before = tree(t, target.data)
@@ -146,6 +150,9 @@ func TestABackupFromBeforeCaptureWarnsAndDestroysNothing(t *testing.T) {
 	target.in = bufio.NewReader(strings.NewReader("yes\n"))
 	if err := target.run([]string{"restore"}); err != nil {
 		t.Fatal(err)
+	}
+	if !target.exists(record+"signed.bin") || target.exists("app-state/drafts") {
+		t.Fatal("the earlier backup should restore filed Sign records only")
 	}
 }
 

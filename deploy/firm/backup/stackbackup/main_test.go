@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -63,8 +64,9 @@ func useStack(t *testing.T, s *stack) {
 	put(t, s, "auth-state/auth.db", "people", 0o600)
 	put(t, s, "app-state/firm-settings.bin", "firm", 0o600)
 	put(t, s, "app-state/firm.key", "firm key", 0o600)
-	put(t, s, "app-state/draft.key", "draft key", 0o600)
+	put(t, s, "app-state/draft.key", strings.Repeat("s", 32), 0o600)
 	put(t, s, "app-state/drafts/one.bin", "draft", 0o600)
+	put(t, s, "app-state/drafts/.tmp-interrupted", "incomplete draft write", 0o600)
 	put(t, s, "app-state/lock", "", 0o600)
 	for _, name := range []string{"meta.bin", "signed.bin", "certificate.bin", "audit-log.bin"} {
 		put(t, s, record+name, "sealed "+name, 0o600)
@@ -167,7 +169,7 @@ func archivePath(t *testing.T, s *stack) string {
 	return path
 }
 
-func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
+func TestRestoreGivesTheSameStackIncludingSignDrafts(t *testing.T) {
 	source, key := backedUp(t)
 	sealed, err := os.ReadFile(archivePath(t, source))
 	if err != nil {
@@ -190,7 +192,7 @@ func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
 		t.Fatal(err)
 	}
 	want, got := tree(t, source.data), tree(t, target.data)
-	for _, name := range []string{"app-state/drafts", "app-state/drafts/one.bin", "app-state/lock", "setup-data/.install.lock"} {
+	for _, name := range []string{"app-state/drafts/.tmp-interrupted", "app-state/lock", "setup-data/.install.lock"} {
 		if _, ok := want[name]; !ok {
 			t.Fatalf("the source has no %s", name)
 		}
@@ -256,6 +258,20 @@ func TestBackupRefusesIncompleteDraft(t *testing.T) {
 		}
 		fails(t, s.run([]string{"create"}), "Draft")
 	}
+}
+
+func TestBackupRefusesRunningSignStore(t *testing.T) {
+	source, _ := newStack(t, t.TempDir())
+	useStack(t, source)
+	file, err := os.Open(filepath.Join(source.data, "app-state/lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, source.run([]string{"create"}), "Linchpin is running")
 }
 
 func TestBackupRefusesRunningDraftStore(t *testing.T) {
@@ -575,6 +591,29 @@ func TestBackupFailsWithoutReadableRecords(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "app-state/draft.key is missing"},
+		"drafts alone without key": {func(t *testing.T, s *stack) {
+			if err := errors.Join(os.RemoveAll(filepath.Join(s.data, "app-state/records")),
+				os.Remove(filepath.Join(s.data, "app-state/draft.key"))); err != nil {
+				t.Fatal(err)
+			}
+		}, "app-state/draft.key is missing"},
+		"invalid key size": {func(t *testing.T, s *stack) {
+			put(t, s, "app-state/draft.key", "short", 0o600)
+		}, "invalid app-state/draft.key"},
+		"invalid key permissions": {func(t *testing.T, s *stack) {
+			if err := os.Chmod(filepath.Join(s.data, "app-state/draft.key"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "invalid app-state/draft.key"},
+		"insecure registration note": {func(t *testing.T, s *stack) {
+			put(t, s, "app-state/registration.json", `{"email":"synthetic@example.test"}`, 0o644)
+		}, "invalid app-state/registration.json"},
+		"invalid registration marker": {func(t *testing.T, s *stack) {
+			put(t, s, "app-state/sign-registration-required", "unexpected content", 0o644)
+		}, "invalid app-state/sign-registration-required"},
+		"custom Sign directory": {func(t *testing.T, s *stack) {
+			put(t, s, "app-config/app.json", `{"sign":{"state_dir":"/other/sign"}}`, 0o600)
+		}, "sign.state_dir is not"},
 		"unreadable record": {func(t *testing.T, s *stack) {
 			if os.Geteuid() == 0 {
 				t.Skip("root can read each file")
@@ -626,7 +665,6 @@ func TestRefusesHostileArchives(t *testing.T) {
 		"link":           {Typeflag: tar.TypeSymlink, Name: "auth-state/link", Linkname: "/etc", Mode: 0o600},
 		"setuid":         {Typeflag: tar.TypeReg, Name: "auth-state/tool", Mode: 0o4755},
 		"twice":          folder,
-		"sign draft":     {Typeflag: tar.TypeDir, Name: "app-state/drafts/", Mode: 0o700},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var sealed bytes.Buffer
@@ -698,5 +736,115 @@ func TestOptionalDraftRestore(t *testing.T) {
 				t.Errorf("changed %s", name)
 			}
 		}
+	}
+}
+
+func TestRestoreChecksSignStateBeforeWriting(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version int
+		keySize int64
+		want    string
+	}{
+		{"missing key", 6, 0, "draft.key is missing"},
+		{"short key", 6, 31, "invalid app-state/draft.key"},
+		{"draft in earlier format", 5, 32, "not permitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, _ := newStack(t, t.TempDir())
+			key, err := age.GenerateX25519Identity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.secret = func(string) (string, error) { return key.String(), nil }
+			file, err := os.Create(filepath.Join(target.backups, "sign.age"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sealed, err := age.Encrypt(file, key.Recipient())
+			if err != nil {
+				t.Fatal(err)
+			}
+			archive := tar.NewWriter(sealed)
+			head, err := json.Marshal(manifest{Format: format, Version: tc.version, Hostname: host, Image: target.image})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(header tar.Header, data string) {
+				t.Helper()
+				if err := archive.WriteHeader(&header); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.WriteString(archive, data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tar.Header{Name: manifestName, Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(head))}, string(head))
+			for _, volume := range volumes {
+				write(tar.Header{Name: volume + "/", Typeflag: tar.TypeDir, Mode: 0o700}, "")
+			}
+			write(tar.Header{Name: "app-state/drafts/", Typeflag: tar.TypeDir, Mode: 0o700}, "")
+			write(tar.Header{Name: "app-state/drafts/one.bin", Typeflag: tar.TypeReg, Mode: 0o600, Size: 1}, "x")
+			if tc.keySize != 0 {
+				write(tar.Header{Name: "app-state/draft.key", Typeflag: tar.TypeReg, Mode: 0o600, Size: tc.keySize},
+					strings.Repeat("s", int(tc.keySize)))
+			}
+			if err := errors.Join(archive.Close(), sealed.Close(), file.Close()); err != nil {
+				t.Fatal(err)
+			}
+			fails(t, target.run([]string{"restore", "sign.age"}), tc.want)
+			if target.exists("app-state/drafts") || target.exists("setup-data/"+marker) {
+				t.Fatal("invalid archive altered the target")
+			}
+		})
+	}
+}
+
+func TestRestorePreservesSignRegistrationAndDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		required     bool
+		registration string
+	}{
+		{name: "fresh unregistered", required: true},
+		{name: "pending registration", required: true, registration: `{"email":"synthetic@example.test","ready_once":false}`},
+		{name: "manually connected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, out := newStack(t, t.TempDir())
+			useStack(t, source)
+			if tc.required {
+				put(t, source, "app-state/"+signRegistrationRequired, "", 0o644)
+			}
+			if tc.registration != "" {
+				put(t, source, "app-state/"+signRegistration, tc.registration, 0o600)
+			}
+			const deployment = `{"deployment_id":"f8c4e0c4-12d3-4d95-ab64-a9d0be90df81"}`
+			put(t, source, "setup-data/deployment.json", deployment, 0o600)
+			put(t, source, "app-config/licence.credential", "synthetic licence credential", 0o600)
+			put(t, source, "app-config/app.json", `{"sign":{"state_dir":"/instance/app-state","firm_origin":"https://sign.example.test"}}`, 0o600)
+			if err := source.run([]string{"create"}); err != nil {
+				t.Fatal(err)
+			}
+			key := regexp.MustCompile(`AGE-SECRET-KEY-1[A-Z0-9]+`).FindString(out.String())
+			target := restoreTarget(t, source, key)
+			if err := target.run([]string{"restore"}); err != nil {
+				t.Fatal(err)
+			}
+			want, got := tree(t, source.data), tree(t, target.data)
+			for _, name := range []string{"app-state/" + signRegistrationRequired, "app-state/" + signRegistration,
+				"setup-data/deployment.json", "app-config/licence.credential", "app-config/app.json"} {
+				if got[name] != want[name] {
+					t.Errorf("%s changed during restore", name)
+				}
+			}
+			sealed, err := os.ReadFile(archivePath(t, source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(sealed, []byte("synthetic@example.test")) || bytes.Contains(sealed, []byte("synthetic licence credential")) {
+				t.Fatal("registration data is visible in the encrypted archive")
+			}
+		})
 	}
 }

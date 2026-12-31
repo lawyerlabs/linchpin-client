@@ -164,7 +164,7 @@ func (s *stack) sync(name string) error {
 	return errors.Join(folder.Sync(), folder.Close())
 }
 
-// all includes each file, also the Sign drafts that a backup leaves out.
+// all includes each file in the earlier installation.
 func all(volume, name string) bool {
 	return !(volume == "setup-data" && (name == marker || name == setupLock))
 }
