@@ -282,7 +282,7 @@ mod tests {
             flow.send_started();
             flow.observed(code);
             assert!(flow.editable());
-            assert_eq!(flow.saved.as_ref().unwrap().revision, "revision");
+            assert_eq!(flow.saved.as_ref().map(|saved| saved.revision.as_str()), Some("revision"));
         }
     }
 

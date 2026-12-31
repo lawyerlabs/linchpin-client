@@ -253,6 +253,7 @@ fn checklist(
     )
 }
 
+#[cfg(any(test, feature = "catalog"))]
 pub(super) fn sign_mockup(code_pending: bool, text: &str, target: &str) -> String {
     let progress = Progress { firm: Status::Done, email: Status::Done, people: Status::Done, sharing: Status::Done };
     let signing = Step {
