@@ -87,8 +87,9 @@ x-restore-entrypoint: &restore-entrypoint
          [ -n "$$current" ] && [ "$$current" != "$$previous" ]; then
         case "$$1" in
           /opt/linchpin/bin/linchpin-app|/opt/linchpin/bin/auth-server)
-            export LINCHPIN_RECOVERY_GUARD=/instance/restore-guard
-            exec "$$@" 9<&-
+            executable=$$1
+            shift
+            exec "$$executable" --recovery-guard /instance/restore-guard "$$@" 9<&-
             ;;
         esac
         exec "$$@"

@@ -180,8 +180,18 @@ pub struct RecoveryGuard {
 }
 
 impl RecoveryGuard {
-    pub fn open() -> Result<Option<Self>, StoreError> {
-        std::env::var_os("LINCHPIN_RECOVERY_GUARD").map(|path| Self::at(Path::new(&path))).transpose()
+    /// Consume the guard arguments inserted by the desktop launcher. Older
+    /// binaries reject the leading option before opening their configuration.
+    pub fn for_args(args: &[std::ffi::OsString]) -> Result<(Option<Self>, &[std::ffi::OsString]), StoreError> {
+        if !args.first().is_some_and(|argument| argument == "--recovery-guard") {
+            return Ok((None, args));
+        }
+        let (path, rest) = args[1..].split_first().ok_or_else(|| StoreError::Io("missing recovery guard path".into()))?;
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return Err(StoreError::Io("recovery guard must have an absolute path".into()));
+        }
+        Ok((Some(Self::at(path)?), rest))
     }
 
     fn at(path: &Path) -> Result<Self, StoreError> {
@@ -436,7 +446,11 @@ mod tests {
         assert!(RecoveryGuard::at(&path).is_err());
         std::fs::remove_file(path.join(".restore-incomplete")).unwrap();
 
-        let service = RecoveryGuard::at(&path).unwrap();
+        let args = ["--recovery-guard".into(), path.clone().into_os_string(), "--config".into(), "app.json".into()];
+        let (service, remaining) = RecoveryGuard::for_args(&args).unwrap();
+        assert_eq!(remaining, &args[2..]);
+        assert!(RecoveryGuard::for_args(&args[..1]).is_err());
+        let service = service.unwrap();
         assert!(service.marker_present("sign-mail-paused").unwrap());
         assert!(matches!(writer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
         let child = std::process::Command::new("/bin/sh")
