@@ -2495,7 +2495,7 @@ mod sign_relay {
         fail_destination: Mutex<bool>,
         /// Accept each POST, with evidence that matches its request.
         accept: Mutex<bool>,
-        form_refusal_matching_hash: Mutex<Option<bool>>,
+        pdf_refusal: Mutex<Option<(&'static str, bool)>>,
     }
 
     impl FirmForward for Firm {
@@ -2504,13 +2504,19 @@ mod sign_relay {
         }
         fn send(&self, request: FirmRequest<'_>) -> Result<Reply, FirmError> {
             self.calls.lock().unwrap().push((request.method, request.submission_id.into(), request.user_id.into(), request.body.to_vec()));
-            if let Some(matching) = *self.form_refusal_matching_hash.lock().unwrap() {
-                let hash = if matching { linchpin_app::firm_sign::sha256_hex(request.body) } else { "00".repeat(32) };
+            if let Some((reason, matching)) = *self.pdf_refusal.lock().unwrap() {
+                let history = self.calls.lock().unwrap();
+                let sent =
+                    history.iter().rev().find(|(method, id, _, _)| *method == linchpin_app::firm_sign::Method::Post && id == request.submission_id);
+                let hash = match sent {
+                    Some((_, _, _, bytes)) if matching => linchpin_app::firm_sign::sha256_hex(bytes),
+                    _ => "00".repeat(32),
+                };
                 let body = serde_json::json!({
                     "request_id": request.submission_id,
                     "snapshot_sha256": hash,
                     "status": "rejected",
-                    "reason": "unsupported_pdf_form",
+                    "reason": reason,
                 });
                 return Ok(Reply { status: 400, body: body.to_string().into_bytes() });
             }
@@ -2568,7 +2574,7 @@ mod sign_relay {
             name: "Synthetic Destination".into(),
             fail_destination: Mutex::new(false),
             accept: Mutex::new(false),
-            form_refusal_matching_hash: Mutex::new(None),
+            pdf_refusal: Mutex::new(None),
         });
         let sign = SignState {
             exchange: auth.clone(),
@@ -2973,18 +2979,33 @@ mod sign_relay {
     }
 
     #[tokio::test]
-    async fn sign_form_rejection_requires_matching_identity_and_preserves_the_pdf() {
-        for matching in [true, false] {
+    async fn sign_pdf_rejection_requires_matching_identity_and_preserves_the_pdf() {
+        for (reason, later, matching) in [
+            ("unsupported_pdf_form", false, true),
+            ("unsupported_pdf_form", false, false),
+            ("signed_pdf", false, true),
+            ("signed_pdf", true, true),
+            ("signed_pdf", true, false),
+        ] {
             let dir = sign_drafts::Dir::new();
             let (app, _, firm) = mount(Err(FirmError::Unknown), &dir);
             let (id, confirm) = saved(&app).await;
             let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().clone();
             let original = store.read(&id).unwrap().pdf;
-            *firm.form_refusal_matching_hash.lock().unwrap() = Some(matching);
-            let (status, body) = send(app, draft_call("POST", &format!("/{id}/send"), confirm)).await;
+            let path = format!("/{id}/send");
+            let (status, body) = if later {
+                let (status, body) = send(app.clone(), draft_call("POST", &path, confirm)).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{body}");
+                assert!(body.contains("outcome_unknown"));
+                *firm.pdf_refusal.lock().unwrap() = Some((reason, matching));
+                send(app, draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await
+            } else {
+                *firm.pdf_refusal.lock().unwrap() = Some((reason, matching));
+                send(app, draft_call("POST", &path, confirm)).await
+            };
             if matching {
                 assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-                assert!(body.contains("unsupported_pdf_form"));
+                assert!(body.contains(reason));
             } else {
                 assert_eq!(status, StatusCode::CONFLICT);
                 assert!(body.contains("outcome_unknown"));

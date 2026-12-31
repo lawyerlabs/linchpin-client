@@ -186,6 +186,7 @@ pub fn status_code(http: u16, value: &serde_json::Value) -> Option<&str> {
         matches!(code, "draft" | "not_sent" | "send_accepted" | "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled")
     } else {
         matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown")
+            || (http == 422 && matches!(code, "unsupported_pdf_form" | "signed_pdf"))
     };
     valid.then_some(code)
 }
@@ -269,6 +270,21 @@ pub fn mail_state(http: u16, value: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_or_interactive_pdf_refusal_keeps_the_saved_revision_editable() {
+        for code in ["signed_pdf", "unsupported_pdf_form"] {
+            let reply = serde_json::json!({"error": code});
+            assert_eq!(send_code(422, &reply), Some(code));
+            assert_eq!(status_code(422, &reply), Some(code));
+            let mut flow = Flow::default();
+            flow.saved("draft".into(), "revision".into(), "draft".into());
+            flow.send_started();
+            flow.observed(code);
+            assert!(flow.editable());
+            assert_eq!(flow.saved.as_ref().unwrap().revision, "revision");
+        }
+    }
 
     #[test]
     fn review_is_bound_to_saved_revision_and_destination_and_edits_invalidate() {

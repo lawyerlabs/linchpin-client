@@ -17,6 +17,10 @@ pub const MAX_WIDTH_PX: u32 = 2048;
 /// Maximum number of rendered pages held in the LRU cache per open document.
 pub const CACHE_CAPACITY: usize = 4;
 
+/// Guidance for Sign's local and hosted interactive-form refusals.
+pub const UNSUPPORTED_FORM_MESSAGE: &str =
+    "This PDF has interactive form fields. Use a PDF copy with the completed values visible on the page and no interactive fields.";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenderError {
     Encrypted,
@@ -34,9 +38,7 @@ impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Encrypted => "This PDF is encrypted. Remove the password and choose it again.",
-            Self::UnsupportedForm => {
-                "This PDF has interactive form fields. Use a PDF copy with the completed values visible on the page and no interactive fields."
-            }
+            Self::UnsupportedForm => UNSUPPORTED_FORM_MESSAGE,
             Self::Unreadable => "This PDF could not be read.",
             Self::TooLarge => "This PDF is too large to open here.",
             Self::NoPages => "This PDF has no pages.",

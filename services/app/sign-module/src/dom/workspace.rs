@@ -760,9 +760,7 @@ impl Workspace {
         self.seal_acknowledged.set(false);
         self.reviewed.set_hidden(true);
         self.busy(false);
-        if code.as_deref() == Some("unsupported_pdf_form") {
-            self.page.say(&linchpin_pdf_pages::render::RenderError::UnsupportedForm.to_string());
-        } else if code.as_deref() == Some("allowance_exhausted") {
+        if code.as_deref() == Some("allowance_exhausted") {
             let renewal = result.as_ref().ok().and_then(|(_, value)| value.get("resets_at")?.as_i64()).map(local_time);
             self.page.say(&crate::flow::allowance_message(renewal.as_deref()));
         } else {
@@ -947,6 +945,7 @@ fn status_message(code: &str) -> &'static str {
         }
         "sending_suspended" => "Nothing was sent. Sign is not ready. Ask your administrator.",
         "owner_required" => "Nothing was sent. Only the draft owner can send this request.",
+        "unsupported_pdf_form" => linchpin_pdf_pages::render::UNSUPPORTED_FORM_MESSAGE,
         "signed_pdf" => {
             "Nothing was sent. This PDF already contains a digital signature. Keep the signed copy and choose the unsigned original for a new request."
         }
