@@ -175,6 +175,14 @@ fn main() -> ExitCode {
 fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
+    let recovery_guard = match linchpin_sealed_store::RecoveryGuard::open() {
+        Ok(guard) => guard,
+        Err(error) => return fail(&format!("cannot take the recovery guard: {error}")),
+    };
+    let restore_mail_paused = match recovery_guard.as_ref().map(|guard| guard.marker_present("sign-mail-paused")).transpose() {
+        Ok(paused) => paused.unwrap_or(false),
+        Err(error) => return fail(&format!("cannot check the Sign mail pause: {error}")),
+    };
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let mut config_path: Option<PathBuf> = None;
     let mut i = 0;
@@ -306,7 +314,6 @@ fn serve() -> ExitCode {
             Err(msg) => return fail(&msg),
         }),
     };
-    let restore_mail_paused = std::env::var_os("LINCHPIN_SIGN_MAIL_RESTORE_PAUSED").is_some();
     let mail = match config.mail() {
         Ok(mail) => mail.map(Arc::new),
         Err(message) => return fail(message),

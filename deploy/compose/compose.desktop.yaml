@@ -85,9 +85,12 @@ x-restore-entrypoint: &restore-entrypoint
       if [ -r /instance/restore-guard/ready ] &&
          read -r current </instance/restore-guard/ready &&
          [ -n "$$current" ] && [ "$$current" != "$$previous" ]; then
-        if [ -e /instance/restore-guard/sign-mail-paused ] || [ -L /instance/restore-guard/sign-mail-paused ]; then
-          export LINCHPIN_SIGN_MAIL_RESTORE_PAUSED=1
-        fi
+        case "$$1" in
+          /opt/linchpin/bin/linchpin-app|/opt/linchpin/bin/auth-server)
+            export LINCHPIN_RECOVERY_GUARD=/instance/restore-guard
+            exec "$$@" 9<&-
+            ;;
+        esac
         exec "$$@"
       fi
       sleep 1

@@ -20,6 +20,13 @@ use std::time::Duration;
 const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server fresh-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server resume-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server serve --config FILE [--public-bind-override] [--admission]\n       auth-server check-config --config FILE\n       auth-server bootstrap-link --config FILE\n       auth-server recover-admin --config FILE\n       auth-server installation init --data-dir DIR\n       auth-server admission credential --data-dir DIR --audience NAME --product-installation-id ID --out FILE\n       auth-server admission revoke --data-dir DIR --credential-id ID";
 
 fn main() -> ExitCode {
+    let _recovery_guard = match linchpin_sealed_store::RecoveryGuard::open() {
+        Ok(guard) => guard,
+        Err(error) => {
+            eprintln!("Auth cannot take the recovery guard: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
         Some("bootstrap") => bootstrap(&args[1..], false),
