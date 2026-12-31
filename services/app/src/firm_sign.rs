@@ -461,6 +461,7 @@ pub fn settled(http_status: u16, status: Option<&str>, reason: Option<&str>) -> 
                 | "invalid_package"
                 | "not_canonical"
                 | "invalid_pdf"
+                | "unsupported_pdf_form"
                 | "pdf_hash_mismatch"
                 | "pdf_too_large"
                 | "destination_mismatch"

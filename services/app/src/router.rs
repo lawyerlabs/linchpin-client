@@ -86,6 +86,7 @@ mod research;
 mod search;
 mod share_sent;
 pub(crate) mod sign;
+mod signing;
 pub(crate) mod ui;
 
 /// Abstraction over session exchange so tests can inject a stub without
@@ -283,7 +284,7 @@ async fn registration_state(s: &AppState, user: &str) -> crate::sign_registratio
     let Some(sign) = &s.sign else { return SignState::NotRegistered };
     let mail_on = sign.mail_on().is_some();
     let Some(registration) = sign.registration.clone() else {
-        return if mail_on { SignState::Ready { email: None, allowance: None, change: None } } else { SignState::EmailNeeded { email: None } };
+        return if mail_on { SignState::Ready { email: None, allowance: None } } else { SignState::EmailNeeded { email: None } };
     };
     let user = user.to_owned();
     tokio::task::spawn_blocking(move || registration.state(&user, mail_on)).await.unwrap_or(SignState::Unavailable)
@@ -358,7 +359,8 @@ pub fn routes_with_assistant_admin(
         .route("/app/admin/firm/lawyer/remove", get(firm_details::remove_confirm).post(firm_details::remove).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/plan", get(admin_plan))
         .route("/app/admin/onboarding", get(onboarding::show))
-        .route("/app/admin/signing", get(admin_signing))
+        .route("/app/admin/signing", get(admin_signing).post(signing::submit).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/admin/signing/confirm", get(signing::confirm_action))
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
         .route("/app/admin/ai", get(ai::settings))
@@ -732,8 +734,11 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
     };
     let shell = Shell::read(&s).await.signed_in(&token);
     let main = match &s.sign {
-        Some(sign) if staff_sign_available(sign) => SIGN_WORKSPACE.replace("<!-- plugins -->", &plugin_pages::tools_entry(&shell, "sign", "Sign")),
-        _ => SIGN_UNAVAILABLE.to_owned(),
+        Some(sign) if staff_sign_available(sign) => SIGN_WORKSPACE
+            .replace("<!-- plugins -->", &plugin_pages::tools_entry(&shell, "sign", "Sign"))
+            .replace("<!-- seal notice -->", &Message::warn(signing::SEAL_NOTICE).to_string()),
+        Some(_) => format!("<h1>Request signatures</h1>{}", Message::info("Sign is not ready. Ask your administrator.")),
+        None => SIGN_UNAVAILABLE.to_owned(),
     };
     let response = page(StatusCode::OK, "Sign", "sign", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
@@ -1375,13 +1380,22 @@ async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Respons
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let (shell, _) = tokio::join!(Shell::read(&s), registration_state(&s, &user));
-    let shell = shell.signed_in(&token);
-    let (destination, destination_checked_at) = read_destination(&s, &headers).await;
-    let invite = read_firm_settings(&s).await;
-    let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
-    let main = format!("<h1>Signing</h1>{body}");
-    navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), &headers, &session_tag(&token))
+    signing_page(&s, &headers, &token, &user, None, false).await
+}
+
+async fn signing_page(s: &AppState, headers: &HeaderMap, token: &str, user: &str, error: Option<&str>, change: bool) -> Response {
+    let (shell, registration) = tokio::join!(Shell::read(s), registration_state(s, user));
+    let shell = shell.signed_in(token);
+    let (destination, destination_checked_at) = read_destination(s, headers).await;
+    let invite = read_firm_settings(s).await;
+    let registration = if s.sign.as_ref().and_then(|sign| sign.registration.as_ref()).is_some() {
+        signing::section(&registration, error, change)
+    } else {
+        String::new()
+    };
+    let body = sign_section_html(s, &destination, destination_checked_at, &invite);
+    let main = format!("<h1>Signing</h1>{registration}{body}");
+    navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), headers, &session_tag(token))
 }
 
 async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1956,7 +1970,10 @@ fn sign_section_html(
 ) -> String {
     let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
-            let invite = invite_html(invite, None, None);
+            let invite = format!(
+                "<details class=\"reveal\"><summary>Invitation email</summary>{}</details>",
+                invitation_editor(invite, None, None, Button::soft("Save invitation text"))
+            );
             return format!("<section class=\"card\"><p>Sign is not set up on this server.</p>{invite}</section>");
         }
         (_, DestinationStatus::NotPermitted) => ("Not permitted for this account.".to_owned(), "Unavailable"),
@@ -1969,7 +1986,10 @@ fn sign_section_html(
         Some(t) => format!(" Checked {}.", time_html(t)),
         None => String::new(),
     };
-    let invite = invite_html(invite, None, None);
+    let invite = format!(
+        "<details class=\"reveal\"><summary>Invitation email</summary>{}</details>",
+        invitation_editor(invite, None, None, Button::soft("Save invitation text"))
+    );
     format!(
         "<section class=\"card\">\
          <p>Linchpin sets the filing destination.</p>\
@@ -2055,7 +2075,7 @@ fn invitation_editor(
          <form method=\"post\" action=\"/app/admin/sign/invitation/reset\" data-guard>\
          <p>{reset_to_default}</p></form>\
          <h3 id=\"h-invite-preview\">Preview (synthetic values)</h3>\
-         <pre aria-labelledby=\"h-invite-preview\">{}</pre>",
+         <pre class=\"document-text\" aria-labelledby=\"h-invite-preview\">{}</pre>",
         html_escape(&preview),
         subject_field = field(
             "invite-subject",

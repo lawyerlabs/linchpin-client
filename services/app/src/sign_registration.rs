@@ -13,9 +13,27 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The terms and privacy wording that the administrator accepts.
-// PLACEHOLDER: the wording is not written yet. Change this with the wording.
-pub const TERMS_VERSION: &str = "placeholder-draft-1";
+/// Publication details supplied by the operator after approval.
+pub(crate) struct Policies {
+    pub terms: String,
+    pub privacy: String,
+    pub version: String,
+}
+
+impl Policies {
+    pub(crate) fn configured() -> Option<Self> {
+        let url = |name| {
+            let value = std::env::var(name).ok()?;
+            let parsed = value.parse::<axum::http::Uri>().ok()?;
+            (parsed.scheme_str() == Some("https") && parsed.authority().is_some_and(|a| !a.as_str().contains('@'))).then_some(value)
+        };
+        let version = std::env::var("LINCHPIN_SIGN_TERMS_VERSION").ok()?;
+        if version.is_empty() || version.len() > 32 || !version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+            return None;
+        }
+        Some(Self { terms: url("LINCHPIN_SIGN_TERMS_URL")?, privacy: url("LINCHPIN_SIGN_PRIVACY_URL")?, version })
+    }
+}
 
 const RECORD: &str = "registration.json";
 /// The contract allows one state request in this time.
@@ -111,6 +129,10 @@ pub enum SignState {
     CodeExpired {
         email: String,
     },
+    ConfirmChange {
+        email: String,
+        expired: bool,
+    },
     UnderReview {
         email: String,
         contact: Option<String>,
@@ -127,8 +149,6 @@ pub enum SignState {
         email: Option<String>,
         /// Absent for a firm that was connected by hand and whose service gives no count.
         allowance: Option<Allowance>,
-        /// A new address whose code is not typed yet.
-        change: Option<String>,
     },
     LimitReached {
         email: Option<String>,
@@ -162,7 +182,7 @@ impl SignState {
     pub fn step(&self) -> StepStatus {
         match self {
             Self::NotRegistered => StepStatus::NotSetUp,
-            Self::CheckEmail { .. } | Self::UnderReview { .. } => StepStatus::CheckStatus,
+            Self::CheckEmail { .. } | Self::ConfirmChange { .. } | Self::UnderReview { .. } => StepStatus::CheckStatus,
             Self::CodeExpired { .. }
             | Self::EmailNeeded { .. }
             | Self::SigningNotReady { .. }
@@ -210,7 +230,11 @@ impl Registrar {
         }
         let answer = self.hosted.register(email)?;
         let mut record = self.record().unwrap_or_default();
-        record.email = answer.email.clone().unwrap_or_else(|| email.to_owned());
+        if let Some(email) = &answer.email {
+            record.email.clone_from(email);
+        } else if answer.state != OpsState::Active || record.email.is_empty() {
+            record.email = email.to_owned();
+        }
         self.save(&record)?;
         self.remember(answer);
         Ok(())
@@ -232,10 +256,12 @@ impl Registrar {
             Err(error) => {
                 if error == CallError::CodeSpent {
                     let mut asked = self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some((_, Ok(answer))) = asked.as_mut()
-                        && answer.state == OpsState::Pending
-                    {
-                        answer.state = OpsState::Expired;
+                    if let Some((_, Ok(answer))) = asked.as_mut() {
+                        match answer.state {
+                            OpsState::Pending => answer.state = OpsState::Expired,
+                            OpsState::Active if answer.pending_email.is_some() => answer.expires_at = Some(0),
+                            _ => (),
+                        }
                     }
                 }
                 Err(error)
@@ -288,9 +314,9 @@ impl Registrar {
     fn connected_by_hand(&self, user: &str, mail_on: bool) -> SignState {
         match self.hosted.allowance(user) {
             Err(CallError::Denied) => SignState::NotRegistered,
-            Ok(allowance) if allowance.state != AccountState::Active || mail_on => counted(None, allowance, None),
+            Ok(allowance) if allowance.state != AccountState::Active || mail_on => counted(None, allowance),
             Ok(_) | Err(CallError::NotAvailable) if !mail_on => SignState::EmailNeeded { email: None },
-            Err(CallError::NotAvailable) => SignState::Ready { email: None, allowance: None, change: None },
+            Err(CallError::NotAvailable) => SignState::Ready { email: None, allowance: None },
             _ => SignState::Unavailable,
         }
     }
@@ -342,20 +368,24 @@ fn resolve(answer: Registration, saved: &str, mail_on: bool, allowance: impl FnO
         OpsState::Moved => SignState::Recovery { email, can_move: false },
         OpsState::Suspended | OpsState::Revoked => SignState::Suspended { email: Some(email), contact },
         OpsState::Unknown => SignState::Unavailable,
+        OpsState::Active if answer.pending_email.is_some() => SignState::ConfirmChange {
+            email: answer.pending_email.unwrap_or_default(),
+            expired: answer.expires_at.is_some_and(|at| u64::try_from(at).is_ok_and(|at| at <= crate::router::now_secs())),
+        },
         OpsState::Active => match allowance() {
             Ok(allowance) if allowance.state == AccountState::Active && !mail_on => SignState::EmailNeeded { email: Some(email) },
-            Ok(allowance) => counted(Some(email), allowance, answer.pending_email),
+            Ok(allowance) => counted(Some(email), allowance),
             Err(_) => SignState::SigningNotReady { email },
         },
     }
 }
 
-fn counted(email: Option<String>, allowance: Allowance, change: Option<String>) -> SignState {
+fn counted(email: Option<String>, allowance: Allowance) -> SignState {
     match allowance.state {
         AccountState::Suspended => SignState::Suspended { email, contact: None },
         AccountState::Deactivated => SignState::NotRegistered,
         AccountState::Active if allowance.remaining == Some(0) => SignState::LimitReached { email, allowance },
-        AccountState::Active => SignState::Ready { email, allowance: Some(allowance), change },
+        AccountState::Active => SignState::Ready { email, allowance: Some(allowance) },
     }
 }
 
@@ -371,6 +401,7 @@ pub struct HostedHttp {
     agent: ureq::Agent,
     ops: String,
     sign: String,
+    terms_version: Option<String>,
     deployment_id: String,
     credential: Arc<Credential>,
 }
@@ -392,6 +423,7 @@ impl HostedHttp {
             agent: config.into(),
             ops: ops_origin.trim_end_matches('/').to_owned(),
             sign: sign_origin.trim_end_matches('/').to_owned(),
+            terms_version: Policies::configured().map(|p| p.version),
             deployment_id,
             credential,
         })
@@ -409,7 +441,7 @@ impl HostedHttp {
             #[serde(skip_serializing_if = "Option::is_none")]
             code: Option<&'a str>,
         }
-        let terms_version = email.map(|_| TERMS_VERSION);
+        let terms_version = if email.is_some() { Some(self.terms_version.as_deref().ok_or(CallError::NotAvailable)?) } else { None };
         let body = Body { deployment: &self.deployment_id, credential: self.credential.b64(), email, terms_version, code };
         let body = zeroize::Zeroizing::new(serde_json::to_vec(&body).map_err(|_| CallError::Unavailable)?);
         let sent = self
@@ -547,7 +579,14 @@ mod tests {
         let credential = crate::licence::load_or_create_credential(&file.path().join("credential")).expect("credential");
         // `new` allows only https.
         let agent = ureq::Agent::config_builder().proxy(None).http_status_as_error(false).build().into();
-        let hosted = HostedHttp { agent, ops: origin.clone(), sign: origin, deployment_id: DEPLOYMENT.into(), credential: Arc::new(credential) };
+        let hosted = HostedHttp {
+            agent,
+            ops: origin.clone(),
+            sign: origin,
+            terms_version: Some("synthetic-test".into()),
+            deployment_id: DEPLOYMENT.into(),
+            credential: Arc::new(credential),
+        };
         (hosted, seen)
     }
 

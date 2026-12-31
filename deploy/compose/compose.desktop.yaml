@@ -178,6 +178,9 @@ services:
       # The stack's own CA, for the Share management address. The directory has the public CAs.
       SSL_CERT_FILE: /instance/config/ca.pem
       SSL_CERT_DIR: /etc/ssl/certs
+      LINCHPIN_SIGN_TERMS_URL: ${LINCHPIN_SIGN_TERMS_URL:-}
+      LINCHPIN_SIGN_PRIVACY_URL: ${LINCHPIN_SIGN_PRIVACY_URL:-}
+      LINCHPIN_SIGN_TERMS_VERSION: ${LINCHPIN_SIGN_TERMS_VERSION:-}
     volumes: !override
       - ./data/app-config:/instance/config:ro
       - ./data/mail-config:/instance/mail:ro

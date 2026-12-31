@@ -3,7 +3,6 @@ use super::super::icons::{Icon, Tone, state_html};
 use super::super::ui::{Button, Message, field};
 
 const EMAIL: &str = "admin@example.test";
-const NOTICE: &str = "Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.";
 const EMAIL_NOTICE: &str = "Linchpin seals the signed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate.";
 const COPY_HEAD: &str = "Subject: Signing complete: Retainer agreement\n\nRetainer agreement has been signed by all signers.\n\nLast signature: December 31, 2026 at 15:04 UTC\nFirm: Example Law\nOwner: Sample Lawyer\n";
 const NEW_EMAIL: &str = "new-admin@example.test";
@@ -20,10 +19,7 @@ fn go(to: &str, button: Button) -> String {
 fn invitation() -> String {
     let invite =
         super::super::invitation_editor(&Ok(crate::firm_settings::FirmSettings::default()), None, None, Button::soft("Save invitation text"));
-    format!(
-        "<section class=\"card\"><details class=\"reveal\"><summary>Invitation email</summary>{}</details></section>",
-        invite.replace("<pre ", "<pre class=\"document-text\" ")
-    )
+    format!("<section class=\"card\"><details class=\"reveal\"><summary>Invitation email</summary>{invite}</details></section>")
 }
 
 fn sign(state: (&'static str, Icon, Tone), body: String) -> String {
@@ -87,7 +83,7 @@ fn review(first_send: bool, editing: bool) -> String {
     let notice = if first_send {
         format!(
             "<section class=\"card\" aria-labelledby=\"first-send\"><h3 id=\"first-send\">Before your first send</h3>{}<form method=\"get\" action=\"./mock-25-reviewed-draft\">{}</form></section>",
-            Message::warn(NOTICE),
+            Message::warn(super::super::signing::SEAL_NOTICE),
             actions(&[Button::main("I have read this").submit().to_string(), quiet_link(DRAFT, "Back"),]),
         )
     } else {

@@ -2654,12 +2654,92 @@ mod sign_relay {
         assert!(auth.calls.lock().unwrap().is_empty() && firm.calls.lock().unwrap().is_empty());
     }
 
+    #[tokio::test]
+    async fn sign_admin_confirms_the_intercepted_code_only_from_same_origin() {
+        use linchpin_app::sign_registration::{AccountState, Allowance, CallError, Hosted, OpsState, Registrar, Registration};
+        #[derive(Default)]
+        struct Licensing {
+            delivered: Mutex<Vec<&'static str>>,
+            confirmed: Mutex<bool>,
+        }
+
+        impl Licensing {
+            fn answer(&self) -> Registration {
+                Registration {
+                    state: if *self.confirmed.lock().unwrap() { OpsState::Active } else { OpsState::Pending },
+                    email: Some("admin@example.invalid".into()),
+                    expires_at: None,
+                    pending_email: None,
+                    contact: None,
+                }
+            }
+        }
+
+        impl Hosted for Licensing {
+            fn register(&self, _: &str) -> Result<Registration, CallError> {
+                self.delivered.lock().unwrap().push("482913");
+                Ok(self.answer())
+            }
+            fn registration(&self) -> Result<Registration, CallError> {
+                Ok(self.answer())
+            }
+            fn confirm(&self, code: &str) -> Result<Registration, CallError> {
+                if !self.delivered.lock().unwrap().contains(&code) {
+                    return Err(CallError::WrongCode { attempts_left: 4 });
+                }
+                *self.confirmed.lock().unwrap() = true;
+                Ok(self.answer())
+            }
+            fn move_here(&self) -> Result<Registration, CallError> {
+                Err(CallError::WrongState)
+            }
+            fn deactivate(&self) -> Result<Registration, CallError> {
+                Err(CallError::WrongState)
+            }
+            fn allowance(&self, _: &str) -> Result<Allowance, CallError> {
+                Ok(Allowance { state: AccountState::Active, limit: Some(10), used: 3, remaining: Some(7), resets_at: 1801526400 })
+            }
+        }
+
+        let dir = sign_drafts::Dir::new();
+        let (mut app, _, _) = mount(Err(FirmError::Unknown), &dir);
+        let sent = Arc::new(Licensing::default());
+        let registrar = Arc::new(Registrar::new(sent.clone(), dir.0.clone(), true));
+        registrar.register("admin@example.invalid").unwrap();
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().registration = Some(registrar);
+        let authenticated = || Request::builder().header(header::HOST, HOST).header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
+        let page = || authenticated().uri("/app/admin/signing").body(Body::empty()).unwrap();
+        let post = |origin: &str, code: &str| {
+            authenticated()
+                .method("POST")
+                .uri("/app/admin/signing")
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("action=code&code={code}")))
+                .unwrap()
+        };
+        let (status, pending) = send(app.clone(), page()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(pending.contains("Code from the email") && !pending.contains("482913"));
+        let code = sent.delivered.lock().unwrap()[0];
+        assert_eq!(send(app.clone(), post("https://other.example.invalid", code)).await.0, StatusCode::FORBIDDEN);
+        let origin = format!("https://{HOST}");
+        let (_, wrong) = send(app.clone(), post(&origin, "000000")).await;
+        assert!(wrong.contains("Tries left: 4"));
+        assert!(!*sent.confirmed.lock().unwrap());
+        assert_eq!(send(app.clone(), post(&origin, code)).await.0, StatusCode::SEE_OTHER);
+        let (status, ready) = send(app, page()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(ready.contains("3 of 10 used") && ready.contains("data-local"));
+        assert!(*sent.confirmed.lock().unwrap());
+    }
+
     async fn saved(app: &AppState) -> (String, serde_json::Value) {
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": {"signing_order":"parallel", "recipients":[{"email":"signer@example.invalid"}]}}))).await;
         assert_eq!(created.0, StatusCode::CREATED);
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = d["id"].as_str().unwrap();
-        (id.into(), serde_json::json!({"revision": d["revision"], "destination_id":"synthetic-dest"}))
+        (id.into(), serde_json::json!({"revision": d["revision"], "destination_id":"synthetic-dest","seal_acknowledged":true}))
     }
 
     /// The whole path: only Send saves what the poller needs to invite, file and copy.
@@ -2687,10 +2767,16 @@ mod sign_relay {
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = d["id"].as_str().unwrap();
-        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let withholding = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), withholding)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("seal_acknowledgment_required"));
+        assert!(firm.calls.lock().unwrap().is_empty());
+        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
 
+        assert!(settings.read().unwrap().sign_seal_acknowledged);
         let store = app.sign.as_ref().unwrap().drafts.clone().unwrap();
         let stub = Arc::new(Stub::new(vec![SignerStatus::Pending], EnvelopeState::InProgress));
         let hosted: Arc<dyn FirmForward> = stub.clone();
@@ -2830,7 +2916,7 @@ mod sign_relay {
                 let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
                 let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
                 let id = d["id"].as_str().unwrap();
-                let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+                let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
                 assert_eq!(send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await.0, StatusCode::OK);
 
                 // The background work finishes the request and sends each message once.
@@ -2967,7 +3053,7 @@ mod sign_relay {
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = d["id"].as_str().unwrap().to_owned();
-        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         let reply = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
         let reserved = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().submission(&id, USER).unwrap().is_some();
         let posts = firm.calls.lock().unwrap().len();
@@ -3041,7 +3127,7 @@ mod sign_relay {
         let draft: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = draft["id"].as_str().unwrap();
         let path = format!("/{id}/send");
-        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest"});
+        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         assert_eq!(send(app.clone(), draft_call("POST", &path, confirm.clone())).await.1, r#"{"error":"outcome_unknown"}"#);
         let calls = firm.calls.lock().unwrap().clone();
         let [(FirmMethod::Post, request_id, user, body)] = calls.as_slice() else {
@@ -3123,7 +3209,7 @@ mod sign_relay {
         assert_eq!(created.0, StatusCode::CREATED);
         let draft: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = draft["id"].as_str().unwrap();
-        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest"});
+        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
         let calls = firm.calls.lock().unwrap().clone();
         let [(FirmMethod::Post, request_id, _, body)] = calls.as_slice() else { panic!("expected one POST") };

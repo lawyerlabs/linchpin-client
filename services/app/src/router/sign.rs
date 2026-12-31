@@ -173,6 +173,8 @@ pub(super) struct Revision {
 struct Confirm {
     revision: String,
     destination_id: String,
+    #[serde(default)]
+    seal_acknowledged: bool,
 }
 
 /// The owner whose items to list: `?owner=<id>` alone, or the caller when there is no query. `None` when the query is invalid.
@@ -212,6 +214,7 @@ pub(super) struct DestinationView {
     pub destination_id: String,
     pub destination_name: String,
     pub firm_mail_ready: bool,
+    pub seal_acknowledgment_required: bool,
 }
 
 pub(super) async fn destination_view(s: &AppState, headers: &HeaderMap) -> Result<DestinationView, Fault> {
@@ -229,6 +232,7 @@ pub(super) async fn destination_view(s: &AppState, headers: &HeaderMap) -> Resul
             destination_id: d.destination_id,
             destination_name: name,
             firm_mail_ready: d.firm_mail_ready && a.sign.mail_on().is_some(),
+            seal_acknowledgment_required: !read_firm_settings(a.firm_settings.as_deref())?.sign_seal_acknowledged,
         })
     })
     .await
@@ -239,7 +243,12 @@ pub(super) async fn destination(State(s): State<AppState>, headers: HeaderMap) -
     match destination_view(&s, &headers).await {
         Ok(d) => fixed(
             StatusCode::OK,
-            serde_json::json!({ "destination_id": d.destination_id, "destination_name": d.destination_name, "firm_mail_ready": d.firm_mail_ready }),
+            serde_json::json!({
+                "destination_id": d.destination_id,
+                "destination_name": d.destination_name,
+                "firm_mail_ready": d.firm_mail_ready,
+                "seal_acknowledgment_required": d.seal_acknowledgment_required,
+            }),
         ),
         Err(r) => *r,
     }
@@ -401,6 +410,9 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         let owner = &existing.owner;
         let actor = &a.identity.user_id;
         a.check(SignOperation::DraftRead, Phase::Admission, &id, Some(owner))?;
+        if actor != owner {
+            return Err(failure(StatusCode::FORBIDDEN, "owner_required"));
+        }
         if matches!(existing.submission.as_ref().map(|s| &s.status), Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted)) {
             return Err(failure(StatusCode::CONFLICT, "outcome_unknown"));
         }
@@ -412,6 +424,11 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         }
         mailboxes(&existing.package)?;
         // Read before reservation: unreadable firm settings must not start an irreversible send.
+        let settings = read_firm_settings(a.firm_settings.as_deref())?;
+        let needs_ack = !settings.sign_seal_acknowledged;
+        if needs_ack && !confirm.seal_acknowledged {
+            return Err(failure(StatusCode::CONFLICT, "seal_acknowledgment_required"));
+        }
         let text = invitation_text(&a, &existing.package)?;
         let snapshot = send_snapshot(&a, &existing.package, &text)?;
         let request_id = DraftStore::new_submission_id().map_err(store_error)?;
@@ -427,6 +444,14 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         let effect = a.check(op, Phase::Effect, &request_id, Some(owner))?;
         if !effect.same_actor(&first) {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "disconnected"));
+        }
+        if needs_ack && let Some(settings) = &a.firm_settings {
+            settings
+                .update(|mut settings| {
+                    settings.sign_seal_acknowledged = true;
+                    settings
+                })
+                .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "firm_settings_unavailable"))?;
         }
         let start = a
             .store
@@ -559,6 +584,7 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
     match firm_sign::settled(reply.status, wire.status, wire.reason) {
         Some(Settled::Accepted) => Known::Accepted,
         Some(Settled::AllowanceExhausted) => Known::Exhausted(wire.resets_at),
+        Some(Settled::Rejected) if wire.reason == Some("unsupported_pdf_form") => Known::Rejected("unsupported_pdf_form"),
         Some(Settled::Rejected) => Known::Rejected("rejected"),
         None => Known::Unknown,
     }
@@ -584,7 +610,7 @@ fn is_sequential_multi(package: &serde_json::Value) -> bool {
 }
 
 /// What the poller needs after this request ends. Auth gives this app only the session user's
-/// profile, so a colleague who sends for the owner is also the contact of record.
+/// profile, which identifies the sender and the contact for this request.
 fn send_snapshot(a: &Access, package: &serde_json::Value, (subject, message): &(String, String)) -> Result<SendSnapshot, Fault> {
     let text = |value: &serde_json::Value, key: &str| {
         let clean = value.get(key).and_then(serde_json::Value::as_str).unwrap_or("").replace(char::is_control, " ");
