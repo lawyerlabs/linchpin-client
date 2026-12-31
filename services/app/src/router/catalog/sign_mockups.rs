@@ -1,5 +1,4 @@
 //! Catalogue-only mockups for Sign registration and copy approval.
-use super::super::confirm::confirm_form;
 use super::super::icons::{Icon, Tone, state_html};
 use super::super::ui::{Button, Message, field};
 
@@ -19,9 +18,12 @@ fn go(to: &str, button: Button) -> String {
 }
 
 fn invitation() -> String {
-    let invite = super::super::invite_html(&Ok(crate::firm_settings::FirmSettings::default()), None, None);
-    // Register is the page's one main button.
-    format!("<section class=\"card\">{}</section>", invite.replace("main-button", "soft-button").replace("<pre ", "<pre class=\"document-text\" "))
+    let invite =
+        super::super::invitation_editor(&Ok(crate::firm_settings::FirmSettings::default()), None, None, Button::soft("Save invitation text"));
+    format!(
+        "<section class=\"card\"><details class=\"reveal\"><summary>Invitation email</summary>{}</details></section>",
+        invite.replace("<pre ", "<pre class=\"document-text\" ")
+    )
 }
 
 fn sign(state: (&'static str, Icon, Tone), body: String) -> String {
@@ -40,10 +42,13 @@ fn code_form(email: &str, refused: Option<&str>) -> String {
     };
     let note = refused.map_or(String::new(), |why| Message::bad(why).id("sign-code-e").to_string());
     format!(
-        "<p>We emailed a six-digit code to {email}. It works once, for 15 minutes.</p><form>{}{}</form>{}",
+        "<p>We emailed a six-digit code to {email}. It works once, for 15 minutes.</p><form>{}{}</form>",
         field("sign-code", "Code from the email", input, &note),
-        actions(&[Button::main("Confirm").submit().to_string()]),
-        actions(&[Button::soft("Send a new code").to_string(), Button::quiet("Change email").to_string()])
+        actions(&[
+            Button::main("Confirm").submit().to_string(),
+            Button::soft("Send a new code").to_string(),
+            Button::quiet("Change email").to_string()
+        ])
     )
 }
 
@@ -56,28 +61,53 @@ fn facts(used: &str, remaining: &str) -> String {
     )
 }
 
-fn get_started(state: (&'static str, Icon, Tone), text: &str) -> String {
-    let step = |title: &str, status: String, open: &str, body: String| {
-        format!(
-            "<li><details class=\"setup-step\"{open}><summary><span class=\"grow\">{title}</span>{status}</summary><div class=\"setup-step-body\">{body}</div></details></li>"
-        )
+fn quiet_link(to: &str, label: &str) -> String {
+    format!("<a class=\"quiet-button link-button\" href=\"{to}\">{label}</a>")
+}
+
+fn confirmation(commit: Button, cancel: &str) -> String {
+    format!("<form method=\"post\" data-guard>{}</form>", actions(&[commit.submit().to_string(), quiet_link(cancel, "Cancel")]))
+}
+
+fn review(first_send: bool, editing: bool) -> String {
+    const DRAFT: &str = "./mock-26-saved-draft";
+    const NOTICE_VIEW: &str = "./mock-13-first-send-notice";
+    let header_actions = if editing {
+        go(NOTICE_VIEW, Button::main("Save and review"))
+    } else if first_send {
+        String::new()
+    } else {
+        actions(&[quiet_link(DRAFT, "Edit request"), Button::main("Send").disabled(true).to_string()])
     };
-    let done = || state_html("Done", Icon::Check, Tone::Good);
+    let request = if editing {
+        field("sign-pkg-title", "Title", "<input id=\"sign-pkg-title\" value=\"Retainer agreement\">", "")
+    } else {
+        "<h2>Review before sending</h2><p>Check these saved details and the PDF below. Nothing is sent until you select Send.</p>".to_owned()
+    };
+    let notice = if first_send {
+        format!(
+            "<section class=\"card\" aria-labelledby=\"first-send\"><h3 id=\"first-send\">Before your first send</h3>{}<form method=\"get\" action=\"./mock-25-reviewed-draft\">{}</form></section>",
+            Message::warn(NOTICE),
+            actions(&[Button::main("I have read this").submit().to_string(), quiet_link(DRAFT, "Back"),]),
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "<h1>Get started with Linchpin</h1><p role=\"status\">4 of 4 steps done</p>\
-         <ol class=\"setup-steps\">{}{}{}{}</ol><h2 id=\"h-optional\">Optional</h2><ul class=\"setup-steps\" aria-labelledby=\"h-optional\">{}{}{}</ul>",
-        step("Firm details", done(), "", String::new()),
-        step("Email", done(), "", String::new()),
-        step("People", done(), "", String::new()),
-        step("Sharing", done(), "", String::new()),
-        step(
-            "Signing",
-            state_html(state.0, state.1, state.2),
-            " open",
-            format!("<p>{text}</p><p><a href=\"/app/admin/signing\">Open Signing</a></p>")
-        ),
-        step("Plugins", state_html("Not set up", Icon::Clock, Tone::Plain), "", String::new()),
-        step("Recording", state_html("Not set up", Icon::Clock, Tone::Plain), "", String::new()),
+        "<div class=\"product-grid sign-product-grid\" data-workspace-name=\"Sign\">\
+         <section class=\"product-panel product-workspace\" data-panel-name=\"Request setup\" data-short-name=\"Setup\" aria-label=\"Workspace\">\
+         <h2>Request setup</h2><dl><dt>Recipient</dt><dd>Alex Example</dd><dt>Signing order</dt><dd>All at once (parallel)</dd></dl></section>\
+         <section class=\"product-preview\" aria-label=\"Document preview\">\
+         <div class=\"task-head\"><header class=\"product-taskbar\"><div><h1>Retainer agreement</h1><p>Saved draft</p></div>{header_actions}</header></div>\
+         <div class=\"product-preview-content\"><section class=\"card\">{request}\
+         <dl><dt>Recipients</dt><dd>Alex Example (alex@example.test)</dd><dt>Signing order</dt><dd>All at once (parallel)</dd>\
+         <dt>PDF</dt><dd>retainer-agreement.pdf</dd></dl></section>{notice}\
+         <section id=\"sign-viewer\" aria-labelledby=\"sign-page-label\">\
+         <p class=\"sign-pager\"><span id=\"sign-page-label\">Page 1 of 1</span></p>\
+         <div class=\"sign-page\"><div class=\"product-preview-content document-text\">Retainer agreement\n\nSynthetic document for review\n\nSignature of Alex Example: __________________</div></div>\
+         </section></div></section>\
+         <section class=\"product-panel product-tools\" data-short-name=\"Fields\" aria-label=\"Tools\">\
+         <h2>Fields</h2><dl><dt>Signature</dt><dd>Alex Example, page 1</dd></dl></section></div>"
     )
 }
 
@@ -93,8 +123,9 @@ pub(super) fn screen(name: &str) -> Option<(&'static str, String)> {
             format!(
                 "<p>10 free signature requests a month. The allowance resets on the first of each month at midnight UTC. Documents that you send for signature go through a LawyerLabs service, \
                  so that people outside your firm can open them.</p><form>{}\
-                 <p><label><input type=\"checkbox\"> I accept the <a href=\"#\">[placeholder] terms</a> and <a href=\"#\">[placeholder] privacy statement</a></label></p>{}</form>",
-                field("sign-email", "Administrator email", "<input id=\"sign-email\" type=\"email\" autocomplete=\"email\">", "<p class=\"muted\">We email a code to this address.</p>"),
+                 <p id=\"sign-policies\"><a href=\"#sign-policies\">[placeholder] terms</a> and <a href=\"#sign-policies\">[placeholder] privacy statement</a></p>\
+                 <p><label><input name=\"accept\" type=\"checkbox\" required aria-describedby=\"sign-policies\"> I accept the terms and privacy statement</label></p>{}</form>",
+                field("sign-email", "Administrator email", "<input id=\"sign-email\" name=\"email\" type=\"email\" autocomplete=\"email\" required aria-describedby=\"sign-email-help\">", "<p id=\"sign-email-help\" class=\"muted\">We email a code to this address.</p>"),
                 actions(&[Button::main("Register for free Sign").submit().to_string(), Button::quiet("Skip for now").to_string()])
             ),
         )),
@@ -120,7 +151,7 @@ pub(super) fn screen(name: &str) -> Option<(&'static str, String)> {
         "mock-7-turn-off" => admin(format!(
             "<h1>Signing</h1><section class=\"card\"><h2>Turn off free Sign</h2>\
              <p>New signature requests stop at once. Requests already sent can still be signed, and signed records stay on this server.</p>{}</section>",
-            confirm_form("#", "", "mock", "Turn off free Sign", "/app/admin/signing")
+            confirmation(Button::danger("Turn off free Sign"), "./mock-5-active")
         )),
         "mock-8-move" => admin(sign(
             attention,
@@ -130,15 +161,13 @@ pub(super) fn screen(name: &str) -> Option<(&'static str, String)> {
                 actions(&[Button::main("Move to this computer").to_string()])
             ),
         )),
-        "mock-9-get-started" => Some(("/app/admin/onboarding", get_started(not_set, "Clients sign documents online. Register the firm for 10 free signature requests a month."))),
-        "mock-10-get-started-code" => Some(("/app/admin/onboarding", get_started(("Check status", Icon::Info, Tone::Info), "Enter the code from the email to finish."))),
+        "mock-9-get-started" => Some(("/app/admin/onboarding", super::super::onboarding::sign_mockup(false, "Clients sign documents online. Register the firm for 10 free signature requests a month.", "./mock-1-not-registered"))),
+        "mock-10-get-started-code" => Some(("/app/admin/onboarding", super::super::onboarding::sign_mockup(true, "Enter the code from the email to finish.", "./mock-2-check-email"))),
         "mock-11-staff-not-ready" => Some(("sign", format!("<h1>Request signatures</h1>{}", Message::info("Sign is not ready. Ask your administrator.")))),
         "mock-12-code-email" => Some(("home", "<h1>Code email (plain text)</h1><div class=\"document-text\">Subject: Your Linchpin Sign code\n\nYour code is 482913.\n\nType it on Admin &gt; Signing in Linchpin. It works once, for 15 minutes.\n\nIf you did not ask for this code, ignore this email.</div>".to_owned())),
-        "mock-13-first-send-notice" => Some(("sign", format!(
-            "<h1>Request signatures</h1><section class=\"card\"><h2>Before your first send</h2>{}{}</section>",
-            Message::warn(NOTICE),
-            actions(&[Button::main("I have read this").to_string(), Button::quiet("Back").to_string()])
-        ))),
+        "mock-13-first-send-notice" => Some(("sign", review(true, false))),
+        "mock-25-reviewed-draft" => Some(("sign", review(false, false))),
+        "mock-26-saved-draft" => Some(("sign", review(false, true))),
         "mock-14-signer-copy-email" => Some(("home", format!(
             "<h1>Signed copy, to a signer (plain text)</h1><div class=\"document-text\">{COPY_HEAD}\n{EMAIL_NOTICE}\n\nAttached: signed-document.pdf</div>"
         ))),
@@ -165,7 +194,7 @@ pub(super) fn screen(name: &str) -> Option<(&'static str, String)> {
         "mock-19-move-confirm" => admin(format!(
             "<h1>Signing</h1><section class=\"card\"><h2>Move free Sign to this computer</h2>\
              <p>The previous installation will lose access to send new requests. Your monthly usage carries over.</p>{}</section>",
-            confirm_form("#", "", "mock", "Move to this computer", "/app/admin/signing")
+            confirmation(Button::main("Move to this computer"), "./mock-8-move")
         )),
         "mock-20-under-review" => admin(sign(
             ("Under review", Icon::Info, Tone::Info),

@@ -411,7 +411,11 @@ async fn view(Path((scheme, name)): Path<(String, String)>) -> Response {
     let body = String::from_utf8_lossy(&body).replace("href=\"/app/shell.css\"", &format!("href=\"/view/{scheme}/shell.css\""));
     // The overview shows the pages in frames. The app forbids that.
     head.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"));
-    if matches!(name.as_str(), "layout" | "personal-ai" | "firm-ai" | "application-assistant" | "plugin") {
+    // These mockups submit only to another read-only catalogue view.
+    let review_navigation = matches!(name.as_str(), "mock-13-first-send-notice" | "mock-26-saved-draft");
+    if (name.starts_with("mock-") && !review_navigation)
+        || matches!(name.as_str(), "layout" | "personal-ai" | "firm-ai" | "application-assistant" | "plugin")
+    {
         head.headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("form-action 'none'"));
     }
     head.headers.remove(header::CONTENT_LENGTH);
