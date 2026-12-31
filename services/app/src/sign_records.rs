@@ -130,6 +130,15 @@ impl RecordStore {
         }
     }
 
+    /// Persist every directory entry on the path from the existing state directory to the files.
+    pub fn sync_directory_entries(&self, id: &str) -> Result<(), RecordError> {
+        let dir = self.dir(id)?;
+        for path in dir.ancestors().take(3) {
+            linchpin_sealed_store::sync_dir(path).map_err(DraftError::from)?;
+        }
+        Ok(())
+    }
+
     pub fn write_artifact(&self, id: &str, kind: ArtifactKind, bytes: &[u8]) -> Result<(), RecordError> {
         self.write_encrypted(id, kind.filename(), bytes)
     }

@@ -2712,12 +2712,39 @@ mod sign_relay {
 
         // A copy that staff send from the page has the firm name from Send, also after a name change.
         set_firm_name(&settings, "Renamed Law LLP");
-        let copy = serde_json::json!({"kind": "completed_copy", "slot": "sender"});
-        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy)).await;
+        let copy = |confirmed| serde_json::json!({"kind": "completed_copy", "slot": "sender", "confirm_duplicate": confirmed});
+        let (status, _) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(false))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(sink.deliveries().len(), 3);
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(true))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let sent = sink.deliveries();
         assert_eq!((sent.len(), sent[3].0.as_str()), (4, "owner@example.invalid"));
         assert!(sent[3].1.contains("\r\nFirm: Synthetic Law LLP\r\nOwner: Synthetic Owner\r\n"));
+        for name in ["signing-certificate.pdf", "audit-log.pdf"] {
+            assert!(!sent[1].1.contains(name));
+            assert!(sent[2].1.contains(name));
+            assert!(sent[3].1.contains(name));
+        }
+        let audit = linchpin_app::firm_sign::ArtifactKind::AuditLog;
+        std::fs::remove_file(store.records_dir().join(id).join(audit.filename())).unwrap();
+        let (status, _) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(true))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(sink.deliveries().len(), 4);
+
+        let records = RecordStore::new(store.records_dir(), store.clone());
+        let oversized = vec![0; linchpin_sendmail::MAX_LARGE_MESSAGE_BYTES];
+        records.write_artifact(id, audit, &oversized).unwrap();
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(true))).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert_eq!(body, r#"{"error":"copy_incomplete"}"#);
+        assert_eq!(sink.deliveries().len(), 4);
+        let (status, body) = send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let lifecycle = serde_json::from_str::<serde_json::Value>(&body).unwrap()["lifecycle"].clone();
+        assert_eq!(lifecycle["completed_copies"], "incomplete");
+        assert_eq!(firm.calls.lock().unwrap().iter().filter(|call| call.0 == FirmMethod::Post).count(), 1);
+
         let meta = RecordStore::new(store.records_dir(), store.clone()).read_meta(id).unwrap().unwrap();
         assert_eq!((meta.title.as_str(), meta.signers[0].name.as_str(), meta.owner_id.as_str()), ("Synthetic Lease", "Signer One", USER));
 

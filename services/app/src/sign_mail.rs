@@ -12,6 +12,8 @@ pub enum DeliveryOutcome {
     Accepted,
     /// Local validation or submission failed.
     Failed,
+    /// The complete attachment set does not fit the email limit.
+    Incomplete,
     /// The deadline expired or the connection dropped after the message was
     /// sent; the server may already have accepted it.
     Uncertain,
@@ -128,6 +130,15 @@ pub(crate) fn deliver_plain(
     let encoded_subject = encode_subject(subject);
     let clean_body = clean_text(body);
     let headers = format!("To: {to}\r\nReply-To: {reply_to}\r\nSubject: {encoded_subject}\r\nMIME-Version: 1.0\r\n");
+    // Check the attachment body alone before allocating a potentially oversized message.
+    let attachment_bytes: usize = attachments
+        .iter()
+        .map(|(_, data)| data.len().div_ceil(3).saturating_mul(4))
+        .map(|encoded| encoded.saturating_add(encoded.div_ceil(76) * 2))
+        .sum();
+    if attachment_bytes > MAX_LARGE_MESSAGE_BYTES {
+        return DeliveryOutcome::Incomplete;
+    }
     let mail_body = if attachments.is_empty() {
         format!("{headers}Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{clean_body}\r\n")
     } else {
@@ -148,7 +159,7 @@ pub(crate) fn deliver_plain(
         body
     };
     if mail_body.len() > MAX_LARGE_MESSAGE_BYTES {
-        return DeliveryOutcome::Failed;
+        return DeliveryOutcome::Incomplete;
     }
     match transport.deliver(&to, &mail_body) {
         Ok(()) => DeliveryOutcome::Accepted,
@@ -170,8 +181,7 @@ pub struct CompletedCopy<'a> {
     /// The last signer's signing time; `None` when unknown, and the message then has no time line.
     pub last_signed_at: Option<chrono::DateTime<chrono::Utc>>,
     pub signed_pdf_bytes: Option<&'a [u8]>,
-    /// For the firm's own people only. A signer never gets it: the audit log names the other
-    /// signers, their addresses and their network addresses.
+    /// The sender copy only. The audit log names signers and includes their email and network addresses.
     pub record: Option<SigningRecord<'a>>,
 }
 
@@ -179,12 +189,6 @@ pub struct CompletedCopy<'a> {
 pub struct SigningRecord<'a> {
     pub certificate: &'a [u8],
     pub audit_log: &'a [u8],
-}
-
-/// True when the files fit one message as base64 lines, with room for the text and headers.
-fn fits_mail(files: &[(&str, &[u8])]) -> bool {
-    let encoded: usize = files.iter().map(|(_, data)| data.len().div_ceil(3).saturating_mul(4)).map(|n| n + n.div_ceil(76) * 2 + 512).sum();
-    encoded.saturating_add(8192) <= MAX_LARGE_MESSAGE_BYTES
 }
 
 pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'_>) -> DeliveryOutcome {
@@ -196,25 +200,16 @@ pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'
     }
     let firm_line = if firm_name.trim().is_empty() { String::new() } else { format!("Firm: {firm_name}\r\n") };
     let subject = format!("Signing complete: {title}");
-    let time_line = last_signed_at.map_or_else(String::new, |t| format!("Last signature: {}\r\n", t.to_rfc3339()));
-    let mut body = format!("{title} has been signed by all signers.\r\n\r\n{time_line}{firm_line}Owner: {owner_name}\r\n");
-    let mut files: Vec<(&str, &[u8])> = signed_pdf_bytes.map(|pdf| ("signed-document.pdf", pdf)).into_iter().collect();
+    let time_line = last_signed_at.map_or_else(String::new, |t| format!("Last signature: {}\r\n", t.format("%B %-d, %Y at %H:%M UTC")));
+    let mut body = format!(
+        "{title} has been signed by all signers.\r\n\r\n{time_line}{firm_line}Owner: {owner_name}\r\n\r\nLinchpin seals the signed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate.\r\n"
+    );
+    let Some(pdf) = *signed_pdf_bytes else { return DeliveryOutcome::Failed };
+    let mut files = vec![("signed-document.pdf", pdf)];
     if let Some(record) = record {
         files.push(("signing-certificate.pdf", record.certificate));
         files.push(("audit-log.pdf", record.audit_log));
-        if fits_mail(&files) {
-            body.push_str("\r\nThe signing certificate and the audit log are attached.\r\n");
-        } else {
-            files.truncate(1);
-            let left_out = if fits_mail(&files) { "The signing certificate and the audit log do" } else { "The signed document and its record do" };
-            body.push_str(&format!("\r\n{left_out} not fit in this email. Find them in Linchpin under Sign, Filed records.\r\n"));
-        }
-    }
-    if !fits_mail(&files) {
-        files.clear();
-        if record.is_none() {
-            body.push_str("\r\nThe signed document is available from the owner.\r\n");
-        }
+        body.push_str("\r\nThe signing certificate page and audit log are attached.\r\n");
     }
     deliver_plain(transport, to_mailbox, reply_to_mailbox, &subject, &body, &files)
 }
@@ -450,6 +445,12 @@ mod tests {
         let body = mail.deliveries()[0].1.clone();
         assert!(body.contains("signed-document.pdf") && body.contains("Signing complete: Agreement") && !body.contains("/sign/"));
         assert!(body.contains(&format!("\r\nFirm: Firm\r\nOwner: {OWNER}\r\n")));
+        assert!(
+            body.contains("Linchpin seals the signed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate.")
+        );
+        for removed in ["Adobe Reader", "Signers use a link", "check their identity"] {
+            assert!(!body.contains(removed), "{removed}");
+        }
 
         // A firm with no saved name still gets its copies, without the line.
         assert_eq!(send_completed_copy(mail.as_ref(), &CompletedCopy { firm_name: "", ..copy }), DeliveryOutcome::Accepted);
@@ -458,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_copy_over_cap_sends_without_attachment() {
+    fn an_oversized_signer_copy_is_incomplete_and_does_not_send() {
         let mail = Arc::new(FakeSink::new());
         let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
         let big = vec![0u8; MAX_LARGE_MESSAGE_BYTES];
@@ -473,38 +474,27 @@ mod tests {
             signed_pdf_bytes: Some(&big),
             record: None,
         };
-        assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
-        let body = mail.deliveries()[0].1.clone();
-        assert!(body.contains("The signed document is available from the owner.") && !body.contains("signed-document.pdf"));
+        assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Incomplete);
+        assert!(mail.deliveries().is_empty());
     }
 
     #[test]
-    fn a_record_that_does_not_fit_is_left_out_and_the_message_says_where_it_is() {
+    fn a_staff_copy_is_incomplete_when_all_attachments_together_exceed_the_cap() {
+        let mail = FakeSink::new();
         let big = vec![0u8; MAX_LARGE_MESSAGE_BYTES / 2];
-        let small = b"%PDF-small".as_slice();
-        let sent = |signed: &[u8], certificate: &[u8], audit_log: &[u8]| {
-            let mail = Arc::new(FakeSink::new());
-            let copy = CompletedCopy {
-                to_name: "Owner",
-                to_mailbox: TO,
-                reply_to_mailbox: REPLY,
-                title: "Agreement",
-                firm_name: "Firm",
-                owner_name: OWNER,
-                last_signed_at: None,
-                signed_pdf_bytes: Some(signed),
-                record: Some(SigningRecord { certificate, audit_log }),
-            };
-            assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
-            mail.deliveries()[0].1.clone()
+        let copy = CompletedCopy {
+            to_name: "Sender",
+            to_mailbox: TO,
+            reply_to_mailbox: REPLY,
+            title: "Agreement",
+            firm_name: "Firm",
+            owner_name: OWNER,
+            last_signed_at: None,
+            signed_pdf_bytes: Some(&big),
+            record: Some(SigningRecord { certificate: &big, audit_log: b"%PDF-audit" }),
         };
-        let all = sent(small, small, small);
-        assert!(all.contains("signed-document.pdf") && all.contains("signing-certificate.pdf") && all.contains("audit-log.pdf"));
-        let document_only = sent(small, small, &[big.as_slice(), &big].concat());
-        assert!(document_only.contains("signed-document.pdf") && !document_only.contains("audit-log.pdf"));
-        assert!(document_only.contains("Filed records"));
-        let nothing = sent(&[big.as_slice(), &big].concat(), small, small);
-        assert!(!nothing.contains(".pdf\"") && nothing.contains("Filed records"));
+        assert_eq!(send_completed_copy(&mail, &copy), DeliveryOutcome::Incomplete);
+        assert!(mail.deliveries().is_empty());
     }
 
     #[test]

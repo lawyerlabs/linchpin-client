@@ -204,8 +204,12 @@ pub fn lifecycle_text(value: &serde_json::Value) -> Option<String> {
             lines.push(format!("{}. {name} <{email}>: {state} (invitation: {invitation})", i + 1));
         }
     }
-    if let Some(attention) = lifecycle.get("attention").and_then(serde_json::Value::as_str) {
+    let attention = lifecycle.get("attention").and_then(serde_json::Value::as_str);
+    if let Some(attention) = attention {
         lines.push(format!("Needs attention: {}", attention_message(attention)));
+    }
+    if lifecycle["completed_copies"] == "incomplete" && attention != Some("copy_incomplete") {
+        lines.push(attention_message("copy_incomplete").into());
     }
     let unsent: Vec<&str> =
         lifecycle.get("unsent_copies").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
@@ -230,8 +234,11 @@ fn attention_message(code: &str) -> &'static str {
         "copy_differs" => {
             "The signed documents are filed here, but they do not match the files at the signing service. Keep the filed copy. Do not send the request again. Tell your administrator, and give them the request title."
         }
+        "copy_incomplete" => {
+            "Email could not carry all the files for a completed copy. Download them from Filed records and share them securely. Give signers the signed PDF only. Keep the certificate page and audit log within your firm. Do not send the signing request again. Ask your administrator if you need help."
+        }
         "copy_not_sent" => {
-            "The signed documents are filed, but the app cannot confirm that each person got the signed copy by email. The app does not send these copies again. Ask each person listed below. If a person did not get it, download the signed document from Filed records and send it to them. For the owner, you can also use Send completed copy again. If you cannot do this, tell your administrator."
+            "The signing record is filed. Check with each person listed below before sending a copy again. You can download the files from Filed records and share them securely. Give signers the signed PDF only. For the sender, you can also use Send completed copy again. Ask your administrator if you need help."
         }
         "hosted_unavailable" => {
             "The app could not check this request with the signing service for more than 30 minutes. The signer states can be out of date. Check again later. If this message stays, tell your administrator."
@@ -360,11 +367,14 @@ mod tests {
             let value = serde_json::json!({"lifecycle": {"state": "completed", "signers": [], "attention": code}});
             lifecycle_text(&value).unwrap_or_default()
         };
-        let messages = ["recipients_mismatch", "filing_failed", "copy_not_sent", "hosted_unavailable", "hosted_erased", "copy_differs"].map(|code| {
-            let message = text(code);
-            assert!(!message.contains(code) && message.contains("administrator"), "{message}");
-            message
-        });
+        let messages =
+            ["recipients_mismatch", "filing_failed", "copy_not_sent", "copy_incomplete", "hosted_unavailable", "hosted_erased", "copy_differs"].map(
+                |code| {
+                    let message = text(code);
+                    assert!(!message.contains(code) && message.contains("administrator"), "{message}");
+                    message
+                },
+            );
         assert!(messages[0] != messages[1] && messages[1] != messages[2] && messages[0] != messages[2]);
     }
 
