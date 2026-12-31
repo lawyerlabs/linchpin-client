@@ -469,10 +469,11 @@ def an_administrator_changes_the_mail_server_with_the_keyboard(walk):
 
 
 def publish(walk, text):
-    """Publish a file. Return the link and password, or None and the reason."""
+    """Publish a file and note, or a note alone. Return the link and password, or None and the reason."""
     page = walk.staff.page
     walk.staff.go("/app/share")
-    page.set_input_files("#share-files", {"name": "synthetic.txt", "mimeType": "text/plain", "buffer": text.encode()})
+    if text is not None:
+        page.set_input_files("#share-files", {"name": "synthetic.txt", "mimeType": "text/plain", "buffer": text.encode()})
     page.fill("#share-note", "Synthetic note")
     page.click("#share-review")
     page.click("#share-publish")
@@ -507,13 +508,19 @@ def a_recipient_opens_a_shared_file_once(walk):
     walk.staff.shows("/app/share/sent", "Opened")
 
 
-def the_free_plan_stops_at_its_limit(walk):
-    for _ in range(20):
-        link, reason = publish(walk, "synthetic file text")
-        if not link:
-            assert "free shares" in reason, reason
-            return
-    raise AssertionError("the free plan has no limit")
+def the_free_plan_publishes_files_and_notes_past_five(walk):
+    for _ in range(5):
+        link, password_or_reason = publish(walk, "synthetic file text")
+        assert link, password_or_reason
+
+    link, password = publish(walk, None)
+    assert link, password
+    recipient = Person(walk)
+    recipient.page.goto(link)
+    recipient.page.click("#open")
+    recipient.page.get_by_label("Password", exact=True).fill(password)
+    recipient.press("Open")
+    expect(recipient.page.locator("#note")).to_have_text("Synthetic note")
 
 
 def a_removed_passkey_does_not_sign_in(walk):
@@ -531,7 +538,7 @@ STEPS = (the_first_link_makes_one_administrator, an_administrator_opens_each_pag
          an_unknown_address_looks_the_same_and_gets_no_email, a_staff_member_cannot_open_admin,
          a_new_device_needs_a_passkey_or_a_recovery_code, a_disabled_member_is_out_until_enabled,
          an_administrator_changes_the_firm_and_a_role, an_administrator_changes_the_mail_server_with_the_keyboard, a_recipient_opens_a_shared_file_once,
-         the_free_plan_stops_at_its_limit, a_removed_passkey_does_not_sign_in)
+         the_free_plan_publishes_files_and_notes_past_five, a_removed_passkey_does_not_sign_in)
 
 
 def use(walk, evidence, steps):

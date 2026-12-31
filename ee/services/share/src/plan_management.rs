@@ -115,37 +115,52 @@ async fn check(management: &Management, subject: &Zeroizing<String>, activation:
 async fn read(State(management): State<Management>, headers: HeaderMap, uri: axum::http::Uri) -> Response {
     let result = async {
         let subject = subject(&headers)?;
-        let modules = capabilities(&uri)?;
+        let shape = capabilities(&uri)?;
         let first = check(&management, &subject, false, Phase::Admission, false).await?;
         let store = management.store.clone();
-        let status = tokio::task::spawn_blocking(move || {
-            let snapshot = if modules { body(store.plan_usage_modules()) } else { body(store.plan_usage()) };
-            snapshot.map_err(store_failure)
-        })
-        .await
-        .map_err(|_| UNAVAILABLE)?;
+        let status = tokio::task::spawn_blocking(move || shape.snapshot(&store).map_err(store_failure)).await.map_err(|_| UNAVAILABLE)?;
         disclose(&management, &subject, &first, false, status).await
     }
     .await;
     response(result)
 }
 
-/// Whether the caller asked for module-aware rows: `?capabilities=modules.v1`
-/// (ADR 0019). Absent means the legacy response; any other value is refused
-/// rather than silently downgraded.
-fn capabilities(uri: &axum::http::Uri) -> Result<bool, Failure> {
-    let Some(query) = uri.query() else { return Ok(false) };
-    let mut requested = None;
-    for pair in query.split('&') {
-        let Some((key, value)) = pair.split_once('=') else { continue };
-        if key == "capabilities" {
-            if requested.is_some() || value != "modules.v1" {
-                return Err(INVALID);
-            }
-            requested = Some(());
+enum Shape {
+    Legacy,
+    ModulesV1,
+    ShareUsageV2,
+}
+
+impl Shape {
+    fn snapshot(self, store: &Store) -> Result<serde_json::Value, ApiError> {
+        match self {
+            Self::Legacy => body(store.plan_usage().map(|usage| usage.legacy())),
+            Self::ModulesV1 => body(store.plan_usage_modules().map(|usage| usage.legacy())),
+            Self::ShareUsageV2 => body(store.plan_usage_modules()),
         }
     }
-    Ok(requested.is_some())
+}
+
+// A separate opt-in lets older Share versions ignore it and respond to
+// modules.v1 normally. Older staff clients never send it.
+fn capabilities(uri: &axum::http::Uri) -> Result<Shape, Failure> {
+    let mut modules = false;
+    let mut share_v2 = false;
+    for pair in uri.query().unwrap_or_default().split('&') {
+        let Some((key, value)) = pair.split_once('=') else { continue };
+        match key {
+            "capabilities" if !modules && value == "modules.v1" => modules = true,
+            "share_usage" if !share_v2 && value == "v2" => share_v2 = true,
+            "capabilities" | "share_usage" => return Err(INVALID),
+            _ => {}
+        }
+    }
+    match (modules, share_v2) {
+        (false, false) => Ok(Shape::Legacy),
+        (true, false) => Ok(Shape::ModulesV1),
+        (true, true) => Ok(Shape::ShareUsageV2),
+        (false, true) => Err(INVALID),
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -161,7 +176,7 @@ async fn activate(State(management): State<Management>, request: Request) -> Res
         if request.headers().get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()) != Some("application/json") {
             return Err(INVALID);
         }
-        let modules = capabilities(request.uri())?;
+        let shape = capabilities(request.uri())?;
         let bytes = to_bytes(request.into_body(), 8192).await.map_err(|_| INVALID)?;
         let activation: Activation = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
         let receipt = Zeroizing::new(activation.receipt);
@@ -172,11 +187,7 @@ async fn activate(State(management): State<Management>, request: Request) -> Res
         let store = management.store.clone();
         let result = tokio::task::spawn_blocking(move || {
             store.activate_bound_plan_before(&receipt, effect.deadline).map_err(store_failure)?;
-            if modules {
-                body(store.plan_usage_modules()).map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"))
-            } else {
-                body(store.plan_usage()).map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"))
-            }
+            shape.snapshot(&store).map_err(|_| Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown"))
         })
         .await
         .unwrap_or(Err(Failure(StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown")));
@@ -224,4 +235,47 @@ fn response(result: Result<Response, Failure>) -> Response {
     });
     response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::error::{Checked, Must};
+
+    #[test]
+    fn old_and_new_staff_negotiate_distinct_snapshots() -> Checked<()> {
+        let dir = tempfile::tempdir().must()?;
+        let deployment = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+        let database = dir.path().join("share.sqlite");
+        let month_start = chrono::DateTime::parse_from_rfc3339("2027-01-01T00:00:00Z").must()?.timestamp();
+        let store = Store::open(&database, &dir.path().join("blobs"), Arc::new(crate::clock::ManualClock::new(month_start)), Default::default())
+            .must()?
+            .with_plan_authority(deployment.to_owned(), Default::default())
+            .must()?;
+        store.provision_free_plan(deployment).must()?;
+        let conn = rusqlite::Connection::open(&database).must()?;
+        for id in 0..6 {
+            conn.execute("INSERT INTO publication_usage (share_id, month_start) VALUES (?1, ?2)", rusqlite::params![id, month_start]).must()?;
+        }
+        let snapshot = |query: &str| -> Checked<serde_json::Value> { capabilities(&query.parse().must()?).ok().must()?.snapshot(&store).must() };
+        let legacy = snapshot("/manage/v1/plan")?;
+        assert_eq!(legacy["limit"], 5);
+        assert_eq!(legacy["used"], 6);
+        assert_eq!(legacy["remaining"], 0);
+        assert!(legacy.get("modules").is_none());
+        let v1 = snapshot("/manage/v1/plan?capabilities=modules.v1")?;
+        assert_eq!(v1["used"], 6);
+        let row = &v1["modules"][0];
+        assert_eq!(row["state"], "allowance_used");
+        assert_eq!(row["used"], row["limit"]);
+        assert_eq!(row["remaining"], 0);
+        let v2 = snapshot("/manage/v1/plan?capabilities=modules.v1&share_usage=v2")?;
+        assert_eq!(v2["used"], 6);
+        assert!(v2["limit"].is_null());
+        assert_eq!(v2["modules"][0], serde_json::json!({ "module": "share", "state": "free" }));
+        assert!(capabilities(&"/manage/v1/plan?share_usage=v2".parse().must()?).is_err());
+        assert!(capabilities(&"/manage/v1/plan?capabilities=modules.v1&share_usage=v2&share_usage=v2".parse().must()?).is_err());
+        Ok(())
+    }
 }

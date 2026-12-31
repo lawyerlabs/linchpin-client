@@ -45,7 +45,7 @@ impl Stop {
     /// The plain-English status for this stop.
     pub fn message(self) -> &'static str {
         match self {
-            Stop::Allowance => "Your firm has used this month's free shares. Nothing was published. An administrator can activate a plan in Admin.",
+            Stop::Allowance => "Your firm has reached the publication limit on its Share plan. Nothing was published.",
             Stop::SignedOut => "Your session ended. Sign in again, then start over.",
             Stop::Refused => "Share refused this request. Ask an administrator to check your Share access.",
             Stop::TooLarge => "These files are over the size Share accepts.",

@@ -882,7 +882,10 @@ fn status_message(code: &str) -> &'static str {
         "declined" => "A signer declined. This request is closed.",
         "expired" => "The signing link expired. This request is closed.",
         "cancelled" => "The signing request was cancelled. This request is closed.",
-        "rejected" | "allowance_exhausted" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
+        "allowance_exhausted" => {
+            "Your firm has used its monthly Sign allowance. After it resets at midnight UTC on the first of the next month, save a fresh revision and review it before sending."
+        }
+        "rejected" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
         "sequential_unavailable" => "Sequential sending for multiple recipients is unavailable. Edit the request and save before review.",
         "plan_check_unavailable" => "The plan check did not finish. Nothing was sent. Review the request and try again.",
         _ => "Send outcome is unknown. Do not send again; use Check status.",

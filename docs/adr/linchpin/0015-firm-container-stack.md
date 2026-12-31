@@ -147,7 +147,7 @@ signing service.
   its allowance. One firm's state, journal or uncertain send never blocks or
   reaches another firm.
 - **Allowance.** The signing service counts accepted sends per firm. Free
-  allows five per UTC month (ADR 0016 Decision 1); Paid removes the cap.
+  allows ten per UTC calendar month (ADR 0016 Decision 1). Paid removes the cap.
   The plan comes from the licensing authority on each check, so Sign in firm
   mode stores no receipt. Admin's Sign plan status becomes a read that
   `staff-web` relays from the Linchpin API. Share keeps its local receipt

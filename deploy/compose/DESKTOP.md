@@ -86,7 +86,8 @@ Share sender**.
 Recipients open the link in a browser. They do not need Tailscale. A new public
 address can take up to 10 minutes to work.
 
-The Free plan permits 5 publications in each calendar month (UTC) for the firm.
+The Free plan has no monthly publication limit for files or notes. Share records
+monthly usage and still applies upload and recipient protections.
 
 ## Use a paid Share plan
 
@@ -462,6 +463,8 @@ docker compose up -d
 
 `docker compose run --rm restore` restores the newest file in `backups/` into an installation
 without data. It never replaces data. Use the same Linchpin version and the same `TS_HOSTNAME`.
+For a synthetic restore drill on a second Linux host, follow the
+[second-host backup drill](../../docs/operations/free-backup-second-host-drill.md).
 
 **Warning:** Stop the original stack first and never start it again. Both have the same Tailscale
 identity. Access that was removed after the backup is active again after a restore.

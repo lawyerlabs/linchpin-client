@@ -140,6 +140,14 @@ Two code facts constrain rollout:
     (deployment, credential digest, purchase, module list). No document,
     file name or document count leaves the firm server.
 
+For Free Share, the [free offer](https://github.com/lawyerlabs/linchpin-ops/issues/269)
+supersedes the five-publication cap. For clients requesting
+`capabilities=modules.v1&share_usage=v2`, Share reports the monthly count in the plan snapshot with null `limit` and `remaining`.
+The `share` module row reports `free` without allowance fields. When an
+explicit LM1 cap applies, the module row reports actual usage, including
+usage above the cap, with zero remaining when exhausted. Older clients receive
+the legacy wire projection. The service does not enforce the former Free cap.
+
 ### What this changes in ADR 0016
 
 - Extends decision 4: modules are enabled one receipt per module, each

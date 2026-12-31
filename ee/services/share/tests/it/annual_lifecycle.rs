@@ -79,10 +79,12 @@ fn annual_bundle_lifecycle() -> Result<(), Box<dyn std::error::Error>> {
     let err4 = store.activate_plan(&fix.deployment, &fix.receipt_1, lookup).unwrap_err();
     assert_eq!(err4.0, ErrorCode::Conflict, "assertion 4: stale receipt refused with Conflict");
 
-    // --- assertion 5: past expiry the plan falls back to Expired (which produces allowance cap) ---
+    // --- assertion 5: past expiry the plan falls back to Expired with unlimited free publishing ---
     clock.advance(fix.expires_at_2 - now);
     let usage5 = api(store.plan_usage())?;
     assert_eq!(usage5.plan, PlanStatus::Expired, "assertion 5: past expiry plan is Expired");
+
+    assert_eq!((usage5.limit, usage5.remaining), (None, None));
 
     // --- assertion 6: receipt refused for a different deployment ID (clone) ---
     let (clone_store, _, _clone_dir) = open_store_with("9f2504e0-4f89-41d3-9a0c-0305e82c3301", &keys, now);

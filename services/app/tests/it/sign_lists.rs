@@ -228,3 +228,30 @@ async fn search_needs_this_origin_and_names_a_source_that_fails() {
     assert!(crate::message(&body, "warn", "Sign: Drafts could not be searched. Try again later."));
     assert!(!body.contains("Drafts lease") && body.contains("Lease record"), "the other results stay");
 }
+
+#[tokio::test]
+async fn search_respects_sign_denials_and_never_queries_share() {
+    for (op, phase) in [SignOperation::DraftList, SignOperation::RecordList]
+        .into_iter()
+        .flat_map(|op| [Phase::Admission, Phase::Disclosure].map(|phase| (op, phase)))
+    {
+        let mut site = site();
+        assert!(site.app.plan.is_none() && site.app.licence.is_none());
+        site.draft(USER, "Synthetic confidential draft");
+        site.record(RECORD, USER, "Synthetic confidential record", "2026-12-17T10:00:00Z");
+        let (share, upstream) = super::share_state(None, Err(linchpin_app::share::ForwardError::Unknown), true);
+        site.app.share = share.share;
+        *site.auth.refusal.lock().unwrap() = Some((op, phase, AdmissionError::Denied));
+
+        let (status, body) = site.call("POST", "/app/search", Some(ORIGIN), "q=confidential").await;
+        assert_eq!(status, StatusCode::OK);
+        let (hidden, visible) = match op {
+            SignOperation::DraftList => ("Synthetic confidential draft", "Synthetic confidential record"),
+            _ => ("Synthetic confidential record", "Synthetic confidential draft"),
+        };
+        assert!(!body.contains(hidden) && body.contains(visible));
+        assert!(body.contains("was not searched. You do not have access to it."));
+        assert!(body.contains("It cannot search Share: file names and messages are encrypted."));
+        assert!(upstream.calls.lock().unwrap().is_empty(), "Search must not query Share contents");
+    }
+}

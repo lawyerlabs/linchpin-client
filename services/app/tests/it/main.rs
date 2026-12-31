@@ -696,12 +696,12 @@ async fn font_routes_serve_woff2_with_correct_hash() {
 /// returns `Denied` for Share and `Ok` for Sign.
 struct StubPlan;
 impl PlanExchange for StubPlan {
-    fn read(&self, _product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+    fn read(&self, product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
         Ok(PlanSnapshot {
             plan: linchpin_auth_client::plan::PlanKind::Free,
             used: 2,
-            limit: Some(5),
-            remaining: Some(3),
+            limit: matches!(product, PlanProduct::Sign).then_some(5),
+            remaining: matches!(product, PlanProduct::Sign).then_some(3),
             resets_at: 9_999_999_999,
             observed_at: 1_000_000,
             entitlement_expires_at: None,
@@ -4966,7 +4966,7 @@ async fn plan_page_shows_a_sign_error_only_where_sign_is_set_up() {
     assert!(sign.contains("Sign is not set up on this server."), "{sign}");
     assert!(!sign.contains("data-tone=\"bad\"") && !sign.contains("<form"), "{sign}");
     assert!(body.contains("<details><summary>Advanced</summary><form method=\"post\" action=\"/app/admin/share/activate\""), "Share keeps its form");
-    assert!(body.contains("2 of 5 used this month"), "{body}");
+    assert!(body.contains("2 used this month, no limit"), "{body}");
 
     let mut unlicensed = without.clone();
     unlicensed.licence = None;
