@@ -306,6 +306,20 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 		return "", err
 	}
 	defer root.Close()
+	needed, err := backupSpace(root)
+	if err != nil {
+		return "", err
+	}
+	var disk unix.Statfs_t
+	if err = unix.Statfs(s.backups, &disk); err != nil {
+		return "", fmt.Errorf("cannot check free space for the backup: %w", err)
+	}
+	if disk.Bsize <= 0 {
+		return "", errors.New("cannot check free space for the backup")
+	}
+	if err = requireSpace(needed, uint64(disk.Bavail)*uint64(disk.Bsize)); err != nil {
+		return "", err
+	}
 	created := s.now().UTC()
 	name = prefix + created.Format("20060102-150405") + suffix
 	final := filepath.Join(s.backups, name)
@@ -313,6 +327,9 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 		return "", errors.New("a backup with this name exists. Try again")
 	}
 	partial := final + ".partial"
+	if err = os.Remove(partial); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
 	file, err := os.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
@@ -353,7 +370,14 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 			_ = file.Chown(int(owner.Uid), int(owner.Gid))
 		}
 	}
-	return name, os.Rename(partial, final)
+	if err = unix.Renameat2(unix.AT_FDCWD, partial, unix.AT_FDCWD, final, unix.RENAME_NOREPLACE); err != nil {
+		return "", err
+	}
+	directory, err := os.Open(s.backups)
+	if err != nil {
+		return "", err
+	}
+	return name, errors.Join(directory.Sync(), directory.Close())
 }
 
 func (s *stack) newKey() error {
