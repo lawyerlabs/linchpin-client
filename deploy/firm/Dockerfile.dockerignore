@@ -24,6 +24,12 @@
 !ee/services/
 !ee/services/share/
 !ee/services/share/**
+!ee/services/plugins/
+!ee/services/plugins/**
+!ee/services/draft/
+!ee/services/draft/**
+!ee/crates/
+!ee/crates/**
 !linchpin/
 !linchpin/contracts/
 !linchpin/contracts/**
