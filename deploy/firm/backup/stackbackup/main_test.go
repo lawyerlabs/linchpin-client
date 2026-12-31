@@ -6,10 +6,13 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -35,6 +38,9 @@ func newStack(t *testing.T, backups string) (*stack, *bytes.Buffer) {
 		if err := os.Mkdir(filepath.Join(data, volume), 0o700); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := os.Mkdir(filepath.Join(data, guard), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	out := &bytes.Buffer{}
 	s := &stack{data: data, owner: owner{os.Getuid(), os.Getgid()}, backups: backups, hostname: host, image: "image:1", out: out,
@@ -191,7 +197,20 @@ func TestRestoreGivesTheSameStackIncludingSignDrafts(t *testing.T) {
 	if err := target.run([]string{"restore"}); err != nil {
 		t.Fatal(err)
 	}
+	output := target.out.(interface{ String() string }).String()
+	if strings.Contains(output, noSignDrafts) {
+		t.Fatal("a backup with Sign recovery was reported as an earlier backup")
+	}
+	if warning, question := strings.Index(output, signReplayWarning), strings.Index(output, "Type yes"); warning < 0 || warning > question {
+		t.Fatal("Sign replay warning must be shown before confirming restore")
+	}
 	want, got := tree(t, source.data), tree(t, target.data)
+	if !target.exists(signMailPause) {
+		t.Fatal("restore did not pause Sign mail")
+	}
+	delete(got, signMailPause)
+	delete(got, signMailProvenance)
+	delete(got, guardReady)
 	for _, name := range []string{"app-state/drafts/.tmp-interrupted", "app-state/lock", "setup-data/.install.lock"} {
 		if _, ok := want[name]; !ok {
 			t.Fatalf("the source has no %s", name)
@@ -490,7 +509,7 @@ func TestInterruptedRestoreStartsAgain(t *testing.T) {
 	if !strings.HasSuffix(got["auth-state/auth.db"], "people") {
 		t.Error("the second restore kept the half-restored file")
 	}
-	if _, ok := got["setup-data/"+marker]; ok {
+	if target.recovering() {
 		t.Error("the marker is still there")
 	}
 }
@@ -516,7 +535,7 @@ func TestInterruptedRestoreLeavesNoConfiguration(t *testing.T) {
 		if err = file.Truncate(info.Size() - cut); err != nil {
 			t.Fatal(err)
 		}
-		return target.extract(file, identity)
+		return target.extract(file, identity, "", nil)
 	}
 	check := func(t *testing.T, target *stack) {
 		t.Helper()
@@ -524,7 +543,7 @@ func TestInterruptedRestoreLeavesNoConfiguration(t *testing.T) {
 		if _, ok := got["auth-config/auth.json"]; ok {
 			t.Error("the configuration is there, but the data is not complete")
 		}
-		if _, ok := got["setup-data/"+marker]; !ok {
+		if _, ok := got[guardMarker]; !ok {
 			t.Error("the marker is not there")
 		}
 	}
@@ -793,7 +812,7 @@ func TestRestoreChecksSignStateBeforeWriting(t *testing.T) {
 				t.Fatal(err)
 			}
 			fails(t, target.run([]string{"restore", "sign.age"}), tc.want)
-			if target.exists("app-state/drafts") || target.exists("setup-data/"+marker) {
+			if target.exists("app-state/drafts") || target.recovering() {
 				t.Fatal("invalid archive altered the target")
 			}
 		})
@@ -813,6 +832,9 @@ func TestRestorePreservesSignRegistrationAndDeployment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			source, out := newStack(t, t.TempDir())
 			useStack(t, source)
+			if err := os.Remove(filepath.Join(source.data, "app-state/drafts/one.bin")); err != nil {
+				t.Fatal(err)
+			}
 			if tc.required {
 				put(t, source, "app-state/"+signRegistrationRequired, "", 0o644)
 			}
@@ -831,6 +853,9 @@ func TestRestorePreservesSignRegistrationAndDeployment(t *testing.T) {
 			if err := target.run([]string{"restore"}); err != nil {
 				t.Fatal(err)
 			}
+			if target.exists(signMailPause) {
+				t.Fatal("restore paused Sign mail without any Sign drafts")
+			}
 			want, got := tree(t, source.data), tree(t, target.data)
 			for _, name := range []string{"app-state/" + signRegistrationRequired, "app-state/" + signRegistration,
 				"setup-data/deployment.json", "app-config/licence.credential", "app-config/app.json"} {
@@ -847,4 +872,206 @@ func TestRestorePreservesSignRegistrationAndDeployment(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResumeSignMailPreservesRestoredState(t *testing.T) {
+	source, key := backedUp(t)
+	target := restoreTarget(t, source, key)
+	if err := target.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	before := tree(t, target.data)
+	target.in = bufio.NewReader(strings.NewReader("no\n"))
+	fails(t, target.run([]string{"resume-sign-mail"}), "still paused")
+	put(t, target, guardMarker, "", 0o600)
+	fails(t, target.run([]string{"resume-sign-mail"}), "finish the restore")
+	if err := os.Remove(filepath.Join(target.data, guardMarker)); err != nil {
+		t.Fatal(err)
+	}
+	target.in = bufio.NewReader(strings.NewReader("reconciled\n"))
+	if err := target.run([]string{"resume-sign-mail"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := before[signMailPause]; !ok {
+		t.Fatal("test restored no pause")
+	}
+	delete(before, signMailPause)
+	if !maps.Equal(before, tree(t, target.data)) {
+		t.Fatal("resuming mail changed restored work or credentials")
+	}
+}
+
+func TestRecoveryGuardChecksLegacyMarkerBeforeStartup(t *testing.T) {
+	target, _ := newStack(t, t.TempDir())
+	put(t, target, legacyMarker, "", 0o600)
+	fails(t, target.prepareGuard(), "did not finish")
+	if target.exists(guardReady) {
+		t.Fatal("existing empty guard directory admitted an incomplete legacy restore")
+	}
+	put(t, target, guardReady, "", 0o600)
+	fails(t, target.prepareGuard(), "did not finish")
+	if target.exists(guardReady) {
+		t.Fatal("legacy restore kept the prior readiness stamp")
+	}
+	if err := os.Remove(filepath.Join(target.data, legacyMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := target.prepareGuard(); err != nil {
+		t.Fatal(err)
+	}
+	if !target.exists(guardReady) {
+		t.Fatal("verified installation was not admitted")
+	}
+	ready := filepath.Join(target.data, guardReady)
+	previous, err := os.ReadFile(ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := target.prepareGuard(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := os.ReadFile(ready)
+	if err != nil || bytes.Equal(previous, current) {
+		t.Fatal("an unchanged readiness token could authorize a later startup")
+	}
+	if err := os.Rename(filepath.Join(target.data, "setup-data"), filepath.Join(target.data, "setup-aside")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, target, "setup-data", "not a directory", 0o600)
+	fails(t, target.prepareGuard(), "cannot check")
+	if target.exists(guardReady) {
+		t.Fatal("an unreadable legacy state kept readiness")
+	}
+
+}
+
+func TestPauseIsBoundToTheNamedRestoredArchive(t *testing.T) {
+	source, key := backedUp(t)
+	old := filepath.Base(archivePath(t, source))
+	before := source.now()
+	raw, err := os.ReadFile(filepath.Join(source.backups, old))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := sha256.Sum256(raw)
+	source.now = func() time.Time { return before.Add(24 * time.Hour) }
+	if err := source.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	target := restoreTarget(t, source, key)
+	if err := target.run([]string{"restore", old}); err != nil {
+		t.Fatal(err)
+	}
+	target.now = func() time.Time { return before.Add(48 * time.Hour) }
+	if err := target.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	provenance, err := os.ReadFile(filepath.Join(target.data, signMailProvenance))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved signMailState
+	if err := json.Unmarshal(provenance, &saved); err != nil || saved.Since != saved.Restored || saved.Restored.Archive != old ||
+		saved.Restored.Created != before.Format(time.RFC3339) || saved.Restored.ID != hex.EncodeToString(sha[:]) {
+		t.Fatalf("pause was not bound to the named restored backup: %v", err)
+	}
+	// Earlier helpers check only the identifier and cannot safely interpret this archive.
+	checked, _, chainedManifest, _, err := target.open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checked.Close()
+	if chainedManifest.Format != formatWithMailLineage {
+		t.Fatal("the successor backup can be mistaken for an archive without mail lineage")
+	}
+	// A fresh restore of the backup made while paused must inherit the older cutoff.
+	recoveredAgain := restoreTarget(t, target, key)
+	if err := recoveredAgain.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	chained, err := recoveredAgain.readSignMailState()
+	if err != nil || chained.Since != saved.Since || chained.Restored.Created != target.now().Format(time.RFC3339) ||
+		chained.Restored.Archive == old || chained.Restored.ID == saved.Restored.ID {
+		t.Fatalf("chained restore lost the reconciliation cutoff or its own snapshot identity: %v", err)
+	}
+	recoveredAgain.in = bufio.NewReader(strings.NewReader("no\n"))
+	fails(t, recoveredAgain.run([]string{"resume-sign-mail"}), "still paused")
+	said(t, recoveredAgain, "Reconcile from earlier backup")
+	said(t, recoveredAgain, saved.Restored.ID)
+
+	for _, invalid := range []string{"", "not JSON", `{"archive":"other.age","created":"wrong","sha256":"wrong"}`} {
+		if invalid == "" {
+			if err := os.Remove(filepath.Join(target.data, signMailProvenance)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			put(t, target, signMailProvenance, invalid, 0o600)
+		}
+		target.in = bufio.NewReader(strings.NewReader("reconciled\n"))
+		fails(t, target.run([]string{"resume-sign-mail"}), "Sign mail stays paused")
+		target.now = func() time.Time { return before.Add(72 * time.Hour) }
+		fails(t, target.run([]string{"create"}), "Sign mail stays paused")
+		if !target.exists(signMailPause) {
+			t.Fatal("invalid provenance cleared the pause")
+		}
+	}
+	// Restore the original checked provenance to exercise the confirmation output.
+	put(t, target, signMailProvenance, string(provenance), 0o600)
+	target.out.(interface{ Reset() }).Reset()
+	target.in = bufio.NewReader(strings.NewReader("no\n"))
+	fails(t, target.run([]string{"resume-sign-mail"}), "still paused")
+	said(t, target, old)
+	said(t, target, before.Format(time.RFC3339))
+	said(t, target, hex.EncodeToString(sha[:]))
+}
+
+func TestRecoveryDirectoryLockExcludesOfflineOperations(t *testing.T) {
+	source, _ := newStack(t, t.TempDir())
+	useStack(t, source)
+	started, err := source.lockGuard(syscall.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = started.Close() })
+	fails(t, source.run([]string{"create"}), "Linchpin is running")
+	// The online public-key change still works alongside service locks.
+	if err := source.run([]string{"new-key"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := started.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.prepareGuard(); err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(source.data, guardReady)
+	before, err := os.ReadFile(ready)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := source.lockGuard(syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := source.lockGuard(syscall.LOCK_SH); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("the startup lock did not fail immediately: %v", err)
+	}
+	if err := source.prepareGuard(); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(ready)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("the checker authorized a new start while a recovery writer held the lock")
+	}
+}
+
+func TestInvalidSignPauseMarkerFailsClosed(t *testing.T) {
+	source, _ := newStack(t, t.TempDir())
+	useStack(t, source)
+	if err := os.Symlink("missing-file", filepath.Join(source.data, signMailPause)); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, source.run([]string{"create"}), "cannot verify the Sign mail pause")
+	fails(t, source.run([]string{"resume-sign-mail"}), "cannot verify the Sign mail pause")
 }

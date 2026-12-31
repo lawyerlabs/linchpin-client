@@ -59,10 +59,11 @@ func requireSpace(required, available uint64) error {
 }
 
 const (
-	manifestName = "linchpin-backup.json"
-	format       = "linchpin-staff-backup"
-	version      = 6
-	maxManifest  = 64 << 10
+	manifestName          = "linchpin-backup.json"
+	format                = "linchpin-staff-backup"
+	formatWithMailLineage = "linchpin-staff-backup-mail-lineage"
+	version               = 6
+	maxManifest           = 64 << 10
 )
 
 // volumes are the stack's data folders, in archive order. A restore writes them in this order and
@@ -122,11 +123,14 @@ func inCapture(name string) bool { return name == captured || strings.HasPrefix(
 
 // manifest is the first record of an archive.
 type manifest struct {
-	Format   string `json:"format"`
-	Version  int    `json:"version"`
-	Created  string `json:"created"`
-	Hostname string `json:"hostname"`
-	Image    string `json:"image"`
+	Format        string            `json:"format"`
+	Version       int               `json:"version"`
+	Created       string            `json:"created"`
+	Hostname      string            `json:"hostname"`
+	Image         string            `json:"image"`
+	SignRecovery  bool              `json:"sign_recovery,omitempty"`
+	SignMailSince *signMailSnapshot `json:"sign_mail_since,omitempty"`
+	snapshotID    string            // Digest of the validated encrypted archive, assigned by open.
 }
 
 // contents maps each archived path to its type, owner, mode and SHA-256.
@@ -152,7 +156,7 @@ func included(volume, name string) bool {
 		}
 		return slices.Contains(appStateFiles, name) || name == records || strings.HasPrefix(name, records+"/")
 	}
-	return !(volume == "setup-data" && (name == marker || name == setupLock))
+	return !(volume == "setup-data" && (name == marker || name == setupLock || path.Join(volume, name) == signMailProvenance))
 }
 
 // walk calls visit for each included folder and regular file, and refuses every other file type.
@@ -305,8 +309,13 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	if err != nil {
 		return m, nil, err
 	}
-	if err = json.Unmarshal(head, &m); err != nil || m.Format != format {
+	if err = json.Unmarshal(head, &m); err != nil || (m.Format != format && m.Format != formatWithMailLineage) {
 		return m, nil, errors.New("this file is not a Linchpin backup")
+	}
+	if (m.Format == formatWithMailLineage) != (m.SignMailSince != nil) ||
+		(m.SignMailSince != nil && (m.Version < signRecoveryVersion || !m.SignRecovery ||
+			!m.SignMailSince.valid() || !snapshotNotAfter(m.SignMailSince.Created, m.Created))) {
+		return m, nil, errors.New("the backup has invalid Sign mail reconciliation history")
 	}
 	volumes := volumes
 	switch m.Version {

@@ -8,6 +8,9 @@ package main
 import (
 	"archive/tar"
 	"bufio"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,8 +32,14 @@ import (
 )
 
 const (
-	// marker is in setup-data while a restore or a move is incomplete. desktop-setup.py refuses to run then.
-	marker = ".restore-incomplete"
+	// The guard directory is mounted read-only by services and contains no firm data.
+	marker             = ".restore-incomplete"
+	guard              = "restore-guard"
+	guardMarker        = guard + "/" + marker
+	guardReady         = guard + "/ready"
+	signMailProvenance = "setup-data/sign-mail-snapshot.json"
+	legacyMarker       = "setup-data/" + marker
+	signMailPause      = guard + "/sign-mail-paused"
 	// setupLock is the lock that desktop-setup.py holds.
 	setupLock     = ".install.lock"
 	recipientFile = "setup-data/backup-recipient"
@@ -102,10 +111,14 @@ func (s *stack) run(arguments []string) error {
 		return s.check(name)
 	case command == "restore" && len(arguments) <= 2:
 		return s.restore(name)
+	case command == "watch-guard" && len(arguments) == 1:
+		return s.watchGuard()
+	case command == "resume-sign-mail" && len(arguments) == 1:
+		return s.resumeSignMail()
 	case command == "move" && len(arguments) == 1:
 		return s.move()
 	}
-	return errors.New("use one of these commands: backup, backup check [FILE], backup new-key, restore [FILE], move")
+	return errors.New("use one of these commands: backup, backup check [FILE], backup new-key, backup resume-sign-mail, restore [FILE], move")
 }
 
 // readHidden reads one line from the terminal and does not show it.
@@ -149,7 +162,14 @@ func (s *stack) lock() (release func(), err error) {
 			return nil, running
 		}
 	}
-	var held []*os.File
+	guardFile, err := s.lockGuard(syscall.LOCK_EX)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, running
+	}
+	if err != nil {
+		return nil, err
+	}
+	held := []*os.File{guardFile}
 	release = func() {
 		for _, file := range held {
 			_ = file.Close()
@@ -158,6 +178,7 @@ func (s *stack) lock() (release func(), err error) {
 	// Setup, Auth and the Assistant stores hold advisory locks while they run.
 	paths := s.locks()
 	if err := s.checkAssistantFolders(); err != nil {
+		release()
 		return nil, err
 	}
 	for _, state := range []string{assistantFolder + "/state", "draft-state"} {
@@ -173,6 +194,7 @@ func (s *stack) lock() (release func(), err error) {
 			}
 			return nil
 		}); err != nil {
+			release()
 			return nil, err
 		}
 	}
@@ -357,7 +379,7 @@ func (s *stack) checkVaultKey() error {
 }
 
 func (s *stack) create() error {
-	if s.exists("setup-data/" + marker) {
+	if s.recovering() {
 		return errors.New("a restore or a move of data did not finish. Run that command again")
 	}
 	if !s.exists("auth-config/auth.json") {
@@ -441,7 +463,19 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 	if err != nil {
 		return "", err
 	}
-	m := manifest{Format: format, Version: version, Created: created.Format(time.RFC3339), Hostname: s.hostname, Image: s.image}
+	m := manifest{Format: format, Version: version, Created: created.Format(time.RFC3339), Hostname: s.hostname, Image: s.image, SignRecovery: true}
+	paused, err := s.signMailPaused()
+	if err != nil {
+		return "", err
+	}
+	if paused {
+		state, err := s.readSignMailState()
+		if err != nil {
+			return "", err
+		}
+		m.SignMailSince = &state.Since
+		m.Format = formatWithMailLineage
+	}
 	written, err := writeArchive(file, root, m, recipient, once.Recipient())
 	if err != nil {
 		return "", err
@@ -476,6 +510,14 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 }
 
 func (s *stack) newKey() error {
+	lock, err := s.lockGuard(syscall.LOCK_SH)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return errors.New("a backup or recovery is in progress. Try again once it finishes")
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	if !s.exists("auth-config/auth.json") {
 		return errors.New("setup is not complete")
 	}
@@ -545,14 +587,18 @@ func (s *stack) open(name string) (*os.File, *age.X25519Identity, manifest, cont
 	if err != nil {
 		return nil, nil, manifest{}, nil, errors.Join(err, file.Close())
 	}
-	m, found, err := readArchive(file, identity, nil, owner{})
+	digest := sha256.New()
+	m, found, err := readArchive(io.TeeReader(file, digest), identity, nil, owner{})
 	if err != nil {
 		return nil, nil, manifest{}, nil, errors.Join(err, file.Close())
 	}
+	m.snapshotID = hex.EncodeToString(digest.Sum(nil))
 	return file, identity, m, found, nil
 }
 
-const noSignDrafts = "This backup is from before backups included Sign drafts, outstanding requests and registration state."
+const noSignDrafts = "This backup predates Sign recovery. It may omit Sign drafts, outstanding requests and registration state."
+const signReplayWarning = "Sign mail will pause after restore. Mail sent after this backup may be missing from the send history."
+const signResumeInstructions = "Sign mail is paused. Sign can still check and file requests. Before resuming, compare the mail server's deliveries with the restored send history. If later deliveries are missing from the send history, recover a backup that has their results before resuming. Backups made while mail is paused keep the earlier reconciliation time. If you cannot account for later mail, leave Sign mail paused."
 
 const noCapture = "This backup is from before backups included Capture. It holds no recordings or transcripts."
 
@@ -585,7 +631,8 @@ func (s *stack) check(name string) error {
 	defer file.Close()
 	fmt.Fprintf(s.out, "\nThis key opens the backup, and the backup is complete.\nMade: %s\nTailscale name: %s\n%s\n",
 		m.Created, m.Hostname, captureSummary(m.Version, found))
-	if m.Version < signRecoveryVersion {
+	fmt.Fprintln(s.out, "Snapshot SHA-256", m.snapshotID)
+	if !m.SignRecovery || m.Version < signRecoveryVersion {
 		fmt.Fprintln(s.out, noSignDrafts)
 	}
 	return nil
@@ -644,7 +691,7 @@ func (s *stack) restore(name string) error {
 		return errors.New("a move of data did not finish. Run the move again before a restore")
 	}
 	// Only a restore writes this marker, and only into an installation without data.
-	if !s.exists("setup-data/" + marker) {
+	if !s.recovering() {
 		used, err := s.used()
 		if err != nil {
 			return err
@@ -654,7 +701,7 @@ func (s *stack) restore(name string) error {
 				"Restore into a new installation. See START-HERE.txt")
 		}
 	}
-	file, identity, m, _, err := s.open(name)
+	file, identity, m, found, err := s.open(name)
 	if err != nil {
 		return err
 	}
@@ -670,8 +717,34 @@ func (s *stack) restore(name string) error {
 	if m.Version < captureVersion {
 		fmt.Fprintf(s.out, "\nWARNING: %s\nTo use Capture after the restore, run setup before you start Linchpin:\n  docker compose run --rm init\n", noCapture)
 	}
-	if m.Version < signRecoveryVersion {
+	if !m.SignRecovery || m.Version < signRecoveryVersion {
 		fmt.Fprintf(s.out, "\nWARNING: %s\n", noSignDrafts)
+	}
+	pauseSignMail, err := s.signMailPaused()
+	if err != nil {
+		return err
+	}
+	pauseSignMail = pauseSignMail || m.SignMailSince != nil
+	for name, entry := range found {
+		if strings.HasPrefix(name, "app-state/"+signDrafts+"/") && strings.HasPrefix(entry, string(tar.TypeReg)+" ") {
+			pauseSignMail = true
+			break
+		}
+	}
+	var paused *signMailState
+	if pauseSignMail {
+		snapshot := signMailSnapshot{Archive: filepath.Base(file.Name()), Created: m.Created, ID: m.snapshotID}
+		if !snapshot.valid() {
+			return errors.New("cannot verify the archive identity and time needed for the Sign mail pause")
+		}
+		paused = &signMailState{Restored: snapshot, Since: snapshot}
+		if m.SignMailSince != nil {
+			paused.Since = *m.SignMailSince
+		}
+		if !paused.valid() {
+			return errors.New("the archive has invalid Sign mail reconciliation history")
+		}
+		fmt.Fprintf(s.out, "\nWARNING: %s\n", signReplayWarning)
 	}
 	if m.Image != s.image {
 		fmt.Fprintf(s.out, "\nWARNING: Another version of Linchpin made it:\n  backup: %s\n  here:   %s\n"+
@@ -683,12 +756,17 @@ func (s *stack) restore(name string) error {
 	if err != nil || strings.ToLower(strings.TrimSpace(answer)) != "yes" {
 		return errors.New("nothing was restored")
 	}
-	if err = s.extract(file, identity); err != nil {
+	if err = s.extract(file, identity, m.snapshotID, paused); err != nil {
 		return fmt.Errorf("the restore did not finish. Run the same command again: %w", err)
 	}
 	// Versions 1 and 2 are from before the shared mail setting.
 	if m.Version < 3 {
 		fmt.Fprint(s.out, "\nThis backup is from an earlier version of Linchpin. Run setup before you start Linchpin:\n  docker compose run --rm init\n")
+	}
+	if paused != nil {
+		fmt.Fprintln(s.out, "\n"+signResumeInstructions)
+		paused.show(s.out)
+		fmt.Fprintln(s.out, "When ready, stop Linchpin, then run:\n  docker compose run --rm backup resume-sign-mail")
 	}
 	fmt.Fprint(s.out, "\nThe restore is complete. Start Linchpin:\n  docker compose up -d\n\n"+
 		"Then look at the page People and at the files that you shared. Access that you removed after\n"+
@@ -696,18 +774,19 @@ func (s *stack) restore(name string) error {
 	return nil
 }
 
-func (s *stack) extract(file *os.File, identity age.Identity) error {
+func (s *stack) extract(file *os.File, identity age.Identity, snapshotID string, paused *signMailState) error {
 	root, err := os.OpenRoot(s.data)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	path := filepath.Join(s.data, "setup-data", marker)
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
+	if err := s.startRecovery(""); err != nil {
 		return err
 	}
-	if err = syncFolders(root, contents{"setup-data": string(rune(tar.TypeDir))}); err != nil {
-		return err
+	if paused != nil {
+		if err := s.setRecoveryFile(signMailPause, ""); err != nil {
+			return err
+		}
 	}
 	for _, volume := range slices.Backward(slices.Insert(slices.Clone(volumes), slices.Index(volumes, "mail-config"), assistantFolder)) {
 		entries, err := os.ReadDir(filepath.Join(s.data, volume))
@@ -729,9 +808,13 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	_, restored, err := readArchive(file, identity, root, s.owner)
+	digest := sha256.New()
+	_, restored, err := readArchive(io.TeeReader(file, digest), identity, root, s.owner)
 	if err != nil {
 		return err
+	}
+	if snapshotID != "" && hex.EncodeToString(digest.Sum(nil)) != snapshotID {
+		return errors.New("the backup changed during restore")
 	}
 	if err = syncFolders(root, restored); err != nil {
 		return err
@@ -740,5 +823,256 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 	if err = makeFolder(root, vaultKey, &tar.Header{Mode: 0o700, Uid: s.owner.uid, Gid: s.owner.gid}); err != nil {
 		return err
 	}
-	return os.Remove(path)
+	if paused != nil {
+		data, err := json.Marshal(paused)
+		if err != nil {
+			return err
+		}
+		if err := s.setRecoveryFile(signMailProvenance, string(data)); err != nil {
+			return err
+		}
+	}
+	return s.finishRecovery()
+}
+
+func (s *stack) recovering() bool {
+	return s.exists(guardMarker) || s.exists(legacyMarker)
+}
+
+func (s *stack) ensureGuard() error {
+	folder := filepath.Join(s.data, guard)
+	if err := os.Mkdir(folder, 0o755); err == nil {
+		if err := s.sync("."); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	info, err := os.Lstat(folder)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0o111 != 0o111 {
+		return errors.New("restore-guard must be a traversable directory")
+	}
+	return nil
+}
+
+// The directory inode is shared by Compose mounts. Service entrypoints keep a
+// shared flock for their lifetime, and offline stack operations take it exclusively.
+func (s *stack) lockGuard(mode int) (*os.File, error) {
+	if err := s.ensureGuard(); err != nil {
+		return nil, err
+	}
+	file, err := os.Open(filepath.Join(s.data, guard))
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(file.Fd()), mode|syscall.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func (s *stack) startRecovery(content string) error {
+	if err := s.ensureGuard(); err != nil {
+		return err
+	}
+	return s.setRecoveryFile(guardMarker, content)
+}
+
+func (s *stack) checkRecoveryMarkers() error {
+	setup, err := os.Lstat(filepath.Join(s.data, "setup-data"))
+	if err != nil || !setup.IsDir() {
+		return errors.New("cannot check for unfinished Linchpin recovery in setup-data")
+	}
+	for _, markerPath := range []string{guardMarker, legacyMarker} {
+		if _, err := os.Lstat(filepath.Join(s.data, markerPath)); err == nil {
+			return errors.New("a restore or a move of data did not finish. Run that command again before starting Linchpin")
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("cannot check for unfinished Linchpin recovery: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *stack) prepareGuard() error {
+	lock, err := s.lockGuard(syscall.LOCK_SH)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		// A writer holds the directory lock, so no startup can use the old token.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := s.checkRecoveryMarkers(); err != nil {
+		removeErr := os.Remove(filepath.Join(s.data, guardReady))
+		if errors.Is(removeErr, fs.ErrNotExist) {
+			removeErr = nil
+		}
+		return errors.Join(err, removeErr)
+	}
+	path := filepath.Join(s.data, guardReady)
+	file, err := os.OpenFile(path+".tmp", os.O_WRONLY|os.O_TRUNC|os.O_CREATE|syscall.O_NOFOLLOW, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(file, rand.Text())
+	if err = errors.Join(err, file.Chmod(0o644), file.Close()); err != nil {
+		return err
+	}
+	// This token must change after a service attempts to start. It is never a durable grant.
+	return os.Rename(path+".tmp", path)
+}
+
+func (s *stack) watchGuard() error {
+	if err := s.ensureGuard(); err != nil {
+		return err
+	}
+	last := ""
+	for {
+		message := ""
+		if err := s.prepareGuard(); err != nil {
+			message = err.Error()
+		}
+		if message != last && message != "" {
+			fmt.Fprintln(os.Stderr, message)
+		}
+		last = message
+		time.Sleep(2 * time.Second)
+	}
+}
+
+func (s *stack) setRecoveryFile(name, content string) error {
+	file, err := os.OpenFile(filepath.Join(s.data, name), os.O_WRONLY|os.O_TRUNC|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(file, content)
+	if err = errors.Join(err, file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return s.sync(filepath.Dir(name))
+}
+
+func (s *stack) finishRecovery() error {
+	if err := os.Remove(filepath.Join(s.data, legacyMarker)); err == nil {
+		if err := s.sync("setup-data"); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(filepath.Join(s.data, guardMarker)); err != nil {
+		return err
+	}
+	return s.sync(guard)
+}
+
+func (s *stack) resumeSignMail() error {
+	release, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer release()
+	if s.recovering() {
+		return errors.New("finish the restore before resuming Sign mail")
+	}
+	paused, err := s.signMailPaused()
+	if err != nil {
+		return err
+	}
+	if !paused {
+		fmt.Fprintln(s.out, "There is no restore pause on Sign mail.")
+		return nil
+	}
+	state, err := s.readSignMailState()
+	if err != nil {
+		return err
+	}
+	state.show(s.out)
+	fmt.Fprint(s.out, signResumeInstructions+"\nHave you checked for deliveries missing from this backup? Type reconciled: ")
+	answer, err := s.in.ReadString('\n')
+	if err != nil || strings.TrimSpace(answer) != "reconciled" {
+		return errors.New("Sign mail is still paused")
+	}
+	if err := os.Remove(filepath.Join(s.data, signMailPause)); err != nil {
+		return err
+	}
+	if err := s.sync(guard); err != nil {
+		return err
+	}
+	fmt.Fprint(s.out, "The restore pause is cleared. Start Linchpin:\n  docker compose up -d\n")
+	return nil
+}
+
+type signMailSnapshot struct {
+	Archive string `json:"archive"`
+	Created string `json:"created"`
+	ID      string `json:"sha256"`
+}
+
+func (s signMailSnapshot) valid() bool {
+	_, clockErr := time.Parse(time.RFC3339, s.Created)
+	digest, digestErr := hex.DecodeString(s.ID)
+	return fs.ValidPath(s.Archive) && s.Archive != "." && filepath.Base(s.Archive) == s.Archive &&
+		clockErr == nil && digestErr == nil && len(digest) == sha256.Size
+}
+
+func (s signMailSnapshot) show(out io.Writer) {
+	fmt.Fprintf(out, "Restored backup %q, made at %s.\nSnapshot SHA-256 %s\n", s.Archive, s.Created, s.ID)
+}
+
+type signMailState struct {
+	Restored signMailSnapshot `json:"restored"`
+	Since    signMailSnapshot `json:"reconcile_since"`
+}
+
+func (state signMailState) valid() bool {
+	return state.Restored.valid() && state.Since.valid() && snapshotNotAfter(state.Since.Created, state.Restored.Created)
+}
+
+func snapshotNotAfter(earlier, later string) bool {
+	left, leftErr := time.Parse(time.RFC3339, earlier)
+	right, rightErr := time.Parse(time.RFC3339, later)
+	return leftErr == nil && rightErr == nil && !left.After(right)
+}
+
+func (state signMailState) show(out io.Writer) {
+	state.Restored.show(out)
+	if state.Since != state.Restored {
+		fmt.Fprintf(out, "Reconcile from earlier backup %q, made at %s.\nEarlier snapshot SHA-256 %s\n",
+			state.Since.Archive, state.Since.Created, state.Since.ID)
+	}
+}
+
+func (s *stack) signMailPaused() (bool, error) {
+	info, err := os.Lstat(filepath.Join(s.data, signMailPause))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false, errors.New("cannot verify the Sign mail pause")
+	}
+	return true, nil
+}
+
+func (s *stack) readSignMailState() (signMailState, error) {
+	var state signMailState
+	file, err := os.OpenFile(filepath.Join(s.data, signMailProvenance), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return state, errors.New("the restored Sign snapshot identity is missing or unreadable. Sign mail stays paused")
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
+		return state, errors.New("the restored Sign snapshot identity is damaged. Sign mail stays paused")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	if err != nil || len(data) > 4096 || json.Unmarshal(data, &state) != nil || !state.valid() {
+		return state, errors.New("the restored Sign snapshot identity is damaged. Sign mail stays paused")
+	}
+	return state, nil
 }

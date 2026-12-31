@@ -27,7 +27,7 @@ services:
     image: ${LINCHPIN_IMAGE}
     user: "0:0"  # As the Tailscale image.
     init: true
-    entrypoint: [python3, /device.py]
+    command: [python3, /device.py]
     volumes: [./device.py:/device.py:ro]
   share-edge: *device
   # The proxy finds this server in place of CanLII, so no test can call CanLII.
