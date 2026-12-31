@@ -822,7 +822,7 @@ impl Workspace {
     async fn resend_copy(self: Rc<Self>) {
         let Some(saved) = self.flow.borrow().saved.clone() else { return };
         if self.flow.borrow().busy
-            || !web_sys::window().and_then(|w| w.confirm_with_message("Send another completed copy to the owner?").ok()).unwrap_or(false)
+            || !web_sys::window().and_then(|w| w.confirm_with_message("Send another completed copy to the sender?").ok()).unwrap_or(false)
         {
             return;
         }
@@ -835,10 +835,12 @@ impl Workspace {
             )
             .await;
         self.busy(false);
-        if result.is_ok_and(|(status, _)| (200..300).contains(&status)) {
-            self.page.say("Completed copy sent again to the owner.");
-        } else {
-            self.page.say("The completed copy was not confirmed. Check status before retrying.");
+        match result {
+            Ok((200, _)) => self.page.say("The mail server accepted the completed copy for the sender."),
+            Ok((413, body)) if body["error"] == "copy_incomplete" => {
+                self.page.say("Email could not carry all the files. Download them from Filed records and share them securely.");
+            }
+            _ => self.page.say("The completed copy was not confirmed. Check status before retrying."),
         }
         let _ = self.copy_resend.focus();
     }

@@ -728,7 +728,7 @@ fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_
         let outcome = sign_mail::send_invitation(mail, &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
         let finished = match outcome {
             DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
-            DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+            DeliveryOutcome::Failed | DeliveryOutcome::Incomplete => crate::sign_drafts::LedgerOutcome::Failed,
             DeliveryOutcome::Uncertain => continue,
         };
         let _ = a.store.finish_ledger_entry(
@@ -838,6 +838,9 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
         s.copy_targets().iter().all(|t| sub.completed_copy(t.slot).is_some_and(|e| e.outcome == Some(crate::sign_drafts::LedgerOutcome::Accepted)))
     });
     let unsent: Vec<String> = sub.unsent_copies().iter().map(|t| format!("{} <{}>", t.name, t.mailbox)).collect();
+    let copy_incomplete = sub.ledger.iter().any(|entry| {
+        entry.kind == crate::sign_drafts::LedgerKind::CompletedCopy && entry.outcome == Some(crate::sign_drafts::LedgerOutcome::Incomplete)
+    });
     // A stored fault says more than the age of the last check, so it comes first.
     let open = matches!(sub.status, SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed);
     // A problem with the hosted copy of a filed request still needs a person.
@@ -847,7 +850,7 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
         crate::sign_drafts::PollFault::HostedErased => "hosted_erased",
         crate::sign_drafts::PollFault::CopyDiffers => "copy_differs",
     });
-    let attention = fault.or((!unsent.is_empty()).then_some("copy_not_sent")).or_else(|| {
+    let attention = fault.or(copy_incomplete.then_some("copy_incomplete")).or((!unsent.is_empty()).then_some("copy_not_sent")).or_else(|| {
         (matches!(sub.status, SubmissionStatus::InProgress | SubmissionStatus::Completed)
             && sub.last_checked_at.is_some_and(|t| t + chrono::Duration::minutes(30) < now_utc()))
         .then_some("hosted_unavailable")
@@ -866,7 +869,7 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
         "signing_order": order,
         "checked_at": sub.last_checked_at.map(|t| t.to_rfc3339()),
         "signers": signers,
-        "completed_copies": if copies_done { "done" } else { "pending" },
+        "completed_copies": if copy_incomplete { "incomplete" } else if copies_done { "done" } else { "pending" },
         "unsent_copies": unsent,
         "record_id": (sub.status == SubmissionStatus::Filed).then(|| id.to_string()),
         "attention": attention,
@@ -937,6 +940,10 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
                 crate::sign_drafts::LedgerKind::OwnerNotice
             }
         };
+        use crate::sign_drafts::{LedgerKind, LedgerSlot};
+        // Both older role labels refer to the sender's completed copy.
+        let staff_copy = ledger_kind == LedgerKind::CompletedCopy && matches!(slot, LedgerSlot::Owner | LedgerSlot::Sender);
+        let slot = if staff_copy { sub.snapshot.as_ref().ok_or_else(invalid)?.sender_copy_slot() } else { slot };
         // An accepted invitation is never sent again, and a refused one did not go out. An
         // invitation with no certain result needs explicit confirmation. Completed copies and
         // owner notices always need confirmation before a duplicate.
@@ -945,7 +952,10 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
                 .ledger
                 .iter()
                 .any(|e| e.kind == ledger_kind && e.slot == slot && matches!(e.outcome, None | Some(crate::sign_drafts::LedgerOutcome::Uncertain))),
-            _ => sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot),
+            _ => sub
+                .ledger
+                .iter()
+                .any(|e| e.kind == ledger_kind && (e.slot == slot || (staff_copy && matches!(e.slot, LedgerSlot::Owner | LedgerSlot::Sender)))),
         };
         if duplicate && !confirm_duplicate {
             return Err(failure(StatusCode::CONFLICT, "confirm_required"));
@@ -974,6 +984,7 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         match again? {
             DeliveryOutcome::Accepted => {}
             DeliveryOutcome::Failed => return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "mail_failed")),
+            DeliveryOutcome::Incomplete => return Err(failure(StatusCode::PAYLOAD_TOO_LARGE, "copy_incomplete")),
             DeliveryOutcome::Uncertain => return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "mail_uncertain")),
         }
         let sub = a.store.submission(&id, &owner).map_err(store_error)?.unwrap_or(sub);
@@ -1030,6 +1041,7 @@ fn finish_resend(
         match outcome {
             DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
             DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+            DeliveryOutcome::Incomplete => crate::sign_drafts::LedgerOutcome::Incomplete,
             DeliveryOutcome::Uncertain => crate::sign_drafts::LedgerOutcome::Uncertain,
         },
     );
@@ -1045,33 +1057,24 @@ fn deliver_completed_copy(
 ) -> Result<DeliveryOutcome, Fault> {
     let mail = a.sign.mail_on().ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"))?;
     let snapshot = sub.snapshot.as_ref().ok_or_else(invalid)?;
-    let (to_name, to_mailbox) = match slot {
-        crate::sign_drafts::LedgerSlot::Index(i) => match snapshot.signers.get(usize::from(i)) {
-            Some(s) => (s.name.as_str(), s.mailbox.as_str()),
-            None => return Err(invalid()),
-        },
-        crate::sign_drafts::LedgerSlot::Owner => (snapshot.owner_name.as_str(), snapshot.owner_mailbox.as_str()),
-        crate::sign_drafts::LedgerSlot::Sender => (snapshot.sender_name.as_str(), snapshot.sender_mailbox.as_str()),
-    };
+    let target = snapshot.copy_targets().into_iter().find(|target| target.slot == slot).ok_or_else(invalid)?;
     let records = record_store(a)?;
     let signed = records.read_artifact(id, firm_sign::ArtifactKind::Signed).map_err(record_error)?;
     let last_signed_at = records.read_meta(id).map_err(record_error)?.and_then(|meta| meta.last_signed_at());
     // The firm's own people also get the signing record; a signer never does.
-    let (certificate, audit_log) = match slot {
-        crate::sign_drafts::LedgerSlot::Index(_) => (None, None),
-        _ => {
-            (records.read_artifact(id, firm_sign::ArtifactKind::Certificate).ok(), records.read_artifact(id, firm_sign::ArtifactKind::AuditLog).ok())
-        }
+    let read = |kind| records.read_artifact(id, kind).map_err(record_error);
+    let signing_record = match slot {
+        crate::sign_drafts::LedgerSlot::Index(_) => None,
+        _ => Some((read(firm_sign::ArtifactKind::Certificate)?, read(firm_sign::ArtifactKind::AuditLog)?)),
     };
-    let signing_record =
-        certificate.as_deref().zip(audit_log.as_deref()).map(|(certificate, audit_log)| sign_mail::SigningRecord { certificate, audit_log });
+    let signing_record = signing_record.as_ref().map(|(certificate, audit_log)| sign_mail::SigningRecord { certificate, audit_log });
     reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot)?;
     let outcome = sign_mail::send_completed_copy(
         mail,
         &sign_mail::CompletedCopy {
-            to_name,
-            to_mailbox,
-            reply_to_mailbox: &snapshot.owner_mailbox,
+            to_name: target.name,
+            to_mailbox: target.mailbox,
+            reply_to_mailbox: &snapshot.sender_mailbox,
             title: &snapshot.title,
             firm_name: &snapshot.firm_name,
             owner_name: &snapshot.owner_name,
@@ -1126,7 +1129,7 @@ fn deliver_slot(
         sub.ledger.iter().find(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot));
     let may_repeat = |outcome| match outcome {
         Some(crate::sign_drafts::LedgerOutcome::Accepted) => false,
-        Some(crate::sign_drafts::LedgerOutcome::Failed) => true,
+        Some(crate::sign_drafts::LedgerOutcome::Failed | crate::sign_drafts::LedgerOutcome::Incomplete) => true,
         Some(crate::sign_drafts::LedgerOutcome::Uncertain) | None => confirm_duplicate,
     };
     if existing.is_some_and(|entry| !may_repeat(entry.outcome)) {
@@ -1154,7 +1157,7 @@ fn deliver_slot(
     let outcome = sign_mail::send_invitation(mail, &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
     let finished = match outcome {
         DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
-        DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+        DeliveryOutcome::Failed | DeliveryOutcome::Incomplete => crate::sign_drafts::LedgerOutcome::Failed,
         DeliveryOutcome::Uncertain => return,
     };
     let _ = a.store.finish_ledger_entry(

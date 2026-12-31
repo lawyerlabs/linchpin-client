@@ -880,7 +880,7 @@ class ShareAndSignTests(unittest.TestCase):
         self.enrol.assert_not_called()
         app = self.app()
         self.assertEqual(app["sign"]["firm_origin"], desktop_setup.SIGN_ORIGIN)
-        self.assertEqual(app["licence"]["origin"], desktop_setup.LICENCE_ORIGIN)
+        self.assertEqual(app["licence"]["origin"], "https://licensing.linchpinpractice.com")
         self.assertTrue(self.required())
         self.assertIn("Admin > Signing", shown)
         self.assertNotIn(app["licence"]["deployment_id"], shown)
@@ -896,11 +896,11 @@ class ShareAndSignTests(unittest.TestCase):
         desktop_setup.configure_share(self.HOST)
         app = self.app()
         app["sign"] = {**app["sign"], "firm_origin": "https://sign.example.invalid"}
-        app["licence"] = {"origin": "https://licence.example.invalid"}
+        app["licence"] = {"origin": "https://licensing.lawyerxlabs.com"}
         self.app_config.write_text(json.dumps(app))
         self.sign()
         self.assertEqual(self.app()["sign"]["firm_origin"], "https://sign.example.invalid")
-        self.assertEqual(self.app()["licence"]["origin"], "https://licence.example.invalid")
+        self.assertEqual(self.app()["licence"]["origin"], "https://licensing.lawyerxlabs.com")
         self.assertFalse(self.required())
         self.enrol.assert_not_called()
 

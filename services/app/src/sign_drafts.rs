@@ -223,7 +223,7 @@ impl Submission {
         let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.status == SubmissionStatus::Filed) else { return Vec::new() };
         let unsent = |t: &CopyTarget<'_>| match self.completed_copy(t.slot).map(|e| e.outcome) {
             Some(Some(LedgerOutcome::Accepted)) => false,
-            Some(Some(LedgerOutcome::Failed | LedgerOutcome::Uncertain)) => true,
+            Some(Some(LedgerOutcome::Failed | LedgerOutcome::Uncertain | LedgerOutcome::Incomplete)) => true,
             Some(None) | None => !self.copies_pending,
         };
         snapshot.copy_targets().into_iter().filter(unsent).collect()
@@ -275,14 +275,15 @@ pub struct CopyTarget<'a> {
 }
 
 impl SendSnapshot {
-    /// Each signer, the owner, and the sender if their mailbox is not the owner's.
+    pub fn sender_copy_slot(&self) -> LedgerSlot {
+        if self.sender_mailbox.eq_ignore_ascii_case(&self.owner_mailbox) { LedgerSlot::Owner } else { LedgerSlot::Sender }
+    }
+
+    /// Each signer gets a copy, and the sender gets the staff record.
     pub fn copy_targets(&self) -> Vec<CopyTarget<'_>> {
         let target = |slot, name, mailbox| CopyTarget { slot, name, mailbox };
         let mut targets: Vec<_> = self.signers.iter().enumerate().map(|(i, s)| target(LedgerSlot::Index(i as u8), &s.name, &s.mailbox)).collect();
-        targets.push(target(LedgerSlot::Owner, &self.owner_name, &self.owner_mailbox));
-        if self.sender_mailbox != self.owner_mailbox {
-            targets.push(target(LedgerSlot::Sender, &self.sender_name, &self.sender_mailbox));
-        }
+        targets.push(target(self.sender_copy_slot(), &self.sender_name, &self.sender_mailbox));
         targets
     }
 }
@@ -356,6 +357,7 @@ pub enum LedgerOutcome {
     Accepted,
     Failed,
     Uncertain,
+    Incomplete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -687,7 +689,7 @@ impl DraftStore {
         self.poll_result(id, owner, request_id, |sub| sub.copies_pending = false)
     }
 
-    /// The Sign service accepted the filing confirmation.
+    /// No confirmation is left to send: the service accepted it or the local record is gone.
     pub fn finish_confirmation(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
         self.poll_result(id, owner, request_id, |sub| {
             sub.confirm_pending = false;
@@ -1167,7 +1169,7 @@ fn migrate_ledger(sub: &mut Submission) {
             sub.invitations[usize::from(i)] = Some(match e.outcome {
                 None => InvitationStatus::Uncertain,
                 Some(LedgerOutcome::Accepted) => InvitationStatus::Accepted,
-                Some(LedgerOutcome::Failed) => InvitationStatus::Failed,
+                Some(LedgerOutcome::Failed | LedgerOutcome::Incomplete) => InvitationStatus::Failed,
                 Some(LedgerOutcome::Uncertain) => InvitationStatus::Uncertain,
             });
         }
