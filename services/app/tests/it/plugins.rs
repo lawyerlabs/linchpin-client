@@ -306,6 +306,8 @@ fn every_route(package: &str, digest: &str, secret: &str) -> Vec<(&'static str, 
         ("GET", format!("{base}/versions/{digest}"), String::new()),
         post(format!("{base}/versions/{digest}/install"), format!("confirm=x&destination={}", encode(DESTINATION))),
         post(format!("{base}/versions/{digest}/enable"), String::new()),
+        post(format!("{base}/versions/{digest}/revoke"), String::new()),
+        post(format!("{base}/versions/{digest}/revoke/confirm"), "confirm=x".into()),
         post(format!("{base}/disable"), String::new()),
         post(format!("{base}/uninstall"), String::new()),
         post(format!("{base}/uninstall/confirm"), "confirm=x".into()),
@@ -385,8 +387,8 @@ async fn bad_path_values_never_reach_the_service() {
             checked += 1;
         }
     }
-    // Each bad value: 11 routes with a package, 3 with a digest, 3 with a key.
-    assert_eq!(checked, 8 * 17);
+    // Each bad value: 11 routes with a package, 5 with a digest, 5 with a key.
+    assert_eq!(checked, 8 * 21);
     let seen = submit(&service, &format!("{BASE}/access"), "staff=..%2Fkeys&allow=true").await;
     assert_eq!(seen.status, StatusCode::NOT_FOUND);
     assert_eq!(service.calls(), 0);
@@ -705,17 +707,23 @@ async fn available_labels_each_state() {
 async fn package_page_offers_only_what_applies() {
     let enable = format!("{}/enable\"", version(&low()));
     let (disable, uninstall) = (format!("{BASE}/disable\""), format!("{BASE}/uninstall\""));
+    let revoke = format!("{}/revoke\"", version(&low()));
     let (save, delete) = (format!("{BASE}/keys/api_key\""), format!("{BASE}/keys/api_key/delete\""));
     let base = Fake::default;
     let disabled = || vec![(low(), "disabled")];
     // Present and absent forms for each condition.
     for (name, fake, present, absent) in [
-        ("ready", base(), vec![&disable, &uninstall, &save, &delete], vec![&enable]),
-        ("disabled", Fake { versions: disabled(), ..base() }, vec![&enable, &uninstall, &save], vec![&disable]),
-        ("disabled, not approved", Fake { versions: disabled(), approval_current: false, ..base() }, vec![&uninstall], vec![&enable, &disable]),
+        ("ready", base(), vec![&disable, &uninstall, &save, &delete, &revoke], vec![&enable]),
+        ("disabled", Fake { versions: disabled(), ..base() }, vec![&enable, &uninstall, &save, &revoke], vec![&disable]),
+        (
+            "disabled, not approved",
+            Fake { versions: disabled(), approval_current: false, ..base() },
+            vec![&uninstall],
+            vec![&enable, &disable, &revoke],
+        ),
         ("key missing", Fake { key: "missing", ..base() }, vec![&save], vec![&delete]),
-        ("expired", Fake { activation: "inactive", ..base() }, vec![&disable, &uninstall, &delete], vec![&enable, &save]),
-        ("unavailable", Fake { activation: "unavailable", ..base() }, vec![&disable, &uninstall, &delete], vec![&enable, &save]),
+        ("expired", Fake { activation: "inactive", ..base() }, vec![&disable, &uninstall, &delete, &revoke], vec![&enable, &save]),
+        ("unavailable", Fake { activation: "unavailable", ..base() }, vec![&disable, &uninstall, &delete, &revoke], vec![&enable, &save]),
         (
             "expired, disabled",
             Fake { activation: "inactive", versions: disabled(), ..base() },
@@ -817,6 +825,27 @@ async fn deletion_needs_a_confirmation_that_works_once_for_one_target() {
         assert_eq!(submit(&service, &format!("{other}/confirm"), &form).await.status, StatusCode::FORBIDDEN);
         assert_eq!(service.changes().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn revoke_needs_a_confirmation_that_works_once_and_refuses_cross_origin() {
+    let service = Service::new(Fake::default());
+    let path = format!("{}/revoke", version(&low()));
+    let asked = submit(&service, &path, "").await;
+    assert_eq!(asked.status, StatusCode::OK);
+    assert!(asked.body.contains("Revoke approval of firm.canlii"), "{}", asked.body);
+    assert_eq!(service.calls(), 0);
+    // A cross-origin confirm request is refused before the service is called.
+    assert_eq!(
+        send(app(service.clone()), "POST", &format!("{path}/confirm"), "confirm=x", Some("https://other.example")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    let form = format!("confirm={}", encode(&hidden(&asked.body, "confirm")));
+    let seen = submit(&service, &format!("{path}/confirm"), &form).await;
+    assert_eq!(seen.status, StatusCode::OK);
+    assert_eq!(service.changes(), vec![(Method::Delete, format!("/management/v1/packages/{PACKAGE}/{}/approval", low()), String::new())]);
+    assert_eq!(submit(&service, &format!("{path}/confirm"), &form).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(service.changes().len(), 1);
 }
 
 #[tokio::test]

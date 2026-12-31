@@ -24,6 +24,8 @@ use serde::{
     de::{DeserializeOwned, IgnoredAny},
 };
 
+use linchpin_app_package::Package;
+
 use crate::{
     cutover::{
         Inputs, Intent,
@@ -41,6 +43,8 @@ use crate::{
     release::{MAX_ENVELOPE_BYTES, VerifiedRelease, verify_configured},
 };
 
+pub mod apps;
+pub mod installer;
 #[cfg(test)]
 mod tests;
 
@@ -49,12 +53,15 @@ const RECORDS: &str = ".release";
 const INSTALLED: &str = "installed-release.json";
 const LOCK: &str = "stack.lock";
 const ROLLBACK: &str = "rollback";
+/// The data copy of a change to an app. It is separate, so that the copy of a release stays usable.
+const APP_ROLLBACK: &str = "app-rollback";
 /// In the rollback folder: the signed release that the copied data belongs to. It exists only
 /// while the copy is complete.
 const COPIED: &str = "copied-release.json";
 const COPIED_FROM: &str = "copied-from.json";
 const VARIABLE_PREFIX: &str = "LINCHPIN_RELEASE_";
 const START: Duration = Duration::from_secs(300);
+const BACKUP: Duration = Duration::from_secs(1800);
 const HEALTH: Duration = Duration::from_secs(10);
 /// The time that a killed command has to end.
 const END: Duration = Duration::from_secs(30);
@@ -111,7 +118,22 @@ exec /opt/linchpin/bin/share-server serve \
 "#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
 /// other folders each hold the plain-text key of one plugin in memory.
-const NOT_COPIED: [(&str, &str); 3] = [("plugins", "/instance/vault-key"), ("plugins", "/instance/canlii-key"), ("plugins", "/instance/legalx-key")];
+const NOT_COPIED: [(&str, &str); 4] = [
+    ("plugins", "/instance/vault-key"),
+    ("plugins", "/instance/canlii-key"),
+    ("plugins", "/instance/legalx-key"),
+    // The signed packages that the staff app downloaded. It can download them again.
+    ("app", "/instance/app-downloads"),
+];
+
+type VerifyPackage = fn(&[u8]) -> Result<Package, linchpin_app_package::Error>;
+
+/// Whose data a copy step reads or restores.
+#[derive(Clone, Copy)]
+enum Place {
+    Release,
+    Apps,
+}
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
@@ -154,6 +176,7 @@ for live in /live/*; do test -d \"/rollback/data/${live##*/}\"; done
 for live in /live/*; do copy=/rollback/data/${live##*/}; find \"$live/\" -mindepth 1 -delete; cp -a \"$copy/.\" \"$live/\"; diff -r --no-dereference \"$copy/\" \"$live/\" >/dev/null; done
 for live in /live/*; do sync -f \"$live/\"; done";
 const DISCARD: &str = "set -eu; rm -rf /rollback/data";
+const BACKUP_CONTAINER: &str = "linchpin-stack-backup";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -166,12 +189,14 @@ pub enum Error {
     AlreadyInstalled,
     NotInstalled,
     Busy,
-    /// Docker did not confirm that a copy step of an earlier command has ended.
+    /// Docker did not confirm that a backup or copy step of an earlier command has ended.
     CopyActive,
     /// An earlier change did not finish. A person must look at it.
     Interrupted,
     /// The images could not be downloaded and checked. The stack did not change.
     Images,
+    /// The encrypted pre-update backup could not be created and verified.
+    Backup,
     /// The installed release is not healthy, so a rollback would have no safe target.
     Unhealthy,
     /// The first start failed. The data from before the installation is back.
@@ -179,6 +204,14 @@ pub enum Error {
     /// The data could not be copied before the first start.
     Copy,
     Storage,
+    /// The package of an app cannot be used.
+    Package(&'static str),
+    /// The image archive of an app is absent, or is not the archive of the package.
+    Archive,
+    /// A new version of an app did not start. The version from before runs again.
+    App,
+    /// An installed app is not healthy.
+    AppUnhealthy,
 }
 
 impl std::fmt::Display for Error {
@@ -190,13 +223,18 @@ impl std::fmt::Display for Error {
             Self::AlreadyInstalled => "A release is already installed. Use update.",
             Self::NotInstalled => "No release is installed in this folder. Use install.",
             Self::Busy => "Another install or update is active in this folder.",
-            Self::CopyActive => "Docker could not confirm that an earlier copy step has ended. Make sure that Docker runs, then try again.",
+            Self::CopyActive => "Docker could not confirm that an earlier backup or copy step has ended. Make sure that Docker runs, then try again.",
             Self::Interrupted => "An earlier install or update did not finish. Run recover.",
             Self::Images => "The images could not be downloaded and checked. The running services did not change.",
+            Self::Backup => "The encrypted pre-update backup could not be created and verified. Check the saved backup key and free space in backups/. The previous release and its data are in service.",
             Self::Unhealthy => "The installed release is not healthy. Repair it before an update.",
             Self::Start => "The release did not start correctly. The services are stopped, and the data from before the installation is back.",
             Self::Copy => "The data could not be copied before the installation. The services are stopped. The data did not change.",
             Self::Storage => "A file in the stack folder could not be read or written.",
+            Self::Package(reason) => return write!(f, "The app package cannot be used: {reason}. Nothing changed."),
+            Self::Archive => "The image of the app is absent, or it is not the image of the package. Download the app again. Nothing changed.",
+            Self::App => "The app did not start correctly. The version and the data from before are in place.",
+            Self::AppUnhealthy => "An installed app is not healthy. Linchpin itself works.",
         })
     }
 }
@@ -230,6 +268,7 @@ pub struct Stack {
     directory: PathBuf,
     docker: PathBuf,
     verify: Verify,
+    verify_package: VerifyPackage,
     /// The open lock file, for the commands that this process starts.
     fence: RefCell<Option<File>>,
     /// A command could not be ended. It can still change the services, so nothing else may run.
@@ -252,15 +291,15 @@ impl Drop for Active<'_> {
 
 impl Stack {
     pub fn open(directory: &Path) -> Result<Self, Error> {
-        Self::with(directory, Path::new("docker"), verify_configured)
+        Self::with(directory, Path::new("docker"), verify_configured, linchpin_app_package::verify)
     }
 
-    fn with(directory: &Path, docker: &Path, verify: Verify) -> Result<Self, Error> {
+    fn with(directory: &Path, docker: &Path, verify: Verify, verify_package: VerifyPackage) -> Result<Self, Error> {
         let directory = directory.canonicalize().map_err(|_| Error::Storage)?;
         if !directory.join(".env").is_file() {
             return Err(Error::Stack("it has no .env file"));
         }
-        Ok(Self { directory, docker: docker.to_owned(), verify, fence: RefCell::new(None), stuck: Cell::new(false) })
+        Ok(Self { directory, docker: docker.to_owned(), verify, verify_package, fence: RefCell::new(None), stuck: Cell::new(false) })
     }
 
     pub fn installed(&self) -> Result<Option<VerifiedRelease>, Error> {
@@ -312,7 +351,7 @@ impl Stack {
         if self.start(&release).is_ok() && self.healthy(&release, Instant::now() + HEALTH) == Ok(true) && self.record(&envelope).is_ok() {
             // With a recorded release, the copy is no longer used, also if it cannot be deleted now.
             let _ = self.forget_copy();
-            let _ = self.copy(DISCARD, &live, image);
+            let _ = self.copy(DISCARD, &live, image, Place::Release);
             return Ok(());
         }
         self.undo_install(&release, &live)?;
@@ -329,10 +368,10 @@ impl Stack {
             _ => File::open(self.records()).and_then(|records| records.sync_all()).map_err(|_| Error::Interrupted)?,
         }
         self.stop_services(release).map_err(|_| Error::Interrupted)?;
-        self.copy(RESTORE, live, image).map_err(|_| Error::Interrupted)?;
+        self.copy(RESTORE, live, image, Place::Release).map_err(|_| Error::Interrupted)?;
         self.forget_copy()?;
         self.unpin()?;
-        let _ = self.copy(DISCARD, live, image);
+        let _ = self.copy(DISCARD, live, image, Place::Release);
         Ok(())
     }
 
@@ -342,10 +381,12 @@ impl Stack {
         let previous = self.installed()?.ok_or(Error::NotInstalled)?;
         let previous_envelope = read_bounded(&self.records().join(INSTALLED))?;
         let generation = match journal::status(&self.records()).map_err(|_| Error::Interrupted)? {
+            _ if self.app_change_is_pending() => return Err(Error::Interrupted),
             Status::Empty => 1,
             Status::Terminal { outcome: journal::Terminal::Succeeded | journal::Terminal::VerifiedRollback, binding, .. } => binding.generation + 1,
             _ => return Err(Error::Interrupted),
         };
+        self.apps_fit()?;
         let (envelope, candidate) = self.approve(release, approved)?;
         if candidate.manifest().revision <= previous.manifest().revision {
             return Err(Error::Release);
@@ -353,9 +394,13 @@ impl Stack {
         if self.healthy(&previous, Instant::now() + HEALTH) != Ok(true) {
             return Err(Error::Unhealthy);
         }
+        let previous_project = self.project(&previous)?;
         let project = self.project(&candidate)?;
+        if !previous_project.services.contains_key("backup") || !project.services.contains_key("backup") {
+            return Err(Error::Stack("it has no signed encrypted backup service"));
+        }
         // A rollback must stop the services that the candidate started, and find the same data folders.
-        if self.project(&previous)?.fixed != project.fixed {
+        if previous_project.fixed != project.fixed {
             return Err(Error::Stack("it changes more than the Linchpin images with the release"));
         }
         self.prepare(&envelope, &candidate, engine)?;
@@ -377,8 +422,23 @@ impl Stack {
             image: &image,
             applied: false,
         };
-        // Only a stopped service has data that is safe to copy.
-        let saved = self.stop_services(&previous).is_ok() && self.save(&previous_envelope, &live, &image).is_ok();
+        // Only a stopped service has data that is safe to copy. Keep an encrypted, independently
+        // recoverable snapshot before making the local rollback copy or changing the release.
+        if self.stop_services(&previous).is_err() {
+            return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                Ok(Updated::NotStarted)
+            } else {
+                Ok(Updated::ManualRecovery)
+            };
+        }
+        if self.create_verified_backup(&previous).is_err() {
+            return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                Err(Error::Backup)
+            } else {
+                Ok(Updated::ManualRecovery)
+            };
+        }
+        let saved = self.save(&previous_envelope, &live, &image).is_ok();
         let outcome = if saved {
             let verified = |reference: &str| VerifiedIdentity { binding: binding.clone(), reference: reference.to_owned(), verified: true };
             Driver::new(self.records(), project.name.clone()).apply(
@@ -411,7 +471,7 @@ impl Stack {
         };
         // The next update also removes an old copy, so a failure here does not change the result.
         let _ = self.forget_copy();
-        let _ = self.copy(DISCARD, &live, &image);
+        let _ = self.copy(DISCARD, &live, &image, Place::Release);
         Ok(result)
     }
 
@@ -432,7 +492,7 @@ impl Stack {
             return Ok(Recovered::NotInstalled);
         };
         // After a completed update, the copy is old and must not replace newer data.
-        let restore = copied && self.settled().is_err();
+        let restore = copied && self.settled_release().is_err();
         let release = if restore { self.copied_release()? } else { (read_bounded(&self.records().join(INSTALLED))?, installed) };
         let (envelope, release) = release;
         let project = self.project(&release)?;
@@ -450,7 +510,9 @@ impl Stack {
         }
         self.forget_copy()?;
         journal::clear(&self.records()).map_err(|_| Error::Storage)?;
-        let _ = self.copy(DISCARD, &live, image);
+        let _ = self.copy(DISCARD, &live, image, Place::Release);
+        self.recover_apps(&release)?;
+        self.start_apps(&release)?;
         Ok(Recovered::Installed)
     }
 
@@ -458,10 +520,20 @@ impl Stack {
     /// release can use it.
     fn save(&self, release: &[u8], live: &Data, image: &str) -> Result<(), PullError> {
         self.forget_copy().map_err(|_| PullError)?;
-        self.copy(SAVE, live, image)?;
+        self.copy(SAVE, live, image, Place::Release)?;
         let from = serde_json::to_vec(live).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED_FROM), &from).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED), release).map_err(|_| PullError)
+    }
+
+    /// Create an encrypted archive through the stack's existing backup service. The command
+    /// publishes only after its own read-back verification succeeds.
+    fn create_verified_backup(&self, release: &VerifiedRelease) -> Result<(), PullError> {
+        let result = self.compose(release, &["run", "--rm", "--name", &self.backup_container()?, "backup"], BACKUP).map(drop);
+        if result.is_err() {
+            self.remove_backup_container()?;
+        }
+        result
     }
 
     fn copy_is_complete(&self) -> Result<bool, Error> {
@@ -496,7 +568,7 @@ impl Stack {
     fn restore(&self, release: &VerifiedRelease, live: &Data, image: &str) -> Result<(), PullError> {
         self.stop_services(release)?;
         self.remove_stopped(release)?;
-        self.copy(RESTORE, live, image)?;
+        self.copy(RESTORE, live, image, Place::Release)?;
         self.start(release)
     }
 
@@ -505,23 +577,35 @@ impl Stack {
         let _lock = self.lock()?;
         let release = self.settled()?;
         self.project(&release)?;
-        if self.start(&release).is_ok() && self.healthy(&release, Instant::now() + HEALTH) == Ok(true) { Ok(()) } else { Err(Error::Unhealthy) }
+        if self.start(&release).is_err() || self.healthy(&release, Instant::now() + HEALTH) != Ok(true) {
+            return Err(Error::Unhealthy);
+        }
+        self.start_apps(&release)
     }
 
     pub fn stop(&self) -> Result<(), Error> {
         let _lock = self.lock()?;
         let release = self.settled()?;
+        self.stop_apps(&release)?;
         self.stop_services(&release).map_err(|_| Error::Stack("Docker could not stop the services"))
     }
 
     /// Check that the installed release runs, is healthy and has the signed images.
     pub fn check(&self) -> Result<VerifiedRelease, Error> {
         let release = self.settled()?;
-        if self.healthy(&release, Instant::now() + HEALTH) == Ok(true) { Ok(release) } else { Err(Error::Unhealthy) }
+        if self.healthy(&release, Instant::now() + HEALTH) != Ok(true) {
+            return Err(Error::Unhealthy);
+        }
+        self.check_apps()?;
+        Ok(release)
     }
 
-    /// The installed release, if no update is active or interrupted.
+    /// The installed release, if no update of it or of an app is active or interrupted.
     fn settled(&self) -> Result<VerifiedRelease, Error> {
+        if self.app_change_is_pending() { Err(Error::Interrupted) } else { self.settled_release() }
+    }
+
+    fn settled_release(&self) -> Result<VerifiedRelease, Error> {
         let release = self.installed()?.ok_or(Error::NotInstalled)?;
         match journal::status(&self.records()) {
             Ok(Status::Empty | Status::Terminal { outcome: journal::Terminal::Succeeded | journal::Terminal::VerifiedRollback, .. }) => Ok(release),
@@ -548,8 +632,9 @@ impl Stack {
             Locked::exclusive(file).map_err(|error| if matches!(error, fs::TryLockError::WouldBlock) { Error::Busy } else { Error::Storage })?;
         *self.fence.borrow_mut() = Some(lock.try_clone().map_err(|_| Error::Storage)?);
         let lock = Active { stack: self, lock: Some(lock) };
-        // A copy step continues in Docker if its tool was stopped. It must end before anything else.
+        // A backup or copy continues in Docker if its tool was stopped. It must end before anything else.
         self.remove_copy_container().map_err(|_| Error::CopyActive)?;
+        self.remove_backup_container().map_err(|_| Error::CopyActive)?;
         Ok(lock)
     }
 
@@ -720,9 +805,23 @@ impl Stack {
         self.run(command, REMOVE).map(drop)
     }
 
+    fn backup_container(&self) -> Result<String, PullError> {
+        let metadata = fs::metadata(self.records()).map_err(|_| PullError)?;
+        Ok(format!("{BACKUP_CONTAINER}-{}-{}", metadata.dev(), metadata.ino()))
+    }
+
+    fn remove_backup_container(&self) -> Result<(), PullError> {
+        let mut command = Command::new(&self.docker);
+        command.args(["rm", "--force", &self.backup_container()?]);
+        self.run(command, REMOVE).map(drop)
+    }
+
     /// Run one copy step as root in a container with no network, because the services own their files.
-    fn copy(&self, script: &str, live: &Data, image: &str) -> Result<(), PullError> {
-        let rollback = self.records().join(ROLLBACK);
+    fn copy(&self, script: &str, live: &Data, image: &str, place: Place) -> Result<(), PullError> {
+        let rollback = self.records().join(match place {
+            Place::Release => ROLLBACK,
+            Place::Apps => APP_ROLLBACK,
+        });
         match fs::DirBuilder::new().mode(0o700).create(&rollback) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(PullError),
             _ => (),
@@ -780,14 +879,21 @@ impl Stack {
     /// `.env`. Each command gets the images of the release in the same way. Thus the project that was
     /// checked is also the project that starts, stops and reports its health.
     fn compose(&self, release: &VerifiedRelease, arguments: &[&str], timeout: Duration) -> Result<Vec<u8>, PullError> {
+        let mut command = self.compose_command();
+        command.envs(variables(release)).args(arguments);
+        self.run(command, timeout)
+    }
+
+    /// `docker compose` without the variables of the caller.
+    fn compose_command(&self) -> Command {
         let mut command = Command::new(&self.docker);
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_some_and(|name| name.starts_with("COMPOSE_") || name.starts_with(VARIABLE_PREFIX)) {
                 command.env_remove(name);
             }
         }
-        command.current_dir(&self.directory).envs(variables(release)).arg("compose").args(arguments);
-        self.run(command, timeout)
+        command.current_dir(&self.directory).arg("compose");
+        command
     }
 }
 
@@ -946,7 +1052,10 @@ struct CapturePlace {
 struct KeyPlaces {
     database: PathBuf,
     receipt_file: PathBuf,
-    draft: Option<DraftPlaces>,
+    draft: Option<ReceiptPlace>,
+    finance: Option<ReceiptPlace>,
+    time: Option<ReceiptPlace>,
+    assistant: Option<ReceiptPlace>,
     vault_key_file: Option<PathBuf>,
     canlii_key_mount: Option<PathBuf>,
     #[serde(default)]
@@ -968,7 +1077,7 @@ struct Data {
 }
 
 #[derive(Deserialize)]
-struct DraftPlaces {
+struct ReceiptPlace {
     receipt_file: PathBuf,
 }
 
@@ -1144,7 +1253,13 @@ impl Project {
         if !target(&places.database).is_some_and(|target| DATA.contains(&("plugins", target))) {
             return Err(Error::Stack("the plugin database is not in the data that an update copies"));
         }
-        let receipts = [Some(&places.receipt_file), places.draft.as_ref().map(|draft| &draft.receipt_file)];
+        let receipts = [
+            Some(&places.receipt_file),
+            places.draft.as_ref().map(|app| &app.receipt_file),
+            places.finance.as_ref().map(|app| &app.receipt_file),
+            places.time.as_ref().map(|app| &app.receipt_file),
+            places.assistant.as_ref().map(|app| &app.receipt_file),
+        ];
         if receipts.into_iter().flatten().any(|path| target(path).is_none_or(|target| NOT_COPIED.contains(&("plugins", target)))) {
             return Err(Error::Stack("a plugin receipt is not in the data that an update copies"));
         }

@@ -264,7 +264,10 @@ def recovery_key(output):
 # Each stored file with its owner, mode and content. The two lock files are empty and are not data.
 INVENTORY = """
 import hashlib, os
-for folder, _, files in os.walk("/data"):
+for folder, directories, files in os.walk("/data"):
+    if folder == "/data/apps":
+        directories[:] = [name for name in directories if name == "assistant"]
+        files = []
     for path in [folder] + [os.path.join(folder, file) for file in files]:
         info = os.stat(path)
         content = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.isfile(path) else ""
@@ -282,11 +285,15 @@ def back_up_and_restore(stack):
     if not running.returncode or "Linchpin is running" not in running.stderr:
         sys.exit(f"a backup of a running stack was not refused:\n{running.stdout}{running.stderr}")
     compose(stack, "stop")
+    assistant = stack / "data/apps/assistant/state"
+    assistant.mkdir(parents=True, exist_ok=True)
+    (assistant / "rehearsal-records.sealed").write_bytes(b"synthetic Assistant state")
     output = in_terminal(stack, ["backup"], [("(not shown):", recovery_key)])
     key = recovery_key(output)
     before = inventory(stack)
-    if not any("tailscaled.state" in line for line in before) or not any("auth.db" in line for line in before):
-        sys.exit("the stack has no data to compare")
+    for required in ("tailscaled.state", "auth.db", "/data/apps/assistant/state/rehearsal-records.sealed"):
+        if not any(required in line for line in before):
+            sys.exit(f"the stack has no {required} to compare")
     in_terminal(stack, ["backup", "check"], [("(not shown):", key)])
     # An empty installation, as on another computer.
     compose(stack, "--profile", "setup", "down", "-v")
@@ -394,7 +401,7 @@ def add_and_remove_legalx(stack):
     for text in (f"{added}\nLINCHPIN_LEGALX_IMAGE={image}\n", before):
         settings.write_text(text)
         in_terminal(stack, ["init"], [("[y/N]:", "")])
-        compose(stack, "up", "-d", "--remove-orphans")
+        compose(stack, "up", "-d")
         compose(stack, "restart", "plugins")
         compose(stack, "exec", "-T", "edge", "python3", "-c", PROBE)
         probe_canlii(stack)
@@ -402,6 +409,21 @@ def add_and_remove_legalx(stack):
             probe_backend(stack, "legalx", for_legalx(CANLII_IN_PROBE), for_legalx(CANLII_OUT_PROBE))
             # The plugin service makes this file in each key folder, and the backend sees the same folder.
             compose(stack, "exec", "-T", "legalx", "test", "-f", "/run/plugin-keys/service.lock")
+            compose(stack, "stop", "plugins")
+            compose(stack, "rm", "-sf", "legalx", "legalx-proxy", "synthetic-legalx")
+    in_folder(stack, """python3 - <<'END'
+import json
+settings = json.load(open("/data/plugins-config/plugins.json"))
+assert settings["hosted_legalx"] is True
+assert "firm.legalx" not in settings["backends"]
+assert "firm.legalx" not in settings["key_mounts"]
+END""")
+    project = re.search(r"(?m)^COMPOSE_PROJECT_NAME=(.*)$", before)[1]
+    for network in ("legalx", "legalx-ingress", "legalx-egress"):
+        ids = subprocess.check_output(["docker", "network", "ls", "-q", "--filter", f"label=com.docker.compose.project={project}",
+                                       "--filter", f"label=com.docker.compose.network={network}"], text=True).split()
+        if ids:
+            subprocess.run(["docker", "network", "rm", *ids], check=True)
 
 
 def token(text):

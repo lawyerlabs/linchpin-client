@@ -33,6 +33,8 @@ fn state(bridge: Arc<dyn Exchange>, store: Option<Arc<FirmSettingsStore>>) -> Ap
         plugins: None,
         draft: None,
         convert: None,
+        finance: None,
+        time: None,
     }
 }
 
@@ -160,8 +162,10 @@ async fn one_save_writes_the_name_the_address_and_a_new_lawyer() {
     // A save with no change adds no history.
     assert_eq!(save(&app, &[]).await.0, StatusCode::SEE_OTHER);
     assert_eq!(store.read().unwrap().details_history.len(), 2);
-    // Get started has the same form, and the save returns there.
+    // Get started links to the only editor, and the save returns there.
     let (_, page) = send_on(app.clone(), get("/app/admin/onboarding")).await;
+    assert!(!page.contains(SAVE) && page.contains("/app/admin/firm?from=onboarding"));
+    let (_, page) = send_on(app.clone(), get("/app/admin/firm?from=onboarding")).await;
     let response = app.oneshot(post(SAVE, &form(&page, SAVE, &[("name", "New LLP")]), Some(ORIGIN))).await.unwrap();
     assert_eq!(response.headers()[header::LOCATION], "/app/admin/onboarding?done=firm");
     assert_eq!(store.read().unwrap().firm_name.as_deref(), Some("New LLP"));
@@ -176,7 +180,7 @@ async fn each_bad_field_is_marked_and_nothing_is_saved() {
     let (ada_lso, new_lso) = (control(&ids[0], "lso_number"), "new.lso_number");
     let typed = [("name", ""), ("address", "a\nb\nc\nd\ne\nf"), (&ada_lso, "bad"), ("new.name", "Bob"), (new_lso, "P67890")];
     let typed = [&typed[..], &[("new.phone", "416-555-0102"), ("new.email", "bob@example.com")]].concat();
-    for from in [PAGE, "/app/admin/onboarding"] {
+    for from in [PAGE, "/app/admin/firm?from=onboarding"] {
         let app = admin(&store);
         let (_, page) = send_on(app.clone(), get(from)).await;
         let (st, text) = send_on(app, post(SAVE, &form(&page, SAVE, &typed), Some(ORIGIN))).await;
@@ -199,7 +203,8 @@ async fn each_bad_field_is_marked_and_nothing_is_saved() {
         assert!(text.contains("value=\"bad\"") && text.contains("value=\"Bob\"") && text.contains("a\nb\nc\nd\ne\nf"), "the typed values stay");
         // The typed values and the error are not in a closed section.
         assert_eq!(text.matches("<details class=\"row-edit\" open>").count(), 1);
-        assert_eq!(text.matches("<details class=\"reveal\" open>").count(), if from == PAGE { 1 } else { 2 });
+        assert_eq!(text.matches("<details class=\"reveal\" open>").count(), 1);
+        assert_eq!(text.contains("Back to setup"), from != PAGE);
         let mut names: Vec<&str> = text.split(" id=\"").skip(1).filter_map(|t| t.split('"').next()).collect();
         names.sort_unstable();
         assert!(names.windows(2).all(|w| w[0] != w[1]), "duplicate ids: {names:?}");

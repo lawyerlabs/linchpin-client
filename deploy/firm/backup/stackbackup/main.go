@@ -150,8 +150,27 @@ func (s *stack) lock() (release func(), err error) {
 			_ = file.Close()
 		}
 	}
-	// desktop-setup.py locks its file. Auth locks its data folder for as long as it runs.
-	for _, path := range s.locks() {
+	// Setup, Auth and the Assistant stores hold advisory locks while they run.
+	paths := s.locks()
+	if err := s.checkAssistantFolders(); err != nil {
+		return nil, err
+	}
+	assistantState := assistantFolder + "/state"
+	if err := fs.WalkDir(os.DirFS(s.data), assistantState, func(name string, entry fs.DirEntry, err error) error {
+		if name == assistantState && errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if entry.Name() == "lock" && entry.Type().IsRegular() {
+			paths = append(paths, filepath.Join(s.data, name))
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, path := range paths {
 		file, err := os.Open(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -287,6 +306,20 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 		return "", err
 	}
 	defer root.Close()
+	needed, err := backupSpace(root)
+	if err != nil {
+		return "", err
+	}
+	var disk unix.Statfs_t
+	if err = unix.Statfs(s.backups, &disk); err != nil {
+		return "", fmt.Errorf("cannot check free space for the backup: %w", err)
+	}
+	if disk.Bsize <= 0 {
+		return "", errors.New("cannot check free space for the backup")
+	}
+	if err = requireSpace(needed, uint64(disk.Bavail)*uint64(disk.Bsize)); err != nil {
+		return "", err
+	}
 	created := s.now().UTC()
 	name = prefix + created.Format("20060102-150405") + suffix
 	final := filepath.Join(s.backups, name)
@@ -294,6 +327,9 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 		return "", errors.New("a backup with this name exists. Try again")
 	}
 	partial := final + ".partial"
+	if err = os.Remove(partial); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
 	file, err := os.OpenFile(partial, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
@@ -334,7 +370,14 @@ func (s *stack) writeBackup(recipient age.Recipient) (name string, err error) {
 			_ = file.Chown(int(owner.Uid), int(owner.Gid))
 		}
 	}
-	return name, os.Rename(partial, final)
+	if err = unix.Renameat2(unix.AT_FDCWD, partial, unix.AT_FDCWD, final, unix.RENAME_NOREPLACE); err != nil {
+		return "", err
+	}
+	directory, err := os.Open(s.backups)
+	if err != nil {
+		return "", err
+	}
+	return name, errors.Join(directory.Sync(), directory.Close())
 }
 
 func (s *stack) newKey() error {
@@ -424,9 +467,33 @@ func (s *stack) check(name string) error {
 	return nil
 }
 
+// Assistant is the only separately installed app restored by the desktop backup.
+func (s *stack) checkAssistantFolders() error {
+	for _, name := range []string{"apps", assistantFolder} {
+		info, err := os.Lstat(filepath.Join(s.data, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s is not a folder", name)
+		}
+	}
+	return nil
+}
+
 // used reports whether the installation has data of its own. An early "docker compose up" or a
 // stopped setup leaves only a Tailscale device that nobody uses, and that is not such data.
 func (s *stack) used() (bool, error) {
+	entries, err := os.ReadDir(filepath.Join(s.data, assistantFolder))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if len(entries) > 0 {
+		return true, nil
+	}
 	for _, volume := range volumes {
 		if volume == "setup-data" || strings.HasSuffix(volume, "tailnet-state") {
 			continue
@@ -509,8 +576,11 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 	if err = syncFolders(root, contents{"setup-data": string(rune(tar.TypeDir))}); err != nil {
 		return err
 	}
-	for _, volume := range slices.Backward(volumes) {
+	for _, volume := range slices.Backward(slices.Insert(slices.Clone(volumes), slices.Index(volumes, "mail-config"), assistantFolder)) {
 		entries, err := os.ReadDir(filepath.Join(s.data, volume))
+		if volume == assistantFolder && errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -518,7 +588,7 @@ func (s *stack) extract(file *os.File, identity age.Identity) error {
 			if volume == "setup-data" && (entry.Name() == marker || entry.Name() == setupLock) {
 				continue
 			}
-			if err = os.RemoveAll(filepath.Join(s.data, volume, entry.Name())); err != nil {
+			if err = root.RemoveAll(filepath.Join(volume, entry.Name())); err != nil {
 				return err
 			}
 		}

@@ -43,7 +43,7 @@ pub struct DraftState {
     pub release: Release,
     /// Create requests that were already done.
     pub once: Once,
-    menu: Menu,
+    pub menu: Menu,
 }
 
 impl DraftState {
@@ -52,34 +52,34 @@ impl DraftState {
         let release = Release::embedded(&contract).map_err(|e| format!("draft release: {e}"))?;
         Ok(Self { exchange, forward, editor, contract, release, once: Once::default(), menu: Menu::default() })
     }
-
-    /// Whether the menu shows Draft for this session, or `None` when that is not known.
-    pub fn in_menu(&self, session_tag: &str) -> Option<bool> {
-        self.menu.get(session_tag, Instant::now())
-    }
-
-    pub fn set_menu(&self, session_tag: &str, shown: Option<bool>) {
-        self.menu.set(session_tag, shown, Instant::now());
-    }
 }
 
-/// Which sessions show Draft in the menu. It is for the menu only: the Draft service checks each
-/// request again.
+/// Which sessions show an app, such as Draft, in the menu. It is for the menu only: the service of
+/// the app checks each request again.
 #[derive(Default)]
-struct Menu(Mutex<HashMap<String, (bool, Instant)>>);
+pub struct Menu(Mutex<HashMap<String, (bool, Instant)>>);
 
 impl Menu {
     const KNOWN: Duration = Duration::from_secs(60);
-    /// After a failed check, a page must not wait for Draft again at once.
+    /// After a failed check, a page must not wait for the app again at once.
     const FAILED: Duration = Duration::from_secs(10);
     const SESSIONS: usize = 4096;
 
-    fn get(&self, tag: &str, now: Instant) -> Option<bool> {
+    /// Whether the menu shows the app for this session, or `None` when that is not known.
+    pub fn get(&self, session_tag: &str) -> Option<bool> {
+        self.get_at(session_tag, Instant::now())
+    }
+
+    pub fn set(&self, session_tag: &str, shown: Option<bool>) {
+        self.set_at(session_tag, shown, Instant::now());
+    }
+
+    fn get_at(&self, tag: &str, now: Instant) -> Option<bool> {
         let menu = self.0.lock().unwrap_or_else(|e| e.into_inner());
         menu.get(tag).filter(|(_, until)| *until > now).map(|(shown, _)| *shown)
     }
 
-    fn set(&self, tag: &str, shown: Option<bool>, now: Instant) {
+    fn set_at(&self, tag: &str, shown: Option<bool>, now: Instant) {
         let mut menu = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if menu.len() >= Self::SESSIONS {
             menu.retain(|_, (_, until)| *until > now);
@@ -222,12 +222,12 @@ mod tests {
     fn the_menu_forgets_an_answer() {
         let menu = Menu::default();
         let now = Instant::now();
-        menu.set("a", Some(true), now);
-        menu.set("b", None, now);
-        assert_eq!((menu.get("a", now), menu.get("b", now), menu.get("c", now)), (Some(true), Some(false), None));
-        assert_eq!(menu.get("b", now + Menu::FAILED), None);
-        assert_eq!(menu.get("a", now + Menu::FAILED), Some(true));
-        assert_eq!(menu.get("a", now + Menu::KNOWN), None);
+        menu.set_at("a", Some(true), now);
+        menu.set_at("b", None, now);
+        assert_eq!((menu.get_at("a", now), menu.get_at("b", now), menu.get_at("c", now)), (Some(true), Some(false), None));
+        assert_eq!(menu.get_at("b", now + Menu::FAILED), None);
+        assert_eq!(menu.get_at("a", now + Menu::FAILED), Some(true));
+        assert_eq!(menu.get_at("a", now + Menu::KNOWN), None);
     }
 
     #[test]

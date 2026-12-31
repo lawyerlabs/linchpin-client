@@ -13,8 +13,9 @@ use linchpin_auth_server::{
     mail::{FakeSink, MailTransport},
     router,
     store::admission::{
-        AI_AUDIENCE, CheckOutcome, CheckRequest, DRAFT_STAFF_AUDIENCE, Decision, DenyReason, LINCHPIN_APP_SESSION_AUDIENCE, PLUGINS_AUDIENCE,
-        PLUGINS_STAFF_AUDIENCE, Phase, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE, SIGN_STAFF_AUDIENCE, Target,
+        AI_AUDIENCE, CheckOutcome, CheckRequest, DRAFT_STAFF_AUDIENCE, Decision, DenyReason, FINANCE_STAFF_AUDIENCE, LINCHPIN_APP_SESSION_AUDIENCE,
+        PLUGINS_AUDIENCE, PLUGINS_STAFF_AUDIENCE, Phase, REGISTER_STAFF_AUDIENCE, Registry, SHARE_AUDIENCE, SHARE_STAFF_AUDIENCE, SIGN_AUDIENCE,
+        SIGN_STAFF_AUDIENCE, TIME_STAFF_AUDIENCE, Target,
     },
 };
 use sha2::{Digest, Sha256};
@@ -219,7 +220,7 @@ fn delegation_needs_installation_registered_audience_and_a_live_session() {
 /// Puts a current database back at version 11, with the tables that version 12 drops.
 fn downgrade_to_v11(data: &Path) {
     let conn = raw(data);
-    conn.execute_batch("DROP TABLE delegated_tokens;").unwrap();
+    conn.execute_batch("ALTER TABLE bootstrap_links DROP COLUMN host_recovery; DROP TABLE delegated_tokens;").unwrap();
     conn.execute_batch(include_str!("../../src/store/schema_v5.sql")).unwrap();
     conn.execute_batch(
         "CREATE TABLE delegated_tokens (hash TEXT, device_id TEXT, user_id TEXT, audience TEXT, expires_at INTEGER, created_at INTEGER);",
@@ -990,6 +991,13 @@ mod session_bridge {
         w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).unwrap();
         let kept: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM delegated_tokens WHERE rowid >= ?1", [newest], |r| r.get(0)).unwrap();
         assert_eq!(kept, 2);
+        // Finance and Time get one token for each of their pages, so they have the same rule. Others are refused.
+        for _ in 0..40 {
+            w.store.session_delegate(&session, FINANCE_STAFF_AUDIENCE).unwrap();
+            w.store.session_delegate(&session, TIME_STAFF_AUDIENCE).unwrap();
+        }
+        assert_eq!(live(TIME_STAFF_AUDIENCE), 32);
+        assert_eq!((live(FINANCE_STAFF_AUDIENCE), live(LINCHPIN_APP_SESSION_AUDIENCE), live(SHARE_AUDIENCE)), (32, 32, 1));
         // Sign-out still ends the session at once.
         raw(&w.data).execute("UPDATE sessions SET revoked = 1", []).unwrap();
         assert!(w.store.session_delegate(&session, LINCHPIN_APP_SESSION_AUDIENCE).is_err());
@@ -1816,6 +1824,8 @@ mod draft_links {
     fn draft_req(token: &str, operation: &str, phase: Phase, owner: Option<&str>) -> CheckRequest {
         let (kind, id) = if operation.ends_with(".list") {
             ("draft_installation", PRODUCT)
+        } else if operation.contains("template") {
+            ("draft_template", "tpl_00000000000000000000000000000001")
         } else if operation.contains("proceeding") {
             ("draft_proceeding", "prd_00000000000000000000000000000001")
         } else {
@@ -1891,6 +1901,24 @@ mod draft_links {
         }
         let used: i64 = raw(&w.data).query_row("SELECT COUNT(*) FROM audit_events WHERE event = 'draft_link_used'", [], |r| r.get(0)).unwrap();
         assert!(used >= 1, "linked decisions write draft_link_used");
+    }
+
+    #[test]
+    fn a_draft_link_gives_nothing_for_firm_templates() {
+        let (mut w, bob, carol, token, svc) = setup();
+        let sess = admin_session(&mut w);
+        grant(&mut w, &sess, &carol, &bob);
+        for (op, phase) in [
+            ("draft.template.list", Phase::Admission),
+            ("draft.template.read", Phase::Disclosure),
+            ("draft.template.create", Phase::Effect),
+            ("draft.template.publish", Phase::Effect),
+            ("draft.template.save", Phase::Effect),
+            ("draft.template.delete", Phase::Effect),
+        ] {
+            assert_eq!(decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&carol))).decision, "allow", "{op}");
+            assert_eq!(decide(&mut w, &svc, &draft_req(&token, op, phase, Some(&bob))).decision, "deny", "{op}");
+        }
     }
 
     #[test]
@@ -1988,7 +2016,7 @@ mod draft_links {
         let data = w.data.clone();
         drop(w.store);
         let store = Store::open(&data, clock).unwrap();
-        assert_eq!(raw(&data).query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0)).unwrap(), 12);
+        assert_eq!(raw(&data).query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0)).unwrap(), 13);
         let mut w2 = W { store, clock: Arc::new(ManualClock::new(T0)), _dir: temp_root(), data };
         let pair = signed_in(&mut w2.store, "carol@example.invalid");
         let token = delegated(&mut w2, &pair, SIGN_STAFF_AUDIENCE);
@@ -2597,4 +2625,149 @@ mod members_http {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{op}");
         }
     }
+}
+
+/// The apps that draw their own pages: every active person can use one, and only an administrator can administer it.
+mod served_apps {
+    use super::*;
+
+    const APPS: [(&str, &str); 2] = [("finance", FINANCE_STAFF_AUDIENCE), ("time", TIME_STAFF_AUDIENCE)];
+
+    fn ask(w: &mut W, (app, audience): (&str, &str), svc: &str, token: &str, operation: &str) -> Decision {
+        let mut request = req(token, &format!("{app}.{operation}"), Phase::Admission, &format!("{app}_installation"), PRODUCT, None);
+        request.audience = audience.into();
+        decide(w, svc, &request)
+    }
+
+    #[test]
+    fn only_an_administrator_can_administer_an_app() {
+        for app in APPS {
+            administers(app);
+        }
+    }
+
+    fn administers(app: (&str, &str)) {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        let svc = service(&mut w, app.1);
+        let [ada_token, bob_token] = ["ada@example.invalid", "bob@example.invalid"].map(|email| {
+            let session = signed_in(&mut w.store, email);
+            delegated(&mut w, &session, app.1)
+        });
+        for operation in ["use", "administer"] {
+            assert_eq!(ask(&mut w, app, &svc, &ada_token, operation).decision, "allow", "{operation}");
+        }
+        assert_eq!(ask(&mut w, app, &svc, &bob_token, "use").user_id, Some(bob.clone()));
+        denied(&ask(&mut w, app, &svc, &bob_token, "administer"), DenyReason::NotPermitted);
+        // The next check sees a new administrator, and one who is not an administrator any more.
+        raw(&w.data).execute("UPDATE users SET is_admin = 1 - is_admin", []).unwrap();
+        assert_eq!(ask(&mut w, app, &svc, &bob_token, "administer").decision, "allow");
+        denied(&ask(&mut w, app, &svc, &ada_token, "administer"), DenyReason::NotPermitted);
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+        denied(&ask(&mut w, app, &svc, &bob_token, "use"), DenyReason::AccountDisabled);
+        // The target is always this installation.
+        let mut other = req(&ada_token, &format!("{}.use", app.0), Phase::Admission, &format!("{}_installation", app.0), "another", None);
+        other.audience = app.1.into();
+        denied(&decide(&mut w, &svc, &other), DenyReason::InvalidTarget);
+    }
+
+    #[tokio::test]
+    async fn only_the_service_of_the_app_gets_the_names_of_the_staff() {
+        for (app, audience) in APPS {
+            names(app, audience).await;
+        }
+    }
+
+    async fn names(served: &str, audience: &str) {
+        let mut w = world();
+        let bob = add_member(&mut w.store, "bob@example.invalid", false);
+        raw(&w.data).execute("UPDATE users SET active = 0 WHERE id = ?1", [&bob]).unwrap();
+        let ada = user_id(&w, "ada@example.invalid");
+        let (svc, draft_svc) = (service(&mut w, audience), service(&mut w, DRAFT_STAFF_AUDIENCE));
+        let register_svc = service(&mut w, REGISTER_STAFF_AUDIENCE);
+        let other_svc = service(&mut w, if served == "time" { FINANCE_STAFF_AUDIENCE } else { TIME_STAFF_AUDIENCE });
+        let session = signed_in(&mut w.store, "ada@example.invalid");
+        let staff_token = delegated(&mut w, &session, audience);
+        let app = |admission| {
+            let store = Store::open(&w.data, w.clock.clone()).unwrap();
+            let transport: Arc<dyn MailTransport> = Arc::new(FakeSink::new());
+            router::routes(
+                router::Browser::new(store, "https://auth.example.invalid".into(), "example.invalid".into(), transport)
+                    .unwrap()
+                    .with_admission(admission),
+            )
+        };
+        let (on, off) = (app(true), app(false));
+        let ask = |bearer: Option<&str>, product: &str| {
+            let body = serde_json::json!({"product_installation_id": product}).to_string();
+            post(&format!("/internal/v1/{served}/people"), bearer, "application/json", body)
+        };
+        let (status, _, text) = call(&on, ask(Some(&svc), PRODUCT)).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            serde_json::json!({"people": [
+                {"user_id": ada, "display_name": "Ada", "active": true},
+                {"user_id": bob, "display_name": "Member", "active": false},
+            ]})
+        );
+        for (bearer, product) in [
+            (None, PRODUCT),
+            (Some(&draft_svc), PRODUCT),
+            (Some(&other_svc), PRODUCT),
+            (Some(&register_svc), PRODUCT),
+            // The token of a person is not a service credential.
+            (Some(&staff_token), PRODUCT),
+            (Some(&svc), "lps_00000000000000000000000000000002"),
+        ] {
+            assert_eq!(call(&on, ask(bearer.map(String::as_str), product)).await.0, StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(call(&off, ask(Some(&svc), PRODUCT)).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+}
+
+#[test]
+fn register_matter_read_binds_staff_installation_and_exact_target() {
+    let mut w = world();
+    let bob = add_member(&mut w.store, "bob-register@example.invalid", false);
+    let session = signed_in(&mut w.store, "bob-register@example.invalid");
+    let token = delegated(&mut w, &session, REGISTER_STAFF_AUDIENCE);
+    let svc = service(&mut w, REGISTER_STAFF_AUDIENCE);
+    let company = "a".repeat(32);
+    let matter = "01234567-89ab-cdef-0123-456789abcdef";
+    let mut request = req(&token, "register.matter.read", Phase::Admission, "register_matter", &format!("{company}:{matter}"), None);
+    request.audience = REGISTER_STAFF_AUDIENCE.into();
+    for phase in [Phase::Admission, Phase::Disclosure] {
+        request.phase = phase;
+        let decision = decide(&mut w, &svc, &request);
+        assert_eq!(decision.decision, "allow");
+        assert_eq!(decision.user_id.as_deref(), Some(bob.as_str()));
+        assert_eq!(decision.target.id, request.target.id);
+    }
+    request.phase = Phase::Effect;
+    denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    request.phase = Phase::Admission;
+    for bad in [
+        "bad:01234567-89ab-cdef-0123-456789abcdef".to_owned(),
+        format!("{company}:00000000-0000-0000-0000-000000000000"),
+        format!("{company}:01234567-89AB-cdef-0123-456789abcdef"),
+        format!("{company}:0123456789abcdef0123456789abcdef"),
+    ] {
+        request.target.id = bad;
+        denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    }
+    request.target.id = format!("{company}:{matter}");
+    request.target.auth_user_id = Some(bob);
+    denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    request.target.auth_user_id = None;
+    request.target.kind = "draft_document".into();
+    denied(&decide(&mut w, &svc, &request), DenyReason::InvalidTarget);
+    request.target.kind = "register_matter".into();
+    let other = delegated(&mut w, &session, SIGN_STAFF_AUDIENCE);
+    request.subject_token = other;
+    denied(&decide(&mut w, &svc, &request), DenyReason::WrongAudience);
+    request.subject_token = token;
+    raw(&w.data).execute("UPDATE sessions SET revoked = 1 WHERE id = ?1", [hex_sha(&session)]).unwrap();
+    request.phase = Phase::Disclosure;
+    denied(&decide(&mut w, &svc, &request), DenyReason::DeviceRevoked);
 }

@@ -1,11 +1,12 @@
 //! Production Auth, LM1 and HTTPS backend boundaries.
-use crate::{Boundary, Failure, Outcome, WIRE_LIMIT, vault::KeyMount};
+use crate::{AppState, Boundary, Failure, Outcome, WIRE_LIMIT, receipt::ReceiptFile, vault::KeyMount};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use linchpin_auth_client::{
     Secret, Server, Trust,
     admission::{AdmissionError, Phase, PluginAdmission, PluginOperation},
     entitlement::{ModuleId, valid_installation_id},
 };
+use linchpin_plugin_contract::app::AppPlugin;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -33,6 +34,8 @@ pub struct Config {
     receipt_file: PathBuf,
     /// Without a key, the service starts and refuses each receipt.
     receipt_keys: BTreeMap<String, String>,
+    #[serde(default)]
+    hosted_legalx: bool,
     backends: BTreeMap<String, BackendConfig>,
     /// Operator-owned directory bind-mounted read-only into only the
     /// operator-started CanLII container. The plugin service projects
@@ -48,16 +51,30 @@ pub struct Config {
     #[serde(default)]
     pub vault_key_file: Option<PathBuf>,
     #[serde(default)]
-    pub draft: Option<DraftConfig>,
+    pub draft: Option<AppConfig>,
+    #[serde(default)]
+    pub finance: Option<AppConfig>,
+    #[serde(default)]
+    pub assistant: Option<AssistantConfig>,
+    #[serde(default)]
+    pub time: Option<AppConfig>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DraftConfig {
+pub struct AppConfig {
     pub receipt_file: PathBuf,
     pub manifest_file: PathBuf,
     pub signature_file: PathBuf,
     pub access_credential_file: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantConfig {
+    pub receipt_file: PathBuf,
+    pub manifest_file: PathBuf,
+    pub signature_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -72,11 +89,9 @@ struct BackendConfig {
 
 pub struct Runtime {
     auth: PluginAdmission,
-    receipt: crate::receipt::ReceiptFile,
-    draft_receipt: Option<crate::receipt::ReceiptFile>,
-    draft_shipped: Option<(Vec<u8>, [u8; 64])>,
-    draft_credential: Option<[u8; 32]>,
-    draft_available: bool,
+    receipt: ReceiptFile,
+    apps: Vec<LoadedApp>,
+    hosted_legalx: Option<ureq::Agent>,
     backends: BTreeMap<String, Backend>,
 }
 
@@ -122,17 +137,24 @@ impl Runtime {
     pub fn new(config: Config) -> Outcome<Self> {
         if !config.listen.ip().is_loopback()
             || !valid_installation_id(&config.deployment_id)
+            || (config.hosted_legalx && config.backends.contains_key(crate::LEGALX))
+            || config.backends.values().any(|b| b.destination == crate::LEGALX_URL)
             || !config.backends.values().all(|backend| approved_url(&backend.destination).is_some())
             // A wrong package ID would leave the backend without a key.
             || !config.key_mounts.keys().all(|package| config.backends.contains_key(package))
         {
             return Err(Failure::Invalid);
         }
-        let draft_loaded = config.draft.as_ref().map(|draft| load_draft(draft, &config));
-        let (draft_shipped, draft_credential, draft_available) = match &draft_loaded {
-            Some(l) => (l.shipped.clone(), l.credential, l.available),
-            None => (None, None, false),
-        };
+        let receipt_keys = config
+            .receipt_keys
+            .iter()
+            .map(|(id, encoded)| {
+                let key = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| Failure::Invalid)?;
+                Ok((id.clone(), key.try_into().map_err(|_| Failure::Invalid)?))
+            })
+            .collect::<Outcome<BTreeMap<String, [u8; 32]>>>()?;
+        // Before the config gives its parts away.
+        let apps = AppPlugin::ALL.into_iter().filter_map(|app| load_app(app, &config, &receipt_keys)).collect();
         let trust = match config.auth_ca_file {
             Some(path) => Trust::private_roots(read_text(&path, WIRE_LIMIT)?.into_bytes()).map_err(|_| Failure::Invalid)?,
             None => Trust::Platform,
@@ -146,14 +168,6 @@ impl Runtime {
             config.product_installation_id,
         )
         .map_err(|_| Failure::Invalid)?;
-        let receipt_keys = config
-            .receipt_keys
-            .into_iter()
-            .map(|(id, encoded)| {
-                let key = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| Failure::Invalid)?;
-                Ok((id, key.try_into().map_err(|_| Failure::Invalid)?))
-            })
-            .collect::<Outcome<BTreeMap<String, [u8; 32]>>>()?;
         let backends = config
             .backends
             .into_iter()
@@ -162,21 +176,12 @@ impl Runtime {
                 Ok((package, Backend { destination: backend.destination, credential_file: backend.credential_file, http }))
             })
             .collect::<Outcome<_>>()?;
-        let draft_receipt = match draft_loaded {
-            Some(l) => {
-                Some(crate::receipt::ReceiptFile::with_module(l.receipt_file, config.deployment_id.clone(), receipt_keys.clone(), ModuleId::Draft))
-            }
-            None => None,
-        };
-        Ok(Self {
-            auth,
-            receipt: crate::receipt::ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys),
-            draft_receipt,
-            draft_shipped,
-            draft_credential,
-            draft_available,
-            backends,
-        })
+        let hosted_legalx = config.hosted_legalx.then(|| agent(None)).transpose()?;
+        Ok(Self { hosted_legalx, auth, receipt: ReceiptFile::new(config.receipt_file, config.deployment_id, receipt_keys), apps, backends })
+    }
+
+    fn app_receipt(&self, module: ModuleId) -> Option<&ReceiptFile> {
+        self.apps.iter().map(|loaded| &loaded.receipt).find(|receipt| receipt.module() == module)
     }
 
     fn backend(&self, package: &str) -> Outcome<&Backend> {
@@ -194,39 +199,44 @@ impl Boundary for Runtime {
 
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
         match module {
-            ModuleId::Draft => self.draft_receipt.as_ref().map(|r| r.require_active()).unwrap_or(Err(Failure::NotActivated)),
-            _ => self.receipt.require_active(),
+            ModuleId::ExternalPlugins => self.receipt.require_active(),
+            _ => self.app_receipt(module).ok_or(Failure::NotActivated)?.require_active(),
         }
     }
 
     fn install_receipt(&self, module: ModuleId, receipt: &str) -> Outcome<()> {
         match module {
-            ModuleId::Draft => self.draft_receipt.as_ref().map(|r| r.install(receipt)).unwrap_or(Err(Failure::Unavailable)),
-            _ => self.receipt.install(receipt),
+            ModuleId::ExternalPlugins => self.receipt.install(receipt),
+            _ => self.app_receipt(module).ok_or(Failure::Unavailable)?.install(receipt),
         }
     }
 
-    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
-        self.draft_shipped.clone()
-    }
-    fn draft_configured(&self) -> bool {
-        self.draft_receipt.is_some()
-    }
-    fn draft_available(&self) -> bool {
-        self.draft_receipt.is_some() && self.draft_available
-    }
-    fn draft_receipt_state(&self) -> crate::receipt::ReceiptState {
-        self.draft_receipt.as_ref().map(|r| r.state()).unwrap_or(crate::receipt::ReceiptState::Missing)
-    }
-    fn draft_access_credential(&self) -> Option<[u8; 32]> {
-        self.draft_credential
+    fn app(&self, app: AppPlugin) -> Option<AppState> {
+        let loaded = self.apps.iter().find(|loaded| loaded.app == app)?;
+        let (receipt, expires_at) = loaded.receipt.state_and_expiry();
+        Some(AppState {
+            shipped: load_shipped(&loaded.manifest_file, &loaded.signature_file),
+            available: loaded.available,
+            receipt,
+            expires_at,
+            credential: loaded.credential,
+        })
     }
 
     fn destination(&self, package: &str) -> Option<&str> {
+        if package == crate::LEGALX && self.hosted_legalx.is_some() {
+            return Some(crate::LEGALX_URL);
+        }
         self.backends.get(package).map(|backend| backend.destination.as_str())
     }
 
     fn healthy(&self, package: &str) -> Outcome<()> {
+        if package == crate::LEGALX
+            && let Some(http) = &self.hosted_legalx
+        {
+            let reply = http.get("https://plugins.linchpinpractice.com/legalx/healthz").call().map_err(|_| Failure::Unavailable)?;
+            return if reply.status().as_u16() == 200 { Ok(()) } else { Err(Failure::NotReady) };
+        }
         let backend = self.backend(package)?;
         let mut url = approved_url(&backend.destination).ok_or(Failure::NotReady)?;
         url.set_path("/healthz");
@@ -239,31 +249,38 @@ impl Boundary for Runtime {
     fn post(&self, package: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
         let backend = self.backend(package)?;
         let token = credential(&backend.credential_file)?;
-        let mut reply = backend
-            .http
-            .post(&backend.destination)
-            .config()
-            .timeout_global(Some(Duration::from_secs(25)))
-            .build()
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {}", token.expose()))
-            .send(raw)
-            .map_err(|_| Failure::Unavailable)?;
-        if !reply
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.split(';').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json")))
-        {
-            return Err(Failure::Unavailable);
-        }
-        let status = reply.status().as_u16();
-        let body = reply.body_mut().with_config().limit(WIRE_LIMIT as u64 + 1).read_to_vec().map_err(|_| Failure::Unavailable)?;
-        if body.len() > WIRE_LIMIT {
-            return Err(Failure::Unavailable);
-        }
-        Ok((status, body))
+        send(&backend.http, &backend.destination, &token, raw)
     }
+
+    fn post_legalx(&self, key: &Secret, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+        send(self.hosted_legalx.as_ref().ok_or(Failure::NotReady)?, crate::LEGALX_URL, key, raw)
+    }
+}
+
+fn send(http: &ureq::Agent, destination: &str, token: &Secret, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+    let mut reply = http
+        .post(destination)
+        .config()
+        .timeout_global(Some(Duration::from_secs(25)))
+        .build()
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", token.expose()))
+        .send(raw)
+        .map_err(|_| Failure::Unavailable)?;
+    if !reply
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.split(';').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json")))
+    {
+        return Err(Failure::Unavailable);
+    }
+    let status = reply.status().as_u16();
+    let body = reply.body_mut().with_config().limit(WIRE_LIMIT as u64 + 1).read_to_vec().map_err(|_| Failure::Unavailable)?;
+    if body.len() > WIRE_LIMIT {
+        return Err(Failure::Unavailable);
+    }
+    Ok((status, body))
 }
 
 /// With a CA file, the agent trusts only the CAs in it.
@@ -332,7 +349,7 @@ fn read_hex_credential(path: &Path) -> Outcome<[u8; 32]> {
     Ok(out)
 }
 
-/// Invalid shipped bytes mean Draft is unavailable, not a startup failure.
+/// Invalid bytes are the same as an absent manifest: the app does not open.
 fn load_shipped(manifest_file: &Path, signature_file: &Path) -> Option<(Vec<u8>, [u8; 64])> {
     let mut manifest = Vec::new();
     File::open(manifest_file).ok()?.take(32 * 1024 + 1).read_to_end(&mut manifest).ok()?;
@@ -343,9 +360,12 @@ fn load_shipped(manifest_file: &Path, signature_file: &Path) -> Option<(Vec<u8>,
     Some((manifest, signature.try_into().ok()?))
 }
 
-struct DraftLoaded {
-    receipt_file: PathBuf,
-    shipped: Option<(Vec<u8>, [u8; 64])>,
+struct LoadedApp {
+    app: AppPlugin,
+    receipt: ReceiptFile,
+    /// `linchpin-stack` can replace these files while the service runs, so each use reads them.
+    manifest_file: PathBuf,
+    signature_file: PathBuf,
     credential: Option<[u8; 32]>,
     available: bool,
 }
@@ -367,36 +387,78 @@ fn same_file(a: &Path, b: &Path) -> bool {
     key(a) == key(b)
 }
 
-/// Draft faults make Draft configured-but-unavailable; they never fail startup.
+/// Assistant is called by the staff gateway, so it has no service access credential.
+fn load_assistant(config: &Config, receipt_keys: &BTreeMap<String, [u8; 32]>) -> Option<LoadedApp> {
+    let own = config.assistant.as_ref()?;
+    let available = [&config.receipt_file]
+        .into_iter()
+        .chain(config.draft.iter().chain(&config.finance).chain(&config.time).map(|app| &app.receipt_file))
+        .all(|other| !same_file(&own.receipt_file, other));
+    if !available {
+        eprintln!("assistant unavailable: receipt path is also used by another module");
+    }
+    Some(LoadedApp {
+        app: AppPlugin::Assistant,
+        receipt: ReceiptFile::with_module(own.receipt_file.clone(), config.deployment_id.clone(), receipt_keys.clone(), ModuleId::Chat),
+        manifest_file: own.manifest_file.clone(),
+        signature_file: own.signature_file.clone(),
+        credential: None,
+        available,
+    })
+}
+
+/// The faults of an app make it configured-but-unavailable; they never fail startup.
 /// Each fault logs one fixed phrase: no paths, contents or secrets.
-fn load_draft(draft: &DraftConfig, config: &Config) -> DraftLoaded {
-    let mut available = true;
-    if same_file(&draft.receipt_file, &config.receipt_file) {
-        available = false;
-        eprintln!("draft unavailable: receipt path is also used by External Plugins");
+fn load_app(app: AppPlugin, config: &Config, receipt_keys: &BTreeMap<String, [u8; 32]>) -> Option<LoadedApp> {
+    if app == AppPlugin::Assistant {
+        return load_assistant(config, receipt_keys);
     }
-    let credential = match read_hex_credential(&draft.access_credential_file) {
-        Ok(c) => Some(c),
-        Err(_) => {
-            available = false;
-            eprintln!("draft unavailable: access credential file missing or malformed");
-            None
-        }
+    let settings = |app| match app {
+        AppPlugin::Draft => config.draft.as_ref(),
+        AppPlugin::Finance => config.finance.as_ref(),
+        AppPlugin::Time => config.time.as_ref(),
+        AppPlugin::Assistant => None,
     };
-    if let Some(c) = credential {
-        let mut others = vec![config.management_credential_file.clone(), config.staff_credential_file.clone()];
-        others.extend(config.backends.values().map(|b| b.credential_file.clone()));
-        if others.iter().any(|p| same_file(p, &draft.access_credential_file))
-            || others.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == c)
-        {
-            available = false;
-            eprintln!("draft unavailable: access credential is also used elsewhere");
+    let own = settings(app)?;
+    let others: Vec<_> = AppPlugin::ALL.into_iter().filter(|other| *other != app).filter_map(settings).collect();
+    let module = crate::Service::app_module(app);
+    let mut available = true;
+    let mut fault = |reason: &str| {
+        available = false;
+        eprintln!("{} unavailable: {reason}", app.name());
+    };
+    if same_file(&own.receipt_file, &config.receipt_file) {
+        fault("receipt path is also used by External Plugins");
+    }
+    if others.iter().any(|other| same_file(&own.receipt_file, &other.receipt_file))
+        || config.assistant.as_ref().is_some_and(|assistant| same_file(&own.receipt_file, &assistant.receipt_file))
+    {
+        fault("receipt path is also used by another app");
+    }
+    let credential = read_hex_credential(&own.access_credential_file).ok();
+    match credential {
+        None => fault("access credential file missing or malformed"),
+        Some(credential) => {
+            let mut files = vec![&config.management_credential_file, &config.staff_credential_file];
+            files.extend(config.backends.values().map(|b| &b.credential_file));
+            files.extend(others.iter().map(|other| &other.access_credential_file));
+            if files.iter().any(|p| same_file(p, &own.access_credential_file))
+                || files.iter().filter_map(|p| read_hex_credential(p).ok()).any(|o| o == credential)
+            {
+                fault("access credential is also used elsewhere");
+            }
         }
     }
-    let shipped = load_shipped(&draft.manifest_file, &draft.signature_file);
-    if shipped.is_none() {
-        available = false;
-        eprintln!("draft unavailable: manifest or signature not valid");
+    if load_shipped(&own.manifest_file, &own.signature_file).is_none() {
+        eprintln!("{} has no manifest on this server", app.name());
     }
-    DraftLoaded { receipt_file: draft.receipt_file.clone(), shipped, credential: if available { credential } else { None }, available }
+    let receipt = ReceiptFile::with_module(own.receipt_file.clone(), config.deployment_id.clone(), receipt_keys.clone(), module);
+    Some(LoadedApp {
+        app,
+        receipt,
+        manifest_file: own.manifest_file.clone(),
+        signature_file: own.signature_file.clone(),
+        credential: credential.filter(|_| available),
+        available,
+    })
 }

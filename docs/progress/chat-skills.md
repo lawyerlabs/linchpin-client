@@ -1,0 +1,1 @@
+Version 1 of the Assistant instructions covers summaries, comparisons, chronologies, review, research from authorized results, drafting, explanations and proposed redactions. The host supplies the approved evidence. A comparison requires two distinct references and citations to both. The instructions confer no tool access and apply no changes.

@@ -357,6 +357,10 @@ async fn route(browser: &Browser, peer: SocketAddr, method: &Method, uri: &axum:
         admission_check(browser, headers, body).await
     } else if path == "/internal/v1/draft/linked-owners" {
         draft_linked_owners(browser, headers, body).await
+    } else if let Some(audience) =
+        path.strip_prefix("/internal/v1/").and_then(|rest| rest.strip_suffix("/people")).and_then(crate::store::admission::app_audience)
+    {
+        app_people(browser, headers, body, audience).await
     } else if path == "/internal/v1/session/delegate" {
         session_delegate_handler(browser, headers, body).await
     } else if path == "/internal/v1/tls/mode" {
@@ -602,7 +606,7 @@ async fn account_notices(browser: &Browser, session: &crate::store::challenge::A
     notices
 }
 
-/// The first administrator's page. The token is in the URL fragment, which the
+/// Administrator passkey registration. The token is in the URL fragment, which the
 /// browser never sends; the script reads it, clears it from the address bar and
 /// posts it only when the button is used. The page is the same for every
 /// visitor and says nothing about whether a link exists.
@@ -624,9 +628,9 @@ async fn bootstrap_page(browser: &Browser) -> Response {
         " data-passkey=\"bootstrap\" data-redirect=\"/app/admin/onboarding\"",
     );
     let mut response = document(
-        "Set up the first administrator",
+        "Register an administrator passkey",
         &format!(
-            "<p>Create a passkey to sign in as the first administrator. This link works once and expires 15 minutes after it was made.</p>{warning}{form}"
+            "<p>Create a passkey to sign in as the administrator. This link works once and expires 15 minutes after it was made.</p>{warning}{form}"
         ),
     );
     set_cookie(&mut response, PREAUTH, &nonce, 1800);
@@ -1130,6 +1134,31 @@ async fn draft_linked_owners(browser: &Browser, headers: &HeaderMap, body: Body)
         Ok(owners) => {
             let owners: Vec<_> = owners.into_iter().map(|(id, name)| serde_json::json!({ "user_id": id, "display_name": name })).collect();
             json_reply(StatusCode::OK, serde_json::json!({ "owners": owners }).to_string())
+        }
+        Err(AuthError::NotAuthorized) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
+        Err(error) => api_error(&error),
+    }
+}
+
+/// `POST /internal/v1/{app}/people`: the names of the staff, for the service of an app.
+/// Read-only; grants no access.
+async fn app_people(browser: &Browser, headers: &HeaderMap, body: Body, audience: &'static str) -> Response {
+    if !browser.admission {
+        return api_error(&AuthError::AdmissionUnavailable);
+    }
+    let Some(service) = bearer(headers) else { return json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()) };
+    let Some(bytes) = json_body(headers, body, ADMISSION_BODY_LIMIT).await else { return api_error(&AuthError::InvalidRequest) };
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Request {
+        product_installation_id: String,
+    }
+    let Ok(request) = serde_json::from_slice::<Request>(&bytes) else { return api_error(&AuthError::InvalidRequest) };
+    match browser.store(move |s| s.app_people(audience, &service, &request.product_installation_id)).await {
+        Ok(people) => {
+            let people: Vec<_> =
+                people.into_iter().map(|(id, name, active)| serde_json::json!({ "user_id": id, "display_name": name, "active": active })).collect();
+            json_reply(StatusCode::OK, serde_json::json!({ "people": people }).to_string())
         }
         Err(AuthError::NotAuthorized) => json_reply(StatusCode::UNAUTHORIZED, r#"{"error":"rejected"}"#.into()),
         Err(error) => api_error(&error),

@@ -48,7 +48,7 @@ impl std::fmt::Display for ClientError {
             Self::InvalidServer => f.write_str("the server address must be https:// (or http:// to a loopback address)"),
             Self::InvalidInput => f.write_str("a value is not valid"),
             Self::Service { code: ErrorCode::AllowanceExceeded, .. } => {
-                f.write_str("This deployment has reached its Share creation allowance for the UTC month.")
+                f.write_str("This deployment has reached its Share plan publication limit for the UTC month.")
             }
             Self::Service { code, .. } => write!(f, "the service refused the request ({code:?})"),
             Self::Transport => f.write_str("the service could not be reached"),

@@ -1,7 +1,9 @@
 import http.server
 import importlib.util
+import ipaddress
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -13,6 +15,119 @@ _SPEC = importlib.util.spec_from_file_location(
     "desktop_setup", Path(__file__).resolve().parent.parent / "desktop-setup.py")
 desktop_setup = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(desktop_setup)
+
+
+class LegalxMigrationTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        previous = Path.cwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(folder.name)
+        self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
+        self.env = Path(".env")
+        self.original = ("COMPOSE_PROJECT_NAME=pilot\nCOMPOSE_FILE=compose.yaml:compose.desktop.yaml:compose.legalx.yaml\n"
+                         "LINCHPIN_LEGALX_IMAGE=local/legalx@sha256:" + "a" * 64 + "\nKEEP=unchanged\n")
+        self.env.write_text(self.original)
+        overlay = Path("compose.legalx.yaml")
+        overlay.write_bytes(Path(desktop_setup.__file__).with_name(overlay.name).read_bytes())
+        self.path = Path("data/plugins-config/plugins.json")
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"backends": {"firm.legalx": desktop_setup.backend_settings("legalx")},
+                                         "key_mounts": {"firm.legalx": "/instance/legalx-key"}}))
+        self.ids = {name: str(i) * 64 for i, name in enumerate(("plugins", "net", "legalx", "legalx-proxy"))}
+        self.networks = {"legalx": ["legalx", "legalx-proxy"], "legalx-ingress": ["net", "legalx-proxy"], "legalx-egress": ["legalx-proxy"]}
+        self.owner = "pilot"
+        self.enterContext(mock.patch("subprocess.check_output", side_effect=self.inspect))
+        self.run_command = self.enterContext(mock.patch("subprocess.run"))
+
+    def inspect(self, args, text):
+        if args[1:3] == ["compose", "config"]:
+            return "legalx abc\nlegalx-proxy abc"
+        if args[1:3] == ["compose", "ps"]:
+            return self.ids[args[-1]]
+        if args[1] == "inspect":
+            service = next(k for k, v in self.ids.items() if v == args[-1])
+            return json.dumps({"com.docker.compose.project": self.owner, "com.docker.compose.service": service,
+                               "com.docker.compose.project.working_dir": str(Path.cwd()), "com.docker.compose.config-hash": "abc"})
+        self.assertEqual(args[1:3], ["network", "inspect"])
+        name = args[-1].removeprefix("pilot_")
+        return json.dumps([{"Id": name + "-id", "Containers": {self.ids[k]: {} for k in self.networks[name]},
+                            "Labels": {"com.docker.compose.project": "pilot", "com.docker.compose.network": name}}])
+
+    def test_only_the_verified_resources_are_removed_after_confirmation(self):
+        def migrated(command, check):
+            if command[-1] == "init":
+                self.path.write_text(json.dumps({"hosted_legalx": True, "backends": {}}))
+
+        self.run_command.side_effect = migrated
+        with mock.patch("builtins.input", return_value="MIGRATE"):
+            desktop_setup.migrate_legalx()
+        self.assertEqual(Path(".env.before-legalx").read_text(), self.original)
+        self.assertEqual(self.env.read_text(), "COMPOSE_PROJECT_NAME=pilot\nCOMPOSE_FILE=compose.yaml:compose.desktop.yaml\nKEEP=unchanged\n")
+        self.assertEqual([call.args[0] for call in self.run_command.call_args_list], [
+            ["docker", "stop", self.ids["plugins"], self.ids["legalx"], self.ids["legalx-proxy"]],
+            ["docker", "compose", "run", "--rm", "init"],
+            ["docker", "rm", self.ids["legalx"], self.ids["legalx-proxy"]],
+            ["docker", "compose", "up", "-d"],
+            ["docker", "network", "rm", "legalx-id", "legalx-ingress-id", "legalx-egress-id"]])
+
+    def test_refuse_custom_settings_wrong_project_extra_endpoints_and_cancellation(self):
+        def refused(answer="MIGRATE"):
+            with mock.patch("builtins.input", return_value=answer), self.assertRaises(SystemExit):
+                desktop_setup.migrate_legalx()
+            self.run_command.assert_not_called()
+            self.assertEqual(self.env.read_text(), self.original)
+            self.assertFalse(Path(".env.before-legalx").exists())
+
+        refused("")
+        self.owner = "another"
+        refused()
+        self.owner = "pilot"
+        self.networks["legalx"].append("net")
+        refused()
+        self.networks["legalx"].pop()
+        self.path.write_text(self.path.read_text().replace("legalx-proxy", "other"))
+        refused()
+
+    def test_init_failure_keeps_the_rollback_settings_and_containers(self):
+        self.run_command.side_effect = [None, subprocess.CalledProcessError(1, "init")]
+        with mock.patch("builtins.input", return_value="MIGRATE"), self.assertRaises(subprocess.CalledProcessError):
+            desktop_setup.migrate_legalx()
+        self.assertEqual(Path(".env.before-legalx").read_text(), self.original)
+        self.assertEqual(self.run_command.call_count, 2)
+
+
+class DesktopNetworkTests(unittest.TestCase):
+    def test_optional_legalx_networks_fit_beside_the_desktop_networks(self):
+        root = Path(__file__).resolve().parent.parent
+        pools = []
+        for filename in ("compose.desktop.yaml", "compose.legalx.yaml"):
+            text = (root / filename).read_text()
+            ranges = re.findall(r"subnet: \$\{SHARE_NETWORK:[^}]+\}\.([0-9]+/[0-9]+)", text)
+            self.assertTrue(ranges, filename)
+            for suffix in ranges:
+                pool = ipaddress.ip_network(f"10.197.7.{suffix}")
+                for other in pools:
+                    self.assertFalse(pool.overlaps(other), f"{pool} overlaps {other}")
+                pools.append(pool)
+
+    def test_app_gate_keeps_assistant_apart_from_the_register_clients(self):
+        root = Path(__file__).resolve().parent.parent
+        compose = (root / "compose.desktop.yaml").read_text()
+        gate = (root / "app-gate.conf").read_text()
+        app_gate = compose.split("\n  app-gate:", 1)[1].split("    entrypoint:", 1)[0]
+        addresses = dict(re.findall(r"([A-Z]+_ADDRESS): \$\{SHARE_NETWORK:[^}]+\}\.([0-9]+)", app_gate))
+        self.assertEqual(addresses, {"LINCHPIN_ADDRESS": "50", "FINANCE_ADDRESS": "51",
+                                     "ASSISTANT_ADDRESS": "53", "TIME_ADDRESS": "55"})
+        self.assertIn("subnet: ${SHARE_NETWORK:-10.197.7}.48/28", compose)
+        self.assertIn("com.docker.network.bridge.gateway_mode_ipv4: isolated", compose)
+        for name in addresses:
+            self.assertIn(f"s/{name}/$${name}/", compose)
+        for name, port in (("FINANCE", 8786), ("ASSISTANT", 8788), ("TIME", 8790)):
+            self.assertIn(f"listen 127.0.0.2:{port}; proxy_pass {name}_ADDRESS:{port};", gate)
+        for port in (8443, 8784):
+            self.assertIn(f"listen LINCHPIN_ADDRESS:{port}; allow FINANCE_ADDRESS; allow TIME_ADDRESS; deny all;", gate)
 
 
 class PrepareTlsGuardTests(unittest.TestCase):
@@ -332,12 +447,12 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "APPS"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
         self.app_config = desktop_setup.APP / "app.json"
-        self.app_config.write_text(json.dumps({"listen": "x", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
+        self.app_config.write_text(json.dumps({"listen": "x", "expected_hostname": "node.example.ts.net", "sign": {"module_dir": "/m", "state_dir": "/s"}}))
         (desktop_setup.APP / "auth-installation-id").write_text("lpa_test")
         (desktop_setup.APP / "ca.pem").write_text("ca")
         self.mail("disabled")
@@ -393,10 +508,142 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertEqual(sorted(minted), sorted(
             [(f"linchpin:plugins:{role}", owner) for role in ("management", "staff")
              for owner in ("lpa_test", plugins["product_installation_id"])]
-            + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]))
+            + [("linchpin:draft:staff", owner) for owner in ("lpa_test", draft["product_installation_id"])]
+            + [(f"linchpin:{name}:staff", owner) for name in ("finance", "time")
+               for owner in ("lpa_test", desktop_setup.identifiers()[f"{name}_installation_id"])]
+            + [("linchpin:ai:management", desktop_setup.identifiers()["ai_installation_id"])]))
         files = {path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}
         self.plugins()
         self.assertEqual({path: path.read_bytes() for path in Path(self._tmp.name).rglob("*") if path.is_file()}, files)
+
+    def test_assistant_setup_keeps_the_gateway_on_loopback_and_the_credential_private(self):
+        # This test calls setup helpers directly, bypassing the private umask in main().
+        self.addCleanup(os.umask, os.umask(0o077))
+        plugins = self.plugins()
+        config = desktop_setup.APPS / "assistant" / "config"
+        runtime = json.loads((config / "assistant.json").read_text())
+        gateway = self.app()["assistant_plugin"]
+        self.assertEqual(runtime["listen"], "127.0.0.2:8788")
+        self.assertEqual(runtime["firm"], "lpa_test")
+        self.assertTrue({"model_origin", "model", "local_models", "personal"}.isdisjoint(runtime))
+        self.assertEqual(gateway["origin"], "http://127.0.0.2:8788")
+        self.assertEqual(runtime["admin"], {"credential_file": "/instance/config/assistant-admin.credential"})
+        self.assertEqual(gateway["admin"]["credential_file"], runtime["admin"]["credential_file"])
+        self.assertNotIn("copies", runtime)
+        self.assertNotIn("cloud", runtime["admin"])
+        self.assertNotEqual((config / "assistant-admin.credential").read_bytes(), (config / "assistant.credential").read_bytes())
+        self.assertFalse((desktop_setup.APPS / "glimmer").exists())
+        self.assertEqual(plugins["assistant"]["receipt_file"], "/instance/state/chat-receipt/module.lm1")
+        self.assertEqual(plugins["assistant"]["manifest_file"], "/instance/app-packages/assistant/manifest.json")
+        files = list(Path(self._tmp.name).rglob("assistant.credential"))
+        self.assertEqual(set(files), {desktop_setup.APP / "assistant.credential", config / "assistant.credential"})
+        credential = files[0].read_bytes()
+        self.assertRegex(credential, rb"^[a-f0-9]{64}$")
+        self.assertTrue(all(path.read_bytes() == credential and path.stat().st_mode & 0o077 == 0 for path in files))
+        personal = {"directory": "/instance/state/personal", "endpoints": []}
+        runtime.update(model_origin="http://127.0.0.2:8789", model="glimmer-multi", personal=personal)
+        (config / "assistant.json").write_text(json.dumps(runtime))
+        admin = (config / "assistant-admin.credential").read_bytes()
+        self.plugins()
+        updated = json.loads((config / "assistant.json").read_text())
+        self.assertTrue({"model_origin", "model"}.isdisjoint(updated))
+        self.assertEqual(updated["personal"], personal)
+        self.assertEqual((config / "assistant-admin.credential").read_bytes(), admin)
+        self.assertTrue(all(path.read_bytes() == credential for path in files))
+
+    def test_restoring_without_the_downloaded_apps_reuses_each_service_credential(self):
+        self.plugins()
+        apps = desktop_setup.APPS
+        expected = {path: path.read_bytes() for path in apps.rglob("*.credential")}
+        self.assertNotEqual(expected[apps / "finance/config/auth.credential"], expected[apps / "time/config/auth.credential"])
+        settings = self.app()
+        minted = len(self.minted)
+        # A pre-migration stack keeps the credentials only in downloaded app folders.
+        for path in desktop_setup.SETUP.glob("*.credential"):
+            path.unlink()
+        self.plugins()
+        self.assertEqual(len(self.minted), minted)
+        for _ in range(2):
+            # Stack backups omit all downloaded app configuration.
+            for path in apps.glob("*/config*/*"):
+                path.unlink()
+            self.plugins()
+            self.assertEqual(len(self.minted), minted)
+            self.assertEqual(self.app(), settings)
+            for path, value in expected.items():
+                self.assertTrue(path.read_bytes() == value, path.name)
+
+    def test_invalid_saved_register_credential_is_not_copied_to_the_apps(self):
+        self.plugins()
+        name = "time-register.credential"
+        previous = (desktop_setup.APPS / "time/config" / name).read_bytes()
+        (desktop_setup.SETUP / name).write_bytes(b"bad")
+        with self.assertRaisesRegex(SystemExit, "Invalid Register credential"):
+            self.plugins()
+        for app in ("time", "register"):
+            self.assertEqual((desktop_setup.APPS / app / "config" / name).read_bytes(), previous)
+
+    def test_the_separate_apps_are_ready_before_their_download(self):
+        plugins = self.plugins()
+        folders = {name: desktop_setup.APPS / name / "config" for name in ("finance", "register")}
+        finance, register = (json.loads((folder / f"{name}.json").read_text()) for name, folder in folders.items())
+        app = self.app()["finance"]
+        self.assertEqual((app["origin"], finance["origin"]), (f"http://{finance['listen']}", "https://node.example.ts.net"))
+        self.assertEqual(finance["plugins_origin"], f"http://{plugins['listen']}")
+        self.assertEqual(finance["register_origin"], f"http://{register['listen']}")
+        self.assertEqual(register["products"]["finance"]["origin"], app["origin"])
+        time_folder = desktop_setup.APPS / "time" / "config"
+        time = json.loads((time_folder / "time.json").read_text())
+        self.assertEqual(time["listen"], "127.0.0.2:8790")
+        self.assertEqual(set(register["products"]), {"finance", "time"})
+        legacy_folder = desktop_setup.APPS / "register" / "config-v1"
+        self.assertEqual({file.name for file in legacy_folder.iterdir()},
+                         {"register.json", "finance-register.credential", "register-finance.credential"})
+        for key in legacy_folder.glob("*.credential"):
+            self.assertEqual(key.read_bytes(), (folders["register"] / key.name).read_bytes())
+        legacy = json.loads((legacy_folder / "register.json").read_text())
+        self.assertEqual(legacy, {"listen": register["listen"], "products": {"finance": register["products"]["finance"]}})
+        self.assertEqual(self.app()["time"]["origin"], f"http://{time['listen']}")
+        self.assertEqual(register["products"]["time"]["origin"], self.app()["time"]["origin"])
+        self.assertEqual((folders["register"] / "installed-dir").read_text(), "/instance/app-packages")
+        self.assertNotEqual(time["product_installation_id"], finance["product_installation_id"])
+        self.assertNotEqual(plugins["time"]["receipt_file"], plugins["finance"]["receipt_file"])
+        folders["time"] = time_folder
+        # The staff app downloads to one folder, and the installer on the computer answers in the other one.
+        folders_of_installer = {"downloads_dir": "/instance/app-downloads", "status_dir": "/instance/app-status"}
+        self.assertEqual(self.app()["installer"], folders_of_installer)
+        # No manifest: the app is not installed. The plugin service starts without it.
+        self.assertEqual(plugins["finance"]["manifest_file"], "/instance/app-packages/finance/manifest.json")
+        secrets = {}
+        for folder in (desktop_setup.PLUGINS, *folders.values()):
+            for path in folder.glob("*-*.credential"):
+                if "finance" not in path.name and "time" not in path.name:
+                    continue
+                secrets.setdefault(path.name, []).append(path.read_text())
+        # Each one is for two services, and no two are equal.
+        self.assertEqual(sorted(secrets), ["finance-access.credential", "finance-register.credential", "register-finance.credential",
+                                            "register-time.credential", "time-access.credential", "time-register.credential"])
+        self.assertTrue(all(len(copies) == 2 and len(set(copies)) == 1 for copies in secrets.values()))
+        self.assertEqual(len({copies[0] for copies in secrets.values()}), 6)
+        for folder in folders.values():
+            settings = json.dumps(json.loads(next(folder.glob("*.json")).read_text()))
+            for name in desktop_setup.re.findall("/instance/config/([a-z.-]+)", settings):
+                self.assertTrue((folder / name).is_file(), name)
+
+    def test_time_does_not_use_the_assistant_listener_after_setup(self):
+        self.plugins()
+        expected = self.app()
+        earlier = self.app()
+        earlier["time"]["origin"] = earlier["assistant_plugin"]["origin"]
+        self.app_config.write_text(json.dumps(earlier))
+        self.plugins()
+        self.assertEqual(self.app(), expected)
+
+    def test_an_earlier_stack_gets_the_settings_of_the_separate_apps(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        wanted = self.plugins()
+        path.write_text(json.dumps({key: value for key, value in wanted.items() if key != "finance"}))
+        self.assertEqual(self.plugins(), wanted)
 
     def test_setup_installs_the_draft_package_of_the_image(self):
         shipped, installed = (Path(self._tmp.name) / name for name in ("shipped", "installed"))
@@ -442,11 +689,19 @@ class ShareAndSignTests(unittest.TestCase):
         self.assertRegex((desktop_setup.PLUGINS / "canlii/token").read_text(), "^[0-9a-f]{64}$")
         desktop_setup.renew_certificate.assert_called_with(desktop_setup.PLUGINS / "canlii-tls", "canlii", "canlii-proxy")
 
-    def test_legalx_is_in_the_settings_only_while_its_file_is_in_the_stack(self):
+    def test_an_earlier_stack_gets_hosted_legalx_on_the_next_setup(self):
+        path = desktop_setup.PLUGINS / "plugins.json"
+        earlier = self.plugins()
+        self.assertTrue(earlier.pop("hosted_legalx"))
+        path.write_text(json.dumps(earlier))
+        self.assertEqual(self.plugins(), {**earlier, "hosted_legalx": True})
+
+    def test_legalx_switches_between_hosted_and_the_legacy_overlay(self):
         without = self.plugins()
         self.assertNotIn("firm.legalx", without["backends"])
         self.assertFalse((desktop_setup.PLUGINS / "legalx").exists())
         plugins = self.plugins(LINCHPIN_LEGALX="on")
+        self.assertNotIn("hosted_legalx", plugins)
         self.assertEqual(plugins["backends"], {**without["backends"], "firm.legalx": {
             "destination": "https://legalx-proxy:8443/v2/action",
             "credential_file": "/instance/config/legalx/token", "ca_file": "/instance/config/ca.pem"}})
@@ -459,13 +714,21 @@ class ShareAndSignTests(unittest.TestCase):
         # The plugin service does not start if a key folder is not in the stack.
         self.assertEqual(self.plugins(), {**without, "key_mounts": {}})
 
-    def test_setup_keeps_a_legalx_backend_of_the_operator(self):
+        self.assertEqual((desktop_setup.PLUGINS / "legalx/token").read_text(), token)
+
+    def test_setup_keeps_operator_legalx_settings_even_if_only_one_field_differs(self):
         path = desktop_setup.PLUGINS / "plugins.json"
+        default = self.plugins()
         own = {"firm.legalx": {"destination": "https://x.invalid/v2/action", "credential_file": "/c"}}
-        path.write_text(json.dumps({**self.plugins(), "backends": own, "key_mounts": {"firm.legalx": "/other"}}))
-        for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
-            plugins = self.plugins(**environment)
-            self.assertEqual((plugins["backends"]["firm.legalx"], plugins["key_mounts"]), (own["firm.legalx"], {"firm.legalx": "/other"}))
+        mount = {"firm.legalx": "/instance/legalx-key"}
+        for backend, mounts in ((own, mount), (own, {}), ({}, mount),
+                                ({"firm.legalx": desktop_setup.backend_settings("legalx")}, {"firm.legalx": "/other"})):
+            settings = {**default, "backends": {**default["backends"], **backend}, "key_mounts": mounts}
+            for environment in ({}, {"LINCHPIN_LEGALX": "on"}):
+                path.write_text(json.dumps(settings))
+                plugins = self.plugins(**environment)
+                self.assertNotIn("hosted_legalx", plugins)
+                self.assertEqual((plugins["backends"], plugins["key_mounts"]), (settings["backends"], mounts))
 
     def test_a_later_run_keeps_the_draft_settings_of_the_operator(self):
         self.plugins()

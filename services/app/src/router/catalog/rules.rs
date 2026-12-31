@@ -235,3 +235,15 @@ fn the_checks_see_a_fault() {
     assert_eq!(colours("color: rgb(1 2 3); background: white; border-color: var(--line-border)"), ["rgb", "white"]);
     assert!(colours("color: var(--text-on-strong); margin: 0 #id-name; white-space: normal").is_empty());
 }
+
+#[test]
+fn host_conversations_use_shared_chat_message() {
+    for (file, text) in files(".rs") {
+        if file.starts_with("src/router/") && file != "src/router/ui.rs" && !file.ends_with("/catalog/rules.rs") {
+            assert!(
+                !text.contains("utterance(") && !text.contains("data-chat=\"speaker\""),
+                "{file}: render conversation turns through ui::chat_message"
+            );
+        }
+    }
+}

@@ -25,16 +25,17 @@ class DevSetupTests(unittest.TestCase):
     def test_app_and_plugin_service_agree_with_the_synthetic_receipt(self):
         receipts = json.loads(dev_setup.FIXTURE.read_text())
         plugins = dev_setup.plugins_config("a.b.ts.net", "lpa_x", "lps_x", receipts)
-        app = dev_setup.app_config("a.b.ts.net:8460", "lpa_x")
+        app = dev_setup.app_config("a.b.ts.net:8460", "lpa_x", "lps_ai")
         self.assertEqual(app["plugins"]["origin"], f"http://{plugins['listen']}")
         self.assertEqual(app["expected_hostname"], "a.b.ts.net:8460")
+        self.assertEqual(app["assistant"]["management"]["installation_id"], "lps_ai")
         self.assertIn(receipts["first"].split(".")[1], plugins["receipt_keys"])
         self.assertEqual(plugins["backends"]["firm.canlii"]["destination"], "https://a.b.ts.net:8444/v2/action")
 
     def test_draft_app_and_plugin_service_agree(self):
         receipts = json.loads(dev_setup.FIXTURE.read_text())
         plugins = dev_setup.plugins_config("a.b.ts.net", "lpa_x", "lps_x", receipts)
-        app = dev_setup.app_config("a.b.ts.net:8460", "lpa_x")
+        app = dev_setup.app_config("a.b.ts.net:8460", "lpa_x", "lps_ai")
         draft = dev_setup.draft_config("lpa_x", "lps_y")
         self.assertEqual(app["draft"]["origin"], f"http://{draft['listen']}")
         self.assertEqual(draft["plugins_origin"], f"http://{plugins['listen']}")

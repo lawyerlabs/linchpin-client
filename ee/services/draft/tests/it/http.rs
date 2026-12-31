@@ -16,11 +16,13 @@ use serde_json::json;
 
 use super::*;
 
+mod templates;
+
 const INSTALLATION: &str = "lps_00000000000000000000000000000001";
 const MARKER: &str = "Zyqx7marker";
-const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true });
-const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false });
-const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true });
+const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true, templates: false });
+const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false, templates: false });
+const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true, templates: false });
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Fault {
@@ -64,7 +66,7 @@ impl Auth for Fake {
         }
         let create = matches!(op, Op::DocumentCreate | Op::ProceedingCreate);
         assert_eq!(owner.is_none(), create && phase == Phase::Admission, "{op:?} {phase:?}");
-        assert_eq!(target == INSTALLATION, matches!(op, Op::DocumentList | Op::ProceedingList));
+        assert_eq!(target == INSTALLATION, matches!(op, Op::DocumentList | Op::ProceedingList | Op::TemplateList));
         let (mut user, mut device) = world.sessions.get(subject.expose()).cloned().ok_or(AdmissionError::Denied)?;
         let mut linked = owner.filter(|owner| *owner != user).map(str::to_owned);
         if fault == Some(Fault::Deny) || linked.clone().is_some_and(|owner| !world.draft_links.contains(&(user.clone(), owner))) {
@@ -150,7 +152,28 @@ fn send(request: ureq::http::request::Builder, body: &str) -> Answer {
 
 impl Site {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        Self::trusting(Vec::new())
+    }
+    /// A site that accepts firm templates signed with these keys.
+    fn trusting(keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
+        Self::at(tempfile::tempdir().unwrap(), keys)
+    }
+    /// The same data, with a service that accepts other keys.
+    fn restart_trusting(self, keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
+        let Self { dir, _runtime, .. } = self;
+        drop(_runtime);
+        let site = Self::at(dir, keys);
+        site.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+        site
+    }
+    fn at(dir: tempfile::TempDir, keys: Vec<linchpin_draft_contract::firm::TrustedKey>) -> Self {
+        Self::with_hosted(dir, keys, None::<templates::SyntheticHost>)
+    }
+    fn with_hosted(
+        dir: tempfile::TempDir,
+        keys: Vec<linchpin_draft_contract::firm::TrustedKey>,
+        hosted: Option<impl linchpin_draft_service::assistant::Hosted + 'static>,
+    ) -> Self {
         let store = make_store(dir.path());
         let offered = store.release().offered().cloned().collect();
         let mut sessions = HashMap::new();
@@ -166,7 +189,10 @@ impl Site {
             plugin: ACTIVE,
             calls: Vec::new(),
         }));
-        let service = Service::new(store, Fake(world.clone()), Fake(world.clone()), INSTALLATION.to_owned(), runner());
+        let mut service = Service::new(store, Fake(world.clone()), Fake(world.clone()), INSTALLATION.to_owned(), runner()).with_template_keys(keys);
+        if let Some(hosted) = hosted {
+            service = service.with_template_assistant(hosted);
+        }
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let address = listener.local_addr().unwrap();
@@ -1074,4 +1100,48 @@ fn a_linked_person_cannot_put_a_document_in_the_proceeding_of_another_owner() {
     site.post(PERSON, "documents/apply", apply).is(404, "not_found");
     site.post(PERSON, "documents/keep-values", json!({"id": draft, "revision": 1, "linked_proceeding": other})).is(404, "not_found");
     assert_eq!(site.saved(), before);
+}
+
+#[test]
+fn reviewed_proposal_appends_once_to_the_authorized_saved_revision() {
+    use std::collections::BTreeMap;
+    use std::io::Read;
+
+    fn parts(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut result = BTreeMap::new();
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            result.insert(name, data);
+        }
+        result
+    }
+
+    let site = Site::new();
+    let (_, id) = site.draft(OWNER);
+    let before = site.docx(OWNER, &id);
+    let request = json!({"id": id, "revision": 1, "text": "Reviewed <proposal> & one\nSecond line"});
+    site.post(PERSON, "documents/append-proposal", request.clone()).is(404, "not_found");
+    let response = site.good(OWNER, "documents/append-proposal", request.clone());
+    assert_eq!(response["revision"], 2);
+    let after = site.docx(OWNER, &id);
+    let (mut first, mut next) = (parts(&before), parts(&after));
+    let original = String::from_utf8(first.remove("word/document.xml").unwrap()).unwrap();
+    let updated = String::from_utf8(next.remove("word/document.xml").unwrap()).unwrap();
+    assert_eq!(first, next, "every other DOCX part stays unchanged");
+    let added = concat!(
+        "<w:p><w:r><w:t xml:space=\"preserve\">Reviewed &lt;proposal&gt; &amp; one</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t xml:space=\"preserve\">Second line</w:t></w:r></w:p>"
+    );
+    assert!(updated.contains(added));
+    assert_eq!(updated.replacen(added, "", 1), original, "original document XML stays unchanged");
+    site.post(OWNER, "documents/append-proposal", request).is(409, "conflict");
+    assert_eq!(site.docx(OWNER, &id), after, "a replay cannot append twice");
+    let invalid = site.post(OWNER, "documents/append-proposal", json!({"id": id, "revision": 2, "text": "bad\u{0001}private-marker"}));
+    invalid.is(422, "refused");
+    assert!(!invalid.body.contains("private-marker"));
+    assert_eq!(site.docx(OWNER, &id), after);
 }

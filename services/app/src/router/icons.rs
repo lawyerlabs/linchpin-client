@@ -12,6 +12,7 @@ pub(crate) enum Icon {
     Clock,
     Cross,
     Document,
+    Down,
     Draft,
     Find,
     Folder,
@@ -20,6 +21,7 @@ pub(crate) enum Icon {
     Next,
     Plus,
     Save,
+    Up,
     Warn,
 }
 
@@ -32,6 +34,7 @@ pub(super) fn icon(which: Icon) -> String {
         Icon::Clock => (RING, "M12 7v5l3 2"),
         Icon::Cross => (RING, "M9 9l6 6M15 9l-6 6"),
         Icon::Document => ("", "M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"),
+        Icon::Down => ("", "M12 4v15M5.5 12.5 12 19l6.5-6.5"),
         Icon::Draft => ("", "M4 20l1.5-5L16 4.5l3.5 3.5L9 18.5z"),
         Icon::Find => ("M4.5 11a6.5 6.5 0 1 0 13 0 6.5 6.5 0 1 0-13 0", "M16 16l4.5 4.5"),
         Icon::Folder => ("", "M3 6h6l2 2.5h10V19H3zM9 13.5l2 2 4-4"),
@@ -40,6 +43,7 @@ pub(super) fn icon(which: Icon) -> String {
         Icon::Next => ("", "M10 6l6 6-6 6"),
         Icon::Plus => ("", "M12 5v14M5 12h14"),
         Icon::Save => ("", "M12 4v11m-5-5 5 5 5-5M4 20h16"),
+        Icon::Up => ("", "M12 20V5M5.5 11.5 12 5l6.5 6.5"),
         Icon::Warn => ("", "M12 4 2.5 20h19zM12 10v4.5M12 17.2v.3"),
     };
     format!("<svg class=\"icon\" aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"{ring}{path}\"></path></svg>")

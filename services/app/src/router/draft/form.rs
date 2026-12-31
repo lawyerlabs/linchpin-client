@@ -96,11 +96,23 @@ pub(super) fn read(pairs: Vec<(String, String)>, contract: &Contract, template: 
     raw.keys().all(|name| controls.contains(&name.as_str())).then_some(Submitted { entered, controls: raw })
 }
 
+/// The values of a document that has its own fields only, and the other controls by name.
+pub(super) fn read_own(pairs: Vec<(String, String)>, groups: &[Group], controls: &[&str]) -> Option<(Values, BTreeMap<String, String>)> {
+    let mut raw = BTreeMap::new();
+    for (name, value) in pairs {
+        if raw.insert(name, value).is_some() {
+            return None;
+        }
+    }
+    let values = read_group("d.", groups.iter().flat_map(|g| &g.fields), &mut raw)?;
+    raw.keys().all(|name| controls.contains(&name.as_str())).then_some((values, raw))
+}
+
 fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &mut BTreeMap<String, String>) -> Option<Values> {
     let mut out = Values::new();
     for field in fields {
         let name = format!("{prefix}{}", field.key);
-        let value = match field.kind {
+        let rows = match field.kind {
             FieldType::Names => {
                 let mut rows = vec![];
                 while let Some(text) = raw.remove(&format!("{name}.{}", rows.len())) {
@@ -109,7 +121,7 @@ fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &m
                         return None;
                     }
                 }
-                Value::Array(rows)
+                rows
             }
             FieldType::Records => {
                 let mut rows = vec![];
@@ -119,9 +131,7 @@ fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &m
                     for column in &field.columns {
                         if let Some(text) = raw.remove(&format!("{name}.{}.{}", rows.len(), column.key)) {
                             found = true;
-                            if let Some(value) = one(column, text)? {
-                                row.insert(column.key.clone(), value);
-                            }
+                            insert_control(&mut row, column, text)?;
                         }
                     }
                     if !found {
@@ -132,40 +142,42 @@ fn read_group<'a>(prefix: &str, fields: impl Iterator<Item = &'a Field>, raw: &m
                         return None;
                     }
                 }
-                Value::Array(rows)
+                rows
             }
-            _ => match raw.remove(&name) {
-                Some(text) => match one(field, text)? {
-                    Some(value) => value,
-                    None => continue,
-                },
-                None => continue,
-            },
+            _ => {
+                if let Some(text) = raw.remove(&name) {
+                    insert_control(&mut out, field, text)?;
+                }
+                continue;
+            }
         };
-        if value.as_array().is_none_or(|rows| !rows.is_empty()) {
-            out.insert(field.key.clone(), value);
+        if !rows.is_empty() {
+            out.insert(field.key.clone(), Value::Array(rows));
         }
     }
     Some(out)
 }
 
-/// One control as a value, or `Some(None)` when it is empty.
-fn one(field: &Field, text: String) -> Option<Option<Value>> {
+/// Omit blank controls. An unknown party side invalidates the whole submission.
+fn insert_control(values: &mut Values, field: &Field, text: String) -> Option<()> {
     let text = text.replace("\r\n", "\n");
     if text.trim().is_empty() {
-        return Some(None);
+        return Some(());
     }
-    if field.kind != FieldType::Party {
-        return Some(Some(Value::String(text)));
-    }
-    let (side, name) = text.split_once(':').map_or((text.as_str(), None), |(side, name)| (side, Some(name)));
+    let value = if field.kind == FieldType::Party { parse_party(&text)? } else { Value::String(text) };
+    values.insert(field.key.clone(), value);
+    Some(())
+}
+
+fn parse_party(text: &str) -> Option<Value> {
+    let (side, name) = text.split_once(':').map_or((text, None), |(side, name)| (side, Some(name)));
     if !SIDES.iter().any(|(known, _)| *known == side) {
         return None;
     }
-    Some(Some(match name {
+    Some(match name {
         Some(name) => json!({"side": side, "name": name}),
         None => json!({"side": side}),
-    }))
+    })
 }
 
 fn party_text(value: &Value) -> String {
@@ -175,11 +187,11 @@ fn party_text(value: &Value) -> String {
 
 impl Entered {
     /// Does the step, and gives the control that gets the focus. `None` for a list that the form does not have.
-    pub fn step(&mut self, step: &Step, contract: &Contract, template: Option<&Template>) -> Option<Option<String>> {
+    pub fn step(&mut self, step: &Step, contract: &Contract, own: &[Group]) -> Option<Option<String>> {
         let (Step::Add(list) | Step::Remove(list, _) | Step::Up(list, _) | Step::Down(list, _)) = step else { return Some(None) };
         let (prefix, key) = list.split_once('.')?;
         let shared = prefix == "p";
-        let field = if shared { contract.shared(key) } else { template.filter(|_| prefix == "d")?.own_fields().find(|f| f.key == key) };
+        let field = if shared { contract.shared(key) } else { own.iter().filter(|_| prefix == "d").flat_map(|g| &g.fields).find(|f| f.key == key) };
         let field = field.filter(|f| matches!(f.kind, FieldType::Names | FieldType::Records))?;
         let values = if shared { &mut self.proceeding } else { &mut self.details };
         let mut rows = values.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -272,7 +284,12 @@ pub(super) fn label(contract: &Contract, template: Option<&Template>, path: &str
     let mut parts = path.split('.');
     let key = parts.next().unwrap_or_default();
     let field = contract.shared(key).or_else(|| template.and_then(|t| t.own_fields().find(|f| f.key == key)));
-    let Some(field) = field else { return "A field".to_owned() };
+    field.map_or_else(|| "A field".to_owned(), |field| named(field, path))
+}
+
+/// The words for a path inside this field.
+pub(super) fn named(field: &Field, path: &str) -> String {
+    let mut parts = path.split('.').skip(1);
     let mut out = field.label.clone();
     if let Some(row) = parts.next().and_then(|row| row.parse::<usize>().ok()) {
         let _ = write!(out, ", {}", row + 1);
@@ -357,11 +374,15 @@ impl View<'_> {
 
     /// The fields of this document, one group each.
     pub fn details(&self) -> String {
-        let Some(template) = self.template else { return String::new() };
+        self.template.map_or_else(String::new, |template| self.own_groups(&template.fields))
+    }
+
+    /// The fields of these groups. Each group opens and closes.
+    pub fn own_groups(&self, groups: &[Group]) -> String {
         let applies = |field: &&Field| self.resolved.is_none_or(|r| r.applies(&field.key));
         let mut kept = String::new();
         let mut out = String::new();
-        for (at, group) in template.fields.iter().enumerate() {
+        for (at, group) in groups.iter().enumerate() {
             let fields: String = group.fields.iter().filter(applies).map(|f| self.field("d.", f, self.entered.details.get(&f.key))).collect();
             kept.extend(group.fields.iter().filter(|f| !applies(f)).map(|f| self.hidden("d.", f, self.entered.details.get(&f.key))));
             if !fields.is_empty() {
@@ -483,8 +504,13 @@ impl View<'_> {
             Some(word) => format!("{word} {}", row + 1),
             None => format!("{}, {}", field.label, row + 1),
         };
-        let heading = if party.is_some() { String::new() } else { format!("<h4>{}{}</h4>", html_escape(&field.label), self.optional(field)) };
-        let mut out = format!("<div class=\"draft-list\" id=\"f-{name}\">{heading}{}", help(name, field));
+        let names = field.kind == FieldType::Names && count > 0;
+        let heading =
+            if names || party.is_some() { String::new() } else { format!("<h4>{}{}</h4>", html_escape(&field.label), self.optional(field)) };
+        let mut out = format!("<div class=\"draft-list\" id=\"f-{name}\">{heading}");
+        if !names {
+            out += &help(name, field);
+        }
         out += &self.error(&field.key);
         for row in 0..count {
             let value = rows.get(row);
@@ -500,32 +526,32 @@ impl View<'_> {
                     .map(|c| self.control(&format!("{at}.{}", c.key), &format!("{path}.{}", c.key), c, value.and_then(|v| v.get(&c.key))))
                     .collect()
             };
-            let button = |step: &str, words: &str, on: bool| {
+            let button = |step: &str, words: &str, icon: Icon, on: bool| {
                 if on && !self.read_only {
-                    let button = if step == "remove" { Button::danger(words) } else { Button::soft(words) };
-                    let button = button.sends("do", &format!("{step}:{name}:{row}")).named(&format!("{words}: {}", named(row)));
-                    format!("{button} ")
+                    Button::icon(icon, &format!("{words}: {}", named(row))).sends("do", &format!("{step}:{name}:{row}")).to_string()
                 } else {
                     String::new()
                 }
             };
-            let buttons = format!(
+            let mut buttons = format!(
                 "{}{}{}",
-                button("up", "Move up", row > 0),
-                button("down", "Move down", row + 1 < count),
-                button("remove", "Remove", party.is_none() || count > 1)
+                button("up", "Move up", Icon::Up, row > 0),
+                button("down", "Move down", Icon::Down, row + 1 < count),
+                button("remove", "Remove", Icon::Minus, party.is_none() || count > 1)
             );
-            let buttons = if buttons.is_empty() { buttons } else { format!("<p>{buttons}</p>") };
-            let _ = write!(out, "<div class=\"draft-row\">{body}{buttons}</div>");
+            if names && row + 1 == count && count < limit && !self.read_only {
+                let add = party.map_or_else(|| format!("Add to {}", field.label), |word| format!("Add {}", lower_first(word)));
+                buttons += &Button::icon(Icon::Plus, &add).sends("do", &format!("add:{name}")).to_string();
+            }
+            let buttons = if buttons.is_empty() { buttons } else { format!("<p class=\"row-actions\">{buttons}</p>") };
+            let kind = if field.kind == FieldType::Names { " data-name" } else { "" };
+            let _ = write!(out, "<div class=\"draft-row\"{kind}>{body}{buttons}</div>");
         }
-        if count < limit && !self.read_only {
-            let _ = write!(
-                out,
-                "<p>{add_to_list}</p>",
-                add_to_list = party
-                    .map_or_else(|| Button::soft(&format!("Add to {}", field.label)), |word| Button::quiet(&format!("Add {}", lower_first(word))))
-                    .sends("do", &format!("add:{name}"))
-            );
+        if names {
+            out += &help(name, field);
+        } else if count < limit && !self.read_only {
+            let add = Button::add(&format!("Add to {}", field.label)).sends("do", &format!("add:{name}"));
+            let _ = write!(out, "<p>{add}</p>");
         }
         out + "</div>"
     }
@@ -924,12 +950,21 @@ mod tests {
     }
 
     #[test]
+    fn blank_controls_are_omitted_but_a_submitted_row_keeps_its_place() {
+        let (contract, _) = library();
+        let fields = pairs(&[("p.lawyer_for", "  "), ("p.other_lawyers.0.email", ""), ("p.other_lawyers.1.email", "a@example.org")]);
+        let form = read(fields, &contract, None, &[]).unwrap();
+        assert!(!form.entered.proceeding.contains_key("lawyer_for"));
+        assert_eq!(form.entered.proceeding["other_lawyers"], json!([{}, {"email": "a@example.org"}]));
+    }
+
+    #[test]
     fn rows_can_be_added_removed_and_moved() {
         let (contract, _) = library();
         let names = |items: &[&str]| items.iter().enumerate().map(|(i, n)| (format!("p.first_parties.{i}"), (*n).to_owned())).collect::<Vec<_>>();
         let run = |step: &str| {
             let mut form = read(names(&["A", "", "B", "C"]), &contract, None, &[]).unwrap().entered;
-            let focus = form.step(&Step::parse(step).unwrap(), &contract, None).unwrap();
+            let focus = form.step(&Step::parse(step).unwrap(), &contract, &[]).unwrap();
             form.compact();
             (form.proceeding["first_parties"].clone(), focus.unwrap())
         };
@@ -939,7 +974,7 @@ mod tests {
         assert_eq!(run("add:p.first_parties"), (json!(["A", "B", "C"]), "p.first_parties.3".to_owned()));
         let mut form = Entered::default();
         for bad in ["add:p.court_name", "add:d.first_parties", "add:first_parties"] {
-            assert!(form.step(&Step::parse(bad).unwrap(), &contract, None).is_none(), "{bad}");
+            assert!(form.step(&Step::parse(bad).unwrap(), &contract, &[]).is_none(), "{bad}");
         }
         for bad in ["", "add", "remove:p.first_parties", "remove:p.first_parties:999", "delete:x:1", "up:a:1:2"] {
             assert!(Step::parse(bad).is_none(), "{bad}");
@@ -961,6 +996,9 @@ mod tests {
         let action = show(Some("action"));
         for words in [">Plaintiff</label>", ">Defendant</label>", ">Defendant 2</label>", "Add defendant", ">All plaintiffs<"] {
             assert!(action.contains(words), "{words}: {action}");
+        }
+        for label in ["Move down: Defendant", "Move up: Defendant 2", "Remove: Defendant 2"] {
+            assert!(action.contains(&format!(r#"aria-label="{label}" title="{label}""#)));
         }
         assert!(!action.contains("Plaintiffs or applicants"));
         assert!(show(Some("application")).contains(">Respondent 2</label>"));

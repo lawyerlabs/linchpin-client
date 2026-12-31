@@ -154,6 +154,19 @@ async fn a_word_file_gives_its_text_and_names_what_was_left_out() {
 }
 
 #[tokio::test]
+async fn repeated_typed_file_conversions_need_no_paid_entitlement() {
+    let state = real();
+    let files = [(pdf(&[Some("Typed PDF")]), "pdf", "Typed PDF"), (docx(TYPED), "docx", "The rent is 1200 dollars")];
+    for (file, kind, text) in files.iter().chain(files.iter()) {
+        let (status, body) = ask(state.clone(), upload(file.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["kind"], *kind);
+        assert_eq!(body["complete"], true);
+        assert!(body["pages"][0]["text"].as_str().unwrap().contains(text));
+    }
+}
+
+#[tokio::test]
 async fn each_refusal_has_its_reason() {
     let pages = |n| pdf(&vec![Some("x"); n]);
     let mut half = docx(TYPED);

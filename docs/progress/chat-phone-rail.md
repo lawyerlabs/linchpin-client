@@ -1,0 +1,1 @@
+At phone widths the product grid reset took priority over the bottom rail clearance. Preserve the shell padding below the final controls. Reproduced with a two-turn Chat conversation at 390 px, where Share intercepted Clear chat.

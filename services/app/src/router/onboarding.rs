@@ -1,12 +1,8 @@
-//! Get started: each setup step opens in place, with the fields that it needs and its status.
+//! Get started links to the settings that own each step.
 
-use super::firm_details::{self, From};
 use super::icons::{Icon, Tone, state_html};
 use super::ui::Message;
-use super::{
-    AppState, MailStatus, Shell, admin_gate, mail_changed_message, mail_setting_html, navigation, page, people, read_firm_name, read_mail_status,
-    session_tag, sign_in_email_warning,
-};
+use super::{AppState, MailStatus, Shell, admin_gate, mail_changed_message, navigation, page, people, read_firm_name, read_mail_status, session_tag};
 use axum::{
     extract::{Query, State},
     http::{HeaderMap, StatusCode},
@@ -18,8 +14,9 @@ enum Status {
     Done,
     NotSetUp,
     Attention,
-    /// This page cannot tell. It shows no label.
+    Configured,
     Unknown,
+    Review,
 }
 
 impl Status {
@@ -28,9 +25,15 @@ impl Status {
             Self::Done => state_html("Done", Icon::Check, Tone::Good),
             Self::NotSetUp => state_html("Not set up", Icon::Clock, Tone::Plain),
             Self::Attention => state_html("Needs attention", Icon::Warn, Tone::Warn),
-            Self::Unknown => String::new(),
+            Self::Configured => state_html("Configured", Icon::Info, Tone::Info),
+            Self::Review => state_html("Check status", Icon::Info, Tone::Info),
+            Self::Unknown => state_html("Unavailable", Icon::Warn, Tone::Warn),
         }
     }
+    fn complete(self) -> bool {
+        matches!(self, Self::Done | Self::Configured)
+    }
+
     fn set(configured: bool) -> Self {
         if configured { Self::Done } else { Self::NotSetUp }
     }
@@ -55,81 +58,140 @@ impl Step {
     }
 }
 
-/// Whether the firm has its name and its address. `None` when that cannot be read.
-pub(super) async fn firm_done(s: &AppState) -> Option<bool> {
-    let (name, address) = firm_parts(s).await?;
-    Some(name && address)
+struct Progress {
+    firm: Status,
+    email: Status,
+    people: Status,
+    sharing: Status,
 }
 
-async fn firm_parts(s: &AppState) -> Option<(bool, bool)> {
-    let store = s.firm_settings.clone()?;
-    let firm = tokio::task::spawn_blocking(move || store.read()).await.ok()?.ok()?;
-    Some((firm.firm_name.is_some(), firm.firm_address.is_some()))
-}
-
-async fn firm_status(s: &AppState) -> Status {
-    match firm_parts(s).await {
-        Some((true, true)) => Status::Done,
-        Some((false, false)) => Status::NotSetUp,
-        None if s.firm_settings.is_none() => Status::NotSetUp,
-        _ => Status::Attention,
+impl Progress {
+    fn steps(&self) -> [(&'static str, &'static str, Status); 4] {
+        [
+            ("/app/admin/firm", "Firm details", self.firm),
+            ("/app/admin/email", "Email", self.email),
+            ("/app/admin/people", "People", self.people),
+            ("/app/admin/sharing", "Sharing", self.sharing),
+        ]
     }
-}
 
-/// Whether firm mail is on, and Auth reports no fault with it.
-pub(super) async fn email_done(s: &AppState) -> bool {
-    s.mail_on() && email_status(true, read_mail_status(s).await.as_ref()) == Status::Done
+    fn done(&self) -> usize {
+        self.steps().iter().filter(|(_, _, status)| status.complete()).count()
+    }
 }
 
 fn email_status(mail_on: bool, mail: Option<&MailStatus>) -> Status {
+    if !mail_on {
+        return Status::NotSetUp;
+    }
     match mail {
-        Some(mail) if mail_on && (!mail.worker_running || mail.last_failure_at > mail.last_success_at) => Status::Attention,
-        _ => Status::set(mail_on),
+        None => Status::Unknown,
+        Some(m) if !m.worker_running || m.last_failure_at > m.last_success_at => Status::Attention,
+        Some(m) if m.last_success_at.is_none() => Status::Configured,
+        Some(_) => Status::Done,
     }
 }
 
-/// The page with a different firm form, for a save that did not work.
-pub(super) async fn with_firm_form(s: &AppState, token: &str, user: &str, status: StatusCode, form: String) -> Response {
-    render(s, token, user, status, "", Some("firm"), Some(form)).await
+async fn progress(s: &AppState, token: &str) -> Progress {
+    let (mail, roster, settings) = tokio::join!(read_mail_status(s), people::members(s, token), super::read_firm_settings(s));
+    let firm = match &settings {
+        Ok(firm) => match (firm.firm_name.is_some(), firm.firm_address.is_some()) {
+            (true, true) => Status::Done,
+            (false, false) => Status::NotSetUp,
+            _ => Status::Attention,
+        },
+        Err(super::FirmReadError::NotConfigured) => Status::NotSetUp,
+        Err(super::FirmReadError::Unavailable) => Status::Unknown,
+    };
+    let members = roster.as_deref();
+    let people = members.map_or(Status::Unknown, |list| {
+        if list.iter().filter(|m| m.active).count() > 1 {
+            Status::Done
+        } else {
+            match &settings {
+                Ok(settings) => Status::set(people::solo_confirmed(list, settings)),
+                Err(super::FirmReadError::Unavailable) => Status::Unknown,
+                Err(_) => Status::NotSetUp,
+            }
+        }
+    });
+    let sharing = match members {
+        _ if s.share_management.is_none() => Status::NotSetUp,
+        Some(list) => people::has_sender(s, token, list).await.map_or(Status::Unknown, Status::set),
+        None => Status::Unknown,
+    };
+    Progress { firm, email: email_status(s.mail_on(), mail.as_ref()), people, sharing }
 }
 
-async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note: &str, open: Option<&str>, firm_form: Option<String>) -> Response {
-    let firm_form = match firm_form {
-        Some(form) => form,
-        None => firm_details::saved_form(s, From::Onboarding).await,
-    };
-    let (firm, mail, members) = tokio::join!(firm_status(s), read_mail_status(s), people::members(s, token));
-    let mail_on = s.mail_on();
-    let email = email_status(mail_on, mail.as_ref());
-    let (people_status, team) = match &members {
-        Some(members) => (Status::set(members.iter().filter(|member| member.active).count() > 1), people::summary(s, members).await),
-        None => (Status::Attention, Message::warn("Linchpin cannot read the list of people. Try again later.").to_string()),
-    };
-    let alone = if people_status == Status::Done { "" } else { "<p>If you work alone, skip this step.</p>" };
+pub(super) async fn next(s: &AppState, token: &str) -> String {
+    let progress = progress(s, token).await;
+    let steps = progress.steps();
+    let Some((href, label, _)) = steps.iter().find(|(_, _, status)| !status.complete()) else { return String::new() };
+    format!(r#"<p class="setup-next">Setup: {} of {} done. Next: <a href="{href}">{label}</a></p>"#, progress.done(), steps.len())
+}
+
+async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<&str>) -> Response {
+    let progress = progress(s, token).await;
+    let link = |href: &str, label: &str, words: &str| format!("<p>{words}</p><p><a href=\"{href}\">{label}</a></p>");
     let steps = [
-        Step { id: "firm", title: "Firm details", status: firm, body: firm_form },
-        Step { id: "email", title: "Email", status: email, body: sign_in_email_warning(mail.as_ref()) + &mail_setting_html(s, mail.as_ref()) },
+        Step {
+            id: "firm",
+            title: "Firm details",
+            status: progress.firm,
+            body: link(
+                "/app/admin/firm?from=onboarding",
+                "Open Firm details",
+                if progress.firm == Status::Unknown {
+                    "Linchpin cannot read the firm details. Try again later."
+                } else {
+                    "Enter the firm name and postal address."
+                },
+            ),
+        },
+        Step {
+            id: "email",
+            title: "Email",
+            status: progress.email,
+            body: link(
+                "/app/admin/email?from=onboarding",
+                "Open Email",
+                match progress.email {
+                    Status::Configured => "Email is configured. No successful send has been recorded.",
+                    Status::Done => "A successful send was recorded. This does not confirm inbox delivery.",
+                    Status::Attention => "Check the mail worker and the last send attempt.",
+                    Status::Unknown => "Linchpin cannot read the email status. Try again later.",
+                    _ => "Set up email for sign-in codes and invitations.",
+                },
+            ),
+        },
         Step {
             id: "people",
             title: "People",
-            status: people_status,
-            body: format!("{alone}{team}{}<p><a href=\"/app/admin/people\">Manage people</a></p>", people::add_form(mail_on, From::Onboarding)),
+            status: progress.people,
+            body: link(
+                "/app/admin/people?from=onboarding",
+                "Manage people",
+                if progress.people == Status::Unknown {
+                    "Linchpin cannot check your team setup. Try again later."
+                } else {
+                    "Add your team or confirm that you work alone."
+                },
+            ),
         },
         Step {
             id: "sharing",
             title: "Sharing",
-            status: Status::set(s.share_management.is_some()),
+            status: progress.sharing,
             body: if s.share_management.is_some() {
                 format!(
-                    "<p>Each person who shares files must be a Share sender. Start with your own account.</p>\
-                     <p><a href=\"/app/admin/people/{user}#h-share\">Open your Share access</a></p>"
+                    "<p>At least one active person needs an enabled Share sender. Each person who shares files needs their own sender.</p>\
+                     <p><a href=\"/app/admin/people/{user}?from=onboarding#h-share\">Open your Share access</a></p>"
                 )
             } else {
                 "<p>Share is not set up on this server. The server operator sets it up.</p>".to_owned()
             },
         },
     ];
-    let link = |href: &str, label: &str, words: &str| format!("<p>{words}</p><p><a href=\"{href}\">{label}</a></p>");
     let optional = [
         Step {
             id: "signing",
@@ -140,7 +202,7 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
         Step {
             id: "plugins",
             title: "Plugins",
-            status: if s.plugins.is_some() { Status::Unknown } else { Status::NotSetUp },
+            status: if s.plugins.is_some() { Status::Review } else { Status::NotSetUp },
             body: link("/app/admin/plugins", "Manage plugins", "Plugins add tools from other services. Each plugin needs its own access."),
         },
         Step {
@@ -150,9 +212,9 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
             body: link("/app/admin/recording", "Open Recording", "Staff record meetings, and this server makes the transcripts."),
         },
     ];
-    let done = steps.iter().filter(|step| step.status == Status::Done).count();
+    let done = progress.done();
     // One step is open: the one that the person used, or the first one with work to do.
-    let open = open.or_else(|| steps.iter().find(|step| step.status != Status::Done).map(|step| step.id));
+    let open = open.or_else(|| steps.iter().find(|step| !step.status.complete()).map(|step| step.id));
     let list = |steps: &[Step]| -> String { steps.iter().map(|step| step.html(open == Some(step.id))).collect() };
     let main = format!(
         "<h1>Get started with Linchpin</h1>{note}\
@@ -166,11 +228,13 @@ async fn render(s: &AppState, token: &str, user: &str, status: StatusCode, note:
         list(&optional)
     );
     let shell = Shell::new(s, read_firm_name(s).await).signed_in(token);
-    page(status, "Get started", "/app/admin/onboarding", &shell, &main)
+    page(StatusCode::OK, "Get started", "/app/admin/onboarding", &shell, &main)
 }
 
 #[derive(serde::Deserialize)]
 pub(super) struct DoneQuery {
+    pub(super) from: Option<String>,
+    step: Option<String>,
     pub(super) done: Option<String>,
 }
 
@@ -181,12 +245,13 @@ pub(super) async fn show(State(s): State<AppState>, headers: HeaderMap, Query(q)
         Err(response) => return *response,
     };
     let (note, open) = match q.done.as_deref() {
-        Some("firm") => (Message::good("Firm details saved.").to_string(), None),
+        Some("share_sender_saved") => (Message::good("Share sender updated.").to_string(), Some("sharing")),
+        Some("firm") => (Message::good("Firm details saved.").to_string(), Some("firm")),
         Some(key) => match people::added_message(key) {
             Some(message) => (message.to_string(), Some("people")),
-            None => (mail_changed_message(key).map(|message| message.to_string()).unwrap_or_default(), None),
+            None => mail_changed_message(key).map(|message| (message.to_string(), Some("email"))).unwrap_or_default(),
         },
-        None => (String::new(), None),
+        None => (String::new(), q.step.as_deref().filter(|step| matches!(*step, "firm" | "people" | "email" | "sharing"))),
     };
-    navigation(render(&s, &token, &user, StatusCode::OK, &note, open, None).await, &headers, &session_tag(&token))
+    navigation(render(&s, &token, &user, &note, open).await, &headers, &session_tag(&token))
 }

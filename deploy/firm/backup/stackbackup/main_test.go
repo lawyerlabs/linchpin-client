@@ -83,6 +83,29 @@ func useStack(t *testing.T, s *stack) {
 	}
 }
 
+func TestBackupSpaceIncludesDataAndRefusesAnInsufficientDestination(t *testing.T) {
+	s, _ := newStack(t, t.TempDir())
+	put(t, s, "auth-state/auth.db", strings.Repeat("x", 4096), 0o600)
+	root, err := os.OpenRoot(s.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	needed, err := backupSpace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if needed <= 4096 {
+		t.Fatalf("space estimate %d did not include source bytes and archive overhead", needed)
+	}
+	if err = requireSpace(needed, needed); err != nil {
+		t.Fatalf("exactly sufficient space refused: %v", err)
+	}
+	if err = requireSpace(needed, needed-1); err == nil {
+		t.Fatal("insufficient destination space was accepted")
+	}
+}
+
 // tree gives each path with its mode and content.
 func tree(t *testing.T, directory string) map[string]string {
 	t.Helper()
@@ -188,6 +211,68 @@ func TestRestoreGivesTheSameStackWithoutSignDrafts(t *testing.T) {
 	}
 }
 
+func TestAssistantStateSurvivesDesktopBackup(t *testing.T) {
+	source, out := newStack(t, t.TempDir())
+	useStack(t, source)
+	files := map[string]string{
+		"config/assistant.json":            "{}",
+		"config/personal.key":              "synthetic owner-only key",
+		"state/personal/records.sealed":    "synthetic encrypted credentials and usage",
+		"state/personal-checkpoint/latest": "synthetic checkpoint",
+		"state/copies/records.sealed":      "synthetic encrypted saved copy",
+		"state/copy-checkpoint/latest":     "synthetic check for copy rollback",
+	}
+	for name, body := range files {
+		put(t, source, assistantFolder+"/"+name, body, 0o600)
+	}
+	put(t, source, "apps/finance/state/records", "out of scope", 0o600)
+	if err := source.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	key := regexp.MustCompile(`AGE-SECRET-KEY-1[A-Z0-9]+`).FindString(out.String())
+	target := restoreTarget(t, source, key)
+	if err := target.run([]string{"restore"}); err != nil {
+		t.Fatal(err)
+	}
+	before, after := tree(t, source.data), tree(t, target.data)
+	for name := range files {
+		path := assistantFolder + "/" + name
+		if after[path] == "" || after[path] != before[path] {
+			t.Errorf("Assistant file or permissions changed: %s", name)
+		}
+	}
+	if target.exists("apps/finance") {
+		t.Fatal("restored an app outside the backup scope")
+	}
+	fails(t, target.run([]string{"restore"}), "already has data")
+}
+
+func TestBackupRefusesRunningAssistantStore(t *testing.T) {
+	source, _ := newStack(t, t.TempDir())
+	useStack(t, source)
+	name := assistantFolder + "/state/personal/lock"
+	put(t, source, name, "", 0o600)
+	file, err := os.Open(filepath.Join(source.data, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, source.run([]string{"create"}), "Linchpin is running")
+}
+
+func TestRestoreRefusesExistingAssistantDataOnItsOwn(t *testing.T) {
+	source, key := backedUp(t)
+	target := restoreTarget(t, source, key)
+	put(t, target, assistantFolder+"/state/records.sealed", "keep this state", 0o600)
+	fails(t, target.run([]string{"restore"}), "already has data")
+	if !target.exists(assistantFolder + "/state/records.sealed") {
+		t.Fatal("restore removed existing Assistant state")
+	}
+}
+
 // An archive of version 1 has no folders of External Plugins and Draft. Version 2 must have them.
 func TestReadsTheEarlierVersion(t *testing.T) {
 	identity, err := age.GenerateX25519Identity()
@@ -199,7 +284,7 @@ func TestReadsTheEarlierVersion(t *testing.T) {
 		volumes []string
 		want    string
 	}{{1, firstVolumes, ""}, {2, secondVolumes, ""}, {2, firstVolumes, "plugins-state is missing"},
-		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, "another version"}} {
+		{3, volumes, ""}, {3, secondVolumes, "mail-config is missing"}, {4, volumes, ""}, {5, volumes, ""}, {6, volumes, "another version"}} {
 		sealed := &bytes.Buffer{}
 		encrypted, err := age.Encrypt(sealed, identity.Recipient())
 		if err != nil {
@@ -432,6 +517,25 @@ func TestFailedBackupLeavesNoFile(t *testing.T) {
 	fails(t, source.run([]string{"create"}), "not a file or a folder")
 	if left := tree(t, source.backups); len(left) != 1 {
 		t.Errorf("the failed backup left a file: %d entries", len(left))
+	}
+}
+
+func TestCreateClearsAStalePartialAfterProcessInterruption(t *testing.T) {
+	source, _ := backedUp(t)
+	source.backups = t.TempDir()
+	created := source.now().UTC()
+	partial := filepath.Join(source.backups, prefix+created.Format("20060102-150405")+suffix+".partial")
+	if err := os.WriteFile(partial, []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(partial); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale partial remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(source.backups, prefix+created.Format("20060102-150405")+suffix)); err != nil {
+		t.Fatalf("verified archive was not published: %v", err)
 	}
 }
 

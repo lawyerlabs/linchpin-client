@@ -5,8 +5,52 @@
 #   fake.share-health, fake.canlii-health  the health of these services
 #   fake.leftover  a container that an interrupted Compose left; a start fails until it is removed
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
+#   fake.images   the images that `docker image load` added. In the tests, an archive has only its image ID
+#   fake.app-*    the image of each app that runs   fake.bad-apps  app images that change data and fail
 # The copy steps run for real, on the real folders.
 set -eu
+if [ "$1" = image ]; then
+  shift
+  echo "image $1 ${*: -1}" >>fake.log
+  touch fake.images
+  case "$1" in
+    load) cat "${*: -1}" >>fake.images ;;
+    rm) grep -vxF "${*: -1}" fake.images >fake.images.new || true; mv fake.images.new fake.images ;;
+    inspect) grep -qxF "${*: -1}" fake.images
+      echo "{\"Id\":\"${*: -1}\",\"Os\":\"linux\",\"Architecture\":\"$(cat fake.processor 2>/dev/null || echo amd64)\"}" ;;
+  esac
+  exit
+fi
+if [ "$2" = --project-name ]; then
+  project=$3
+  test "$4 $5" = "--file compose.json"
+  shift 5
+  own=$PWD
+  app=${own##*/}
+  image=$(grep -o '"image": "sha256:[0-9a-f]*"' compose.json | cut -d'"' -f4)
+  cd ../../..
+  test "$project" = "test-stack-$app"
+  echo "$app $1" >>fake.log
+  if [ -e fake.fail ] && grep -qxF -- "$app $1" fake.fail; then exit 1; fi
+  case "$1" in
+    up)
+      grep -qxF "$image" fake.images
+      echo "$image" >"fake.app-$app"
+      echo "$image" >>"data/apps/$app/state/started"
+      if [ -e fake.bad-apps ] && grep -qxF "$image" fake.bad-apps; then
+        echo broken >"data/apps/$app/state/books"
+        rm "fake.app-$app"
+        exit 1
+      fi ;;
+    stop | down) rm -f "fake.app-$app" ;;
+    ps) if [ -e "fake.app-$app" ]; then
+      echo '{"Service":"net","State":"running","Health":"","Image":"nginx"}'
+      echo '{"Service":"gate","State":"running","Health":"","Image":"nginx"}'
+      echo "{\"Service\":\"app\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$(cat "fake.app-$app")\"}"
+    fi ;;
+  esac
+  exit
+fi
 if [ "$1" = rm ]; then exit 0; fi
 if [ "$1" = volume ]; then
   # fake.volume is the description of the one volume that exists, and fake.volume-name is its name.
@@ -24,7 +68,7 @@ if [ "$1" = run ]; then
     shift
   done
   step=
-  stack=${rollback%/.release/rollback}
+  stack=${rollback%/.release/*}
   script=${5}
   case "$script" in *'rm -rf /rollback/data; mkdir'*) step=save ;; *-delete*) step=restore ;; *) step=discard ;; esac
   echo "copy $step" >>"$stack/fake.log"
@@ -49,6 +93,8 @@ case "$*" in
       -e "s|@INIT@|${LINCHPIN_RELEASE_INIT_IMAGE-}|g" -e "s|@BACKUP@|${LINCHPIN_RELEASE_BACKUP_IMAGE-}|g" \
       -e "s|@SHARE@|${LINCHPIN_RELEASE_SHARE_IMAGE-}|g" -e "s|@DRAFT@|${LINCHPIN_RELEASE_DRAFT_IMAGE-}|g" \
       -e "s|@CANLII@|${LINCHPIN_RELEASE_CANLII_IMAGE-}|g" fake.project.json ;;
+  run\ --rm\ --name\ *\ backup)
+    if [ -e fake.fail ] && grep -qxF -- backup fake.fail; then exit 1; fi ;;
   "config --services") printf '%s\n' edge app auth plugins draft canlii
     if grep -q @SHARE@ fake.project.json; then echo share; fi ;;
   "--profile * stop") rm -f fake.running ;;

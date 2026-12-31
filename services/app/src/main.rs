@@ -94,8 +94,24 @@ fn build_licence(config: &Config) -> Result<Option<router::LicenceState>, String
     }
     let cred = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
     let fingerprint = cred.fingerprint.clone();
-    let authority = HttpLicenceAuthority::new(lc.origin.trim_end_matches('/').to_owned(), lc.deployment_id.clone(), cred);
-    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint }))
+    let origin = lc.origin.trim_end_matches('/').to_owned();
+    let installer = config.installer.as_ref().map(|folders| {
+        // Each holder of the credential has its own copy, so that each one is erased.
+        let own = load_credential(&lc.credential_file).map_err(|e| format!("licence credential: {e}"))?;
+        let (downloads, answers) = (folders.downloads_dir.clone(), folders.status_dir.clone());
+        let deployment = lc.deployment_id.clone();
+        Ok::<_, String>(Arc::new(linchpin_app::installer::Installer::new(
+            downloads,
+            answers,
+            origin.clone(),
+            deployment,
+            own,
+            linchpin_app_package::KEYS,
+        )))
+    });
+    let installer = installer.transpose()?;
+    let authority = HttpLicenceAuthority::new(origin, lc.deployment_id.clone(), cred);
+    Ok(Some(router::LicenceState { authority: Arc::new(authority), fingerprint, installer }))
 }
 
 fn build_convert(config: &Config) -> Result<Option<linchpin_app::convert::Convert>, String> {
@@ -104,7 +120,11 @@ fn build_convert(config: &Config) -> Result<Option<linchpin_app::convert::Conver
     Ok(Some(linchpin_app::convert::Convert::current(module)))
 }
 
-fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
+fn build_assistant(
+    config: &Config,
+    server: &Server,
+    trust: &Trust,
+) -> Result<Option<std::sync::Arc<linchpin_app::assistant::AssistantState>>, String> {
     let Some(a) = config.assistant.as_ref() else { return Ok(None) };
     if a.mock {
         return Ok(Some(linchpin_app::assistant::AssistantState::mock()));
@@ -112,9 +132,36 @@ fn build_assistant(config: &Config) -> Result<Option<std::sync::Arc<linchpin_app
     let Some(lb) = a.loopback.as_ref() else {
         return Ok(Some(linchpin_app::assistant::AssistantState::disabled()));
     };
-    linchpin_app::assistant::AssistantState::loopback(&lb.base_url, &lb.model)
+    let access = a.management.as_ref().map(|m| build_ai_access(m, config, server, trust)).transpose()?;
+    linchpin_app::assistant::AssistantState::configured(&lb.base_url, &lb.model, access)
         .map(Some)
         .ok_or_else(|| "assistant loopback base_url must be a literal loopback address and model must be non-empty".to_owned())
+}
+
+fn build_ai_access(
+    settings: &linchpin_app::config::AiManagement,
+    config: &Config,
+    server: &Server,
+    trust: &Trust,
+) -> Result<Box<dyn linchpin_app::assistant::TestAccess>, String> {
+    use linchpin_app::assistant::ModelAccess;
+    use linchpin_auth_client::admission::{AI_AUDIENCE, AiAdmission};
+    let credential = read_cred(&settings.credential_file).map_err(|_| "cannot read AI management credential")?;
+    let bridge =
+        SessionBridge::new(server.clone(), trust, Secret::from_string(credential.expose().to_owned()), AI_AUDIENCE, &config.auth_installation_id)
+            .map_err(|_| "cannot build AI session bridge")?;
+    let admission = AiAdmission::new(server.clone(), trust, credential, config.auth_installation_id.clone(), settings.installation_id.clone())
+        .map_err(|_| "invalid AI management configuration")?;
+    Ok(Box::new(ModelAccess { bridge, admission }))
+}
+
+fn build_assistant_admin(config: &Config, server: &Server, trust: &Trust) -> Result<Option<Arc<router::AssistantAdminGateway>>, String> {
+    let Some(plugin) = &config.assistant_plugin else { return Ok(None) };
+    let Some(admin) = &plugin.admin else { return Ok(None) };
+    let permission = build_ai_access(&admin.management, config, server, trust)?;
+    router::AssistantAdminGateway::configured(&plugin.origin, plugin.credential_file.clone(), admin.credential_file.clone(), permission)
+        .map(Some)
+        .map_err(str::to_owned)
 }
 
 fn main() -> ExitCode {
@@ -289,9 +336,13 @@ fn serve() -> ExitCode {
         Ok(opened) => opened,
         Err(msg) => return fail(&msg),
     };
-    let assistant = match build_assistant(&config) {
+    let assistant = match build_assistant(&config, &server, &auth_trust) {
         Ok(a) => a,
         Err(e) => return fail(&e),
+    };
+    let assistant_admin = match build_assistant_admin(&config, &server, &auth_trust) {
+        Ok(admin) => admin,
+        Err(error) => return fail(&error),
     };
     let deployment_id = config.licence.as_ref().map(|l| l.deployment_id.clone());
     let sign_installation_id = config.sign.as_ref().and_then(|sc| sc.installation_id.clone());
@@ -299,6 +350,10 @@ fn serve() -> ExitCode {
     let convert = match build_convert(&config) {
         Ok(convert) => convert.map(Arc::new),
         Err(message) => return fail(&message),
+    };
+    let (draft, finance, time) = match build_apps(&config, &server, &auth_trust) {
+        Ok(apps) => apps,
+        Err(e) => return fail(&e),
     };
     let capture = match config.capture.map(linchpin_app::capture::Capture::open).transpose() {
         Ok(capture) => capture,
@@ -308,9 +363,13 @@ fn serve() -> ExitCode {
         Ok(plugins) => plugins,
         Err(e) => return fail(&e),
     };
-    let draft = match config.draft.as_ref().map(|dc| build_draft(dc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
-        Ok(draft) => draft,
-        Err(e) => return fail(&e),
+    let assistant_gateway = match config
+        .assistant_plugin
+        .map(|settings| router::AssistantGateway::configured(settings)?.with_register(server.clone(), &auth_trust, &config.auth_installation_id))
+        .transpose()
+    {
+        Ok(gateway) => gateway,
+        Err(message) => return fail(message),
     };
     let state = router::AppState {
         capture,
@@ -333,6 +392,8 @@ fn serve() -> ExitCode {
         plugins,
         draft,
         convert,
+        finance,
+        time,
     };
 
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime").block_on(async move {
@@ -370,7 +431,12 @@ fn serve() -> ExitCode {
                 }
             });
         }
-        let app = router::routes(state);
+        let app = router::routes_with_assistant_admin(
+            state,
+            std::env::var("LINCHPIN_CHAT_PILOT").as_deref() == Ok("1"),
+            assistant_gateway,
+            assistant_admin,
+        );
         let listener = match tokio::net::TcpListener::bind(config.listen).await {
             Ok(l) => l,
             Err(e) => {
@@ -448,8 +514,40 @@ fn build_draft(
             None
         }
     };
-    let forward = share::HttpForward::with_limit(&dc.origin, draft::MAX_REPLY);
+    let forward = share::HttpForward::with_timeout(&dc.origin, draft::MAX_REPLY, std::time::Duration::from_secs(210));
     draft::DraftState::new(Arc::new(bridge), Arc::new(forward), editor).map(Arc::new)
+}
+
+use linchpin_app::app_service::{AppService, FINANCE, ServedApp, TIME};
+
+type Apps = (Option<Arc<linchpin_app::draft::DraftState>>, Option<Arc<AppService>>, Option<Arc<AppService>>);
+
+/// The app plugins that the settings name.
+fn build_apps(config: &Config, server: &Server, trust: &Trust) -> Result<Apps, String> {
+    let installation = &config.auth_installation_id;
+    let draft = config.draft.as_ref().map(|dc| build_draft(dc, server, installation, trust)).transpose()?;
+    let finance = build_app_service(&FINANCE, "finance", config.finance.as_ref(), server, installation, trust)?;
+    let time = build_app_service(&TIME, "time", config.time.as_ref(), server, installation, trust)?;
+    Ok((draft, finance, time))
+}
+
+/// Validates the settings of an app that draws its own pages. `name` is their name.
+fn build_app_service(
+    app: &'static ServedApp,
+    name: &str,
+    settings: Option<&linchpin_app::config::AppServiceConfig>,
+    server: &Server,
+    installation: &str,
+    trust: &Trust,
+) -> Result<Option<Arc<AppService>>, String> {
+    let Some(settings) = settings else { return Ok(None) };
+    if !linchpin_app::share::is_loopback_origin(&settings.origin) {
+        return Err(format!("{name}.origin must be an http:// loopback IP address and port"));
+    }
+    let cred = read_cred(&settings.credential_file).map_err(|e| format!("cannot read {name}.credential_file: {e}"))?;
+    let bridge =
+        SessionBridge::new(server.clone(), trust, cred, app.audience, installation).map_err(|_| format!("cannot build {name} session bridge"))?;
+    Ok(Some(Arc::new(AppService::new(app, Arc::new(bridge), &settings.origin))))
 }
 
 /// Validates the `share` block and loads its files. Errors name the field, never a secret.

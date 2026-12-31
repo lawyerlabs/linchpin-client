@@ -45,7 +45,7 @@ async fn ordinary_clients_cannot_mark_a_share_as_exempt_verification() {
 }
 
 #[tokio::test]
-async fn publication_uses_one_deployment_allowance_across_callers_and_connections() {
+async fn free_publications_pass_the_old_cap_and_count_across_callers_and_connections() {
     let h = open_harness(T0, BTreeMap::new());
     let first = new_device(&h).await;
     let second = new_device(&h).await;
@@ -69,19 +69,21 @@ async fn publication_uses_one_deployment_allowance_across_callers_and_connection
     }
 
     let last_a = upload(&h, &first).await;
-    let last_b = upload(&h, &second).await;
+    let last_b = Sample::note();
+    assert_eq!(create(&h, &second, &last_b).await.status, StatusCode::CREATED);
+    upload_all(&h, &second, &last_b).await;
     let other_store = open_store(h.dir.path(), &h.clock, BTreeMap::new());
     let other_app = router_with(other_store.clone(), Network::default());
     let other_route = route::commit(&last_b.id);
     let other_body = json!({"idempotency_key": last_b.key});
     let (a, b) = tokio::join!(commit(&h, &first, &last_a), post_json(&other_app, &other_route, Some(&second.access), &other_body),);
-    assert!(matches!((a.status, b.status), (StatusCode::OK, StatusCode::TOO_MANY_REQUESTS) | (StatusCode::TOO_MANY_REQUESTS, StatusCode::OK)));
-    let (refusal, refused_share, owner) = if a.status == StatusCode::OK { (b, &last_b, &second) } else { (a, &last_a, &first) };
-    assert_eq!(refusal.error(), "allowance_exceeded");
-    assert_eq!(create(&h, owner, refused_share).await.json()["state"], "uploading");
-    assert_eq!(other_store.plan_usage().unwrap().used, 5);
-    let blocked = h.store.plan_usage().unwrap();
-    assert_eq!(blocked.remaining, Some(0));
+    assert_eq!((a.status, b.status), (StatusCode::OK, StatusCode::OK));
+    let usage = other_store.plan_usage_modules().unwrap();
+    assert_eq!((usage.usage.used, usage.usage.limit, usage.usage.remaining), (6, None, None));
+    assert_eq!(usage.modules[0].state, linchpin_auth_client::entitlement::ModuleState::Free);
+    assert!(usage.modules[0].validate(usage.usage.observed_at));
+    let note_info = post_json(&h.app, &route::info(&last_b.id), None, &json!({"link_proof": last_b.create.link_proof})).await;
+    assert_eq!(note_info.status, StatusCode::OK);
 
     let unbound = Store::open(&h.dir.path().join("share.sqlite"), &h.dir.path().join("blobs"), Arc::new(h.clock.clone()), Limits::default()).unwrap();
     let unbound_app = router_with(unbound, Network::default());
@@ -94,8 +96,8 @@ async fn publication_uses_one_deployment_allowance_across_callers_and_connection
     let removed = call(&h.app, "DELETE", &route::share(&uncommitted.id), &bearer(&first.access), Vec::new()).await;
     assert_eq!(removed.status, StatusCode::NO_CONTENT);
     let reset = open_store(h.dir.path(), &h.clock, BTreeMap::new()).plan_usage().unwrap();
-    assert_eq!(reset.used, 5);
-    assert_eq!(reset.remaining, Some(0));
+    assert_eq!(reset.used, 6);
+    assert_eq!(reset.remaining, None);
     let boundary = chrono::DateTime::parse_from_rfc3339("2027-02-01T00:00:00Z").unwrap().timestamp();
     assert_eq!(reset.resets_at, boundary);
     h.clock.advance(boundary - h.store.now());
@@ -103,7 +105,7 @@ async fn publication_uses_one_deployment_allowance_across_callers_and_connection
     assert_eq!(h.store.plan_usage().unwrap().used, 0);
     let next = upload(&h, &next_device).await;
     assert_eq!(commit(&h, &next_device, &next).await.status, StatusCode::OK);
-    assert_eq!(h.store.plan_usage().unwrap().remaining, Some(4));
+    assert_eq!(h.store.plan_usage().unwrap().used, 1);
 }
 
 #[tokio::test]
@@ -138,10 +140,11 @@ async fn paid_publications_are_counted_and_expiry_preserves_the_month() {
     assert!(status.resets_at > expires);
     h.clock.advance(expires - now);
     let after_expiry = h.store.plan_usage().unwrap();
-    assert_eq!((after_expiry.plan, after_expiry.used, after_expiry.remaining), (PlanStatus::Expired, 6, Some(0)));
+    assert_eq!((after_expiry.plan, after_expiry.used, after_expiry.remaining), (PlanStatus::Expired, 6, None));
     let current = enrol_for(&h, &device.sender).await;
     let sample = upload(&h, &current).await;
-    assert_eq!(commit(&h, &current, &sample).await.error(), "allowance_exceeded");
+    assert_eq!(commit(&h, &current, &sample).await.status, StatusCode::OK);
+    assert_eq!(h.store.plan_usage().unwrap().used, 7);
 }
 
 #[tokio::test]
@@ -190,7 +193,7 @@ fn local_usage_command_checks_bound_configuration() {
 }
 
 #[tokio::test]
-async fn qualified_snapshot_preserves_published_shares_and_consumed_allowance() {
+async fn qualified_snapshot_preserves_published_shares_and_usage() {
     let source = open_harness(T0, BTreeMap::new());
     source.store.provision_free_plan(DEPLOYMENT).unwrap();
     let device = new_device(&source).await;
@@ -222,7 +225,8 @@ async fn qualified_snapshot_preserves_published_shares_and_consumed_allowance() 
     assert_eq!(restored.store.plan_usage().unwrap().used, 5);
     assert_eq!(post_json(&restored.app, &route::info(&first.id), None, &json!({"link_proof": first.create.link_proof})).await.status, StatusCode::OK);
     let next = upload(&restored, &device).await;
-    assert_eq!(commit(&restored, &device, &next).await.error(), "allowance_exceeded");
+    assert_eq!(commit(&restored, &device, &next).await.status, StatusCode::OK);
+    assert_eq!(restored.store.plan_usage().unwrap().used, 6);
 }
 
 #[tokio::test]
@@ -309,6 +313,14 @@ async fn capped_lm1_grant_enforces_monthly_limit_and_recovers_next_month() {
     assert_eq!(commit(&h, &device, &exhausted).await.error(), "allowance_exceeded");
     let row = &h.store.plan_usage_modules().unwrap().modules[0];
     assert_eq!((row.state, row.used, row.remaining), (ModuleState::AllowanceUsed, Some(2), Some(0)));
+
+    let lower_cap = mint_lm1_share(&key_pair, 2, T0, T0 + 31_536_000, Some(1));
+    h.store.activate_bound_plan_before(&lower_cap, std::time::Instant::now() + std::time::Duration::from_secs(2)).unwrap();
+    let usage = h.store.plan_usage_modules().unwrap();
+    let row = &usage.modules[0];
+    assert_eq!((row.state, row.used, row.limit, row.remaining), (ModuleState::AllowanceUsed, Some(2), Some(1), Some(0)));
+    assert!(row.validate(usage.usage.observed_at));
+    assert_eq!(commit(&h, &device, &exhausted).await.error(), "allowance_exceeded");
 
     // Activation or renewal does not reset the ledger; the next UTC month does.
     let boundary = chrono::DateTime::parse_from_rfc3339("2027-02-01T00:00:00Z").unwrap().timestamp();

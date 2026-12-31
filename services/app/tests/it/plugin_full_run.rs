@@ -205,7 +205,7 @@ impl FullRun {
             forward: wire.clone(),
         }));
         state.members = Some(Arc::new(super::plugins::Directory));
-        state.licence = Some(Arc::new(LicenceState { authority, fingerprint: CREDENTIAL.into() }));
+        state.licence = Some(Arc::new(LicenceState { authority, fingerprint: CREDENTIAL.into(), installer: None }));
         Self { _dir: dir, _wire: wire, state, path, upstream, secrets, receipts: Mutex::default() }
     }
 

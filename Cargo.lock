@@ -644,6 +644,7 @@ dependencies = [
  "matchit",
  "memchr",
  "mime",
+ "multer",
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
@@ -2401,7 +2402,7 @@ dependencies = [
 [[package]]
 name = "doc-convert"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 dependencies = [
  "image",
  "office_oxide",
@@ -4805,15 +4806,20 @@ dependencies = [
  "doc-convert",
  "flate2",
  "getrandom 0.3.4",
+ "linchpin-app-package",
  "linchpin-assistant",
  "linchpin-auth-client",
  "linchpin-auth-server",
  "linchpin-canlii-plugin",
+ "linchpin-chat",
  "linchpin-draft-contract",
  "linchpin-draft-service",
  "linchpin-guard",
+ "linchpin-html",
  "linchpin-llm",
  "linchpin-llm-openai",
+ "linchpin-mcp-client",
+ "linchpin-mcp-http-transport",
  "linchpin-plugin-contract",
  "linchpin-plugins-service",
  "linchpin-sealed-store",
@@ -4846,6 +4852,19 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+]
+
+[[package]]
+name = "linchpin-app-package"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]
@@ -4943,6 +4962,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "linchpin-chat"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
+dependencies = [
+ "linchpin-guard",
+ "linchpin-llm",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "linchpin-convert-cli"
 version = "0.21.0"
 dependencies = [
@@ -4955,7 +4985,9 @@ dependencies = [
 name = "linchpin-draft-contract"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "chrono",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -4965,10 +4997,14 @@ dependencies = [
 name = "linchpin-draft-document"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "craft-docx",
  "craft-wordmodel",
  "linchpin-draft-contract",
+ "quick-xml 0.42.0",
+ "ring",
  "serde_json",
+ "sha2 0.11.3",
  "zip",
 ]
 
@@ -4987,6 +5023,8 @@ dependencies = [
  "linchpin-draft-service",
  "linchpin-sealed-store",
  "quick-xml 0.42.0",
+ "regex",
+ "ring",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -5010,10 +5048,12 @@ dependencies = [
  "egui",
  "egui_kittest",
  "getrandom 0.3.4",
+ "linchpin-app-package",
  "linchpin-sendmail",
  "linchpin-theme",
  "linchpin-windows-store",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5050,17 +5090,22 @@ dependencies = [
 [[package]]
 name = "linchpin-guard"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
+
+[[package]]
+name = "linchpin-html"
+version = "0.1.0"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 
 [[package]]
 name = "linchpin-llm"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 
 [[package]]
 name = "linchpin-llm-openai"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 dependencies = [
  "linchpin-llm",
  "serde_json",
@@ -5070,7 +5115,7 @@ dependencies = [
 [[package]]
 name = "linchpin-mcp-access"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 
 [[package]]
 name = "linchpin-mcp-admission"
@@ -5086,7 +5131,7 @@ dependencies = [
 [[package]]
 name = "linchpin-mcp-client"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 dependencies = [
  "chrono",
  "serde",
@@ -5116,7 +5161,7 @@ dependencies = [
 [[package]]
 name = "linchpin-plugin-contract"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 dependencies = [
  "chrono",
  "ring",
@@ -5269,7 +5314,7 @@ dependencies = [
 [[package]]
 name = "linchpin-stt"
 version = "0.1.0"
-source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=b26d8333afef42cef23a3d642af2d5d6bbc4638f#b26d8333afef42cef23a3d642af2d5d6bbc4638f"
+source = "git+https://github.com/lawyerlabs/linchpin-libs?rev=515c92cf4d1d914384542b24ce50444776c8327a#515c92cf4d1d914384542b24ce50444776c8327a"
 dependencies = [
  "byteorder",
  "candle-core",
@@ -5539,6 +5584,23 @@ dependencies = [
  "png",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
 ]
 
 [[package]]
@@ -8153,6 +8215,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+
+[[package]]
 name = "spirv"
 version = "0.4.0+sdk-1.4.341.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10123,9 +10191,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -10182,9 +10250,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -10387,9 +10455,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.0"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1d34c27cc6cdd1f458427519dd6b8612f7b7e3f7b9a0b2355d041dda9869147"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -10415,9 +10483,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

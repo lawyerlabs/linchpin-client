@@ -123,13 +123,12 @@ impl<G: AdmissionGate> CanliiService<G> {
         let operation = envelope["operation"].as_str().ok_or(CallError::Invalid)?;
         let action = manifest.actions().iter().find(|action| action.operation() == operation).ok_or(CallError::UnknownOperation)?;
         let request = parse_request(raw, manifest, action.id()).map_err(|_| CallError::Invalid)?;
-        let id_field = if operation == "canlii.research_statute" { "statute_id" } else { "case_id" };
+        let (id_field, path) = if operation == "canlii.research_statute" { ("statute_id", "legislationBrowse") } else { ("case_id", "caseBrowse") };
         let db = id(&request.inputs, "database_id")?;
         let id = id(&request.inputs, id_field)?;
         let key = (self.installation_key)().filter(|key| !key.is_empty()).ok_or(CallError::MissingKey)?;
         let started = Instant::now();
         let get = |path: &str| self.fetch(path, &key, self.timeout.saturating_sub(started.elapsed())).map_err(map_fetch);
-        let path = if operation == "canlii.research_statute" { "legislationBrowse" } else { "caseBrowse" };
         let metadata = get(&format!("{path}/en/{db}/{id}/"))?;
         let source_url =
             metadata.get("longUrl").and_then(source_link).or_else(|| metadata.get("url").and_then(source_link)).ok_or(CallError::Unavailable)?;

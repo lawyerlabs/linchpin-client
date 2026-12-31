@@ -38,7 +38,21 @@ pub const RETENTION_DAYS: i64 = 30;
 const PURGE_INTERVAL_DAYS: i64 = 7;
 /// A larger step back shows that the clock was wrong. A smaller one is a normal correction.
 const CLOCK_STEP_BACK_MINUTES: i64 = 5;
+/// Firm templates. Not in [`STATE_DIRS`]: a state from before firm templates has no such directory.
+const TEMPLATE_DIRS: [&str; 2] = ["templates", "templates/audit"];
+const STATE_KEY_TAG: u8 = 2;
 const STATE_DIRS: [&str; 5] = ["drafts", "contents", "proceedings", "audit", "state"];
+
+mod templates;
+
+pub use templates::{FIRM_PREFIX, PackageFiles, TemplateSummary};
+
+struct Built {
+    version: u32,
+    layout: std::collections::BTreeMap<String, u32>,
+    docx: Vec<u8>,
+    missing: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveKind {
@@ -54,6 +68,7 @@ pub struct Store {
     now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
     _lock: StateLock,
     audit: AuditWriter,
+    template_audit: AuditWriter,
     #[cfg(feature = "test-faults")]
     fail_step: std::sync::Mutex<Option<&'static str>>,
 }
@@ -64,21 +79,15 @@ impl Store {
     }
 
     pub fn open_with_clock(dir: &Path, now: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>) -> Result<Self, Error> {
-        // Both checks come before anything is created or deleted. The first start creates
-        // every directory before the key, so with a key they must all be there.
-        if dir.join("key").try_exists().map_err(|_| Error::Unavailable)? {
-            if !STATE_DIRS.iter().all(|sub| dir.join(sub).is_dir()) {
-                return Err(Error::StateIncomplete);
-            }
-        } else if any_state_file(dir)? {
-            return Err(Error::KeyMissing);
-        }
+        // Check before taking the lock to leave incomplete snapshots untouched.
+        Self::check_state(dir)?;
         sealed::ensure_private_dir(dir).map_err(|_| Error::Unavailable)?;
         let lock = sealed::acquire_state_lock(dir).map_err(|_| Error::Unavailable)?;
-        for sub in STATE_DIRS {
+        Self::check_state(dir)?;
+        for sub in STATE_DIRS.into_iter().chain(TEMPLATE_DIRS) {
             sealed::ensure_private_dir(&dir.join(sub)).map_err(|_| Error::Unavailable)?;
         }
-        let key = sealed::load_or_create_key(&dir.join("key"), dir).map_err(|_| Error::Unavailable)?;
+        let key = sealed::load_or_upgrade_tagged_key(&dir.join("key"), dir, STATE_KEY_TAG).map_err(|_| Error::Unavailable)?;
         let mut store = Self {
             dir: dir.to_path_buf(),
             cipher: Cipher::new(&key),
@@ -87,6 +96,7 @@ impl Store {
             now,
             _lock: lock,
             audit: AuditWriter::new(dir.join("audit"), Cipher::new(&key)),
+            template_audit: AuditWriter::new(dir.join("templates/audit"), Cipher::new(&key)),
             #[cfg(feature = "test-faults")]
             fail_step: std::sync::Mutex::new(None),
         };
@@ -99,6 +109,18 @@ impl Store {
             eprintln!("draft: purge failed");
         }
         Ok(store)
+    }
+
+    fn check_state(dir: &Path) -> Result<(), Error> {
+        // The first start creates every directory before the key.
+        if dir.join("key").try_exists().map_err(|_| Error::Unavailable)? {
+            if !STATE_DIRS.iter().all(|sub| dir.join(sub).is_dir()) {
+                return Err(Error::StateIncomplete);
+            }
+        } else if any_state_file(dir)? {
+            return Err(Error::KeyMissing);
+        }
+        Ok(())
     }
 
     #[cfg(feature = "test-faults")]
@@ -177,13 +199,14 @@ impl Store {
         operation: impl FnOnce(&AuditEvent) -> Result<T, Error>,
     ) -> Result<T, Error> {
         let event = |result| AuditEvent { person: *person, at: self.now(), action, kind, record_id: *record, result, revision, proceeding };
+        let log = if kind == AuditKind::Template { &self.template_audit } else { &self.audit };
         let started = event(AuditResult::Started);
         if write {
-            self.audit.append(&started)?;
+            log.append(&started)?;
         }
         let result = operation(&started);
         let outcome = result.as_ref().map(|_| AuditResult::Ok).unwrap_or_else(audit::audit_result);
-        let appended = self.audit.append(&event(outcome));
+        let appended = log.append(&event(outcome));
         if !write {
             appended?;
         }
@@ -380,6 +403,7 @@ impl Store {
             revision: meta.revision,
             template_slug: meta.template_slug.clone(),
             template_version: meta.template_version,
+            template_name: self.template_name(&meta.template_slug),
             version_count: meta.versions.len(),
             versions: meta.versions.iter().map(|v| v.revision).collect(),
             saved: meta.versions.iter().map(|v| v.saved).collect(),
@@ -505,11 +529,10 @@ impl Store {
         self.audited_at(person, AuditAction::Create, AuditKind::Draft, &id, (None, proceeding_id.copied()), true, |_| {
             let proceeding = proceeding_id.map(|id| self.live_proceeding(id, owner)).transpose()?;
             let link = proceeding.as_ref().map(|p| ProceedingLink { id: p.id, revision: p.revision });
-            let doc = self.release.offered().find(|d| d.template.slug == template_slug).ok_or_else(|| Error::refused("template"))?;
             let values = ContentValues { proceeding: proceeding.map(|p| p.values).unwrap_or_default(), details, kept, sources: Vec::new() };
             values_bytes(&values)?;
-            let resolved = resolve(&self.contract, doc, &values)?;
-            let docx = document::build(&Input { contract: &self.contract, document: doc, values: &resolved }).map_err(document_refused)?;
+            let built = self.build_document(template_slug, link.is_some(), &values)?;
+            let docx = built.docx;
             check_docx(&docx)?;
             let now = self.now();
             let content = self.write_content(&id, 1, Id::new()?, &values, &docx, true)?;
@@ -524,14 +547,14 @@ impl Store {
                 created: now,
                 updated: now,
                 revision: 1,
-                template_slug: doc.template.slug.clone(),
-                template_version: doc.template.version,
-                layout: doc.layout.clone(),
+                template_slug: template_slug.to_owned(),
+                template_version: built.version,
+                layout: built.layout,
                 current: content,
                 versions: Vec::new(),
                 caption: Caption::of(&values.proceeding),
-                incomplete: !resolved.missing.is_empty(),
-                missing: Some(resolved.missing.len()),
+                incomplete: built.missing != 0,
+                missing: Some(built.missing),
                 proceeding: link,
                 deleted_at: None,
                 unfinished: BTreeSet::new(),
@@ -539,6 +562,23 @@ impl Store {
             self.commit_meta(&meta, 1)?;
             Ok(id)
         })
+    }
+
+    /// The file of a new document, from a released court template or a published firm template.
+    fn build_document(&self, slug: &str, linked: bool, values: &ContentValues) -> Result<Built, Error> {
+        if let Some(template) = slug.strip_prefix(FIRM_PREFIX) {
+            // A firm template has its own fields only. It takes nothing from a proceeding.
+            if linked || !values.kept.is_empty() {
+                return Err(Error::refused("template"));
+            }
+            let (version, package) = self.offered_package(template)?;
+            let filled = package.fill(&values.details).map_err(templates::fill_refused)?;
+            return Ok(Built { version, layout: Default::default(), docx: filled.docx, missing: filled.missing.len() });
+        }
+        let doc = self.release.offered().find(|d| d.template.slug == slug).ok_or_else(|| Error::refused("template"))?;
+        let resolved = resolve(&self.contract, doc, values)?;
+        let docx = document::build(&Input { contract: &self.contract, document: doc, values: &resolved }).map_err(document_refused)?;
+        Ok(Built { version: doc.template.version, layout: doc.layout.clone(), docx, missing: resolved.missing.len() })
     }
 
     pub fn read_draft(&self, person: &Id, id: &Id) -> Result<DraftContent, Error> {
@@ -787,6 +827,10 @@ impl Store {
 
     /// How many required values are missing. None: the document cannot be checked, so it is not complete.
     fn missing(&self, slug: &str, version: u32, values: &ContentValues) -> Option<usize> {
+        if let Some(template) = slug.strip_prefix(FIRM_PREFIX) {
+            let package = self.recorded_package(template, version).ok()?;
+            return package.manifest().text(&values.details).ok().map(|filled| filled.missing.len());
+        }
         let resolved = self.release.document(slug, version).and_then(|doc| resolve(&self.contract, doc, values).ok())?;
         Some(resolved.missing.len())
     }
@@ -878,6 +922,8 @@ impl Store {
         match kind {
             AuditKind::Draft => self.read_meta(id).map(|meta| meta.owner),
             AuditKind::Proceeding => self.read_proc(id).map(|meta| meta.owner),
+            // A template belongs to the firm, not to one person.
+            AuditKind::Template => Err(Error::NotFound),
         }
     }
 
@@ -955,7 +1001,7 @@ impl Store {
                 })?;
             }
         }
-        Ok(())
+        self.prune_templates(Some(trusted_since)).map(drop)
     }
 
     fn purge_record(&self, id: &Id, path: &Path, draft: bool) -> Result<(), Error> {
@@ -1007,13 +1053,14 @@ impl Store {
         for dir in [self.drafts_dir(), self.proceedings_dir()] {
             sealed::sync_dir(&dir).map_err(|_| Error::Unavailable)?;
         }
-        for dir in [&self.dir, &self.drafts_dir(), &self.contents_dir(), &self.proceedings_dir(), &self.audit_dir(), &self.state_dir()] {
+        let templates = self.dir.join("templates");
+        for dir in [&self.dir, &self.drafts_dir(), &self.contents_dir(), &self.proceedings_dir(), &self.audit_dir(), &self.state_dir(), &templates] {
             // Preflight all directory entries before remove_leftovers can delete.
             for entry in std::fs::read_dir(dir).map_err(|_| Error::Unavailable)? {
                 entry.map_err(|_| Error::Unavailable)?;
             }
         }
-        for dir in [&self.dir, &self.drafts_dir(), &self.contents_dir(), &self.proceedings_dir(), &self.audit_dir(), &self.state_dir()] {
+        for dir in [&self.dir, &self.drafts_dir(), &self.contents_dir(), &self.proceedings_dir(), &self.audit_dir(), &self.state_dir(), &templates] {
             sealed::remove_leftovers(dir, ".tmp-").map_err(|_| Error::Unavailable)?;
         }
         for (_, path) in files {
@@ -1115,7 +1162,7 @@ fn proceeding_summary(meta: &ProceedingMeta) -> ProceedingSummary {
     }
 }
 fn any_state_file(dir: &Path) -> Result<bool, Error> {
-    for sub in STATE_DIRS {
+    for sub in STATE_DIRS.into_iter().chain(TEMPLATE_DIRS) {
         let entries = match std::fs::read_dir(dir.join(sub)) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,

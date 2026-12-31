@@ -63,6 +63,7 @@ impl Store {
             // Confirmations first: they reference installs.
             let confirmations = tx.execute("DELETE FROM confirmations WHERE package=?1", [package])?;
             tx.execute("DELETE FROM key_changes WHERE package=?1", [package])?;
+            tx.execute("DELETE FROM template_publishers WHERE package=?1", [package])?;
             let grants = tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
             let installs = tx.execute("DELETE FROM installs WHERE package=?1", [package])?;
             if confirmations + grants + installs > 0 {
@@ -93,6 +94,25 @@ impl Store {
         )?;
         tx.execute("UPDATE installs SET epoch=epoch+1 WHERE package=?1 AND digest=?2", params![package, digest])?;
         audit(&tx, actor, package, Some(digest), "approved")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Empties the approval bytes, keeping the row so `installs` foreign keys stay valid.
+    /// A ready install of this digest is disabled in the same transaction. A second
+    /// revoke of an already-empty approval is a no-op with no audit event.
+    pub(crate) fn revoke(&self, actor: &str, package: &str, digest: &str) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current: Option<Vec<u8>> =
+            tx.query_row("SELECT approval FROM approvals WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0)).optional()?;
+        let Some(current) = current else { return Err(Failure::NotFound) };
+        if current.is_empty() {
+            return Ok(());
+        }
+        tx.execute("UPDATE approvals SET approval=X'' WHERE package=?1 AND digest=?2", params![package, digest])?;
+        tx.execute("UPDATE installs SET state='disabled', epoch=epoch+1 WHERE package=?1 AND digest=?2 AND state='ready'", params![package, digest])?;
+        audit(&tx, actor, package, Some(digest), "approval_revoked")?;
         tx.commit()?;
         Ok(())
     }
@@ -137,6 +157,7 @@ impl Store {
             .optional()?
             .ok_or(Failure::NotFound)?;
         if remove {
+            tx.execute("DELETE FROM template_publishers WHERE package=?1", [package])?;
             tx.execute("DELETE FROM access_grants WHERE package=?1", [package])?;
             tx.execute("DELETE FROM key_changes WHERE package=?1", [package])?;
         }
@@ -203,13 +224,47 @@ impl Store {
             .optional()?
             .ok_or(Failure::NotFound)?;
         if allow {
-            tx.execute("INSERT OR IGNORE INTO access_grants VALUES (?1, ?2)", params![package, staff])?;
+            if tx.execute("INSERT OR IGNORE INTO access_grants VALUES (?1, ?2)", params![package, staff])? > 0 {
+                // New access starts without the right to publish templates.
+                tx.execute("DELETE FROM template_publishers WHERE package=?1 AND staff=?2", params![package, staff])?;
+            }
         } else {
+            tx.execute("DELETE FROM template_publishers WHERE package=?1 AND staff=?2", params![package, staff])?;
             tx.execute("DELETE FROM access_grants WHERE package=?1 AND staff=?2", params![package, staff])?;
         }
         audit(&tx, actor, package, Some(&digest), if allow { "access_granted" } else { "access_revoked" })?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// Gives or removes the right to publish templates. Only a person with access can get it.
+    pub(crate) fn publisher(&self, actor: &str, package: &str, staff: &str, allow: bool) -> Outcome<()> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let digest: String = tx
+            .query_row("SELECT digest FROM installs WHERE package=?1 AND state!='removed'", [package], |row| row.get(0))
+            .optional()?
+            .ok_or(Failure::NotFound)?;
+        if allow {
+            let granted: bool =
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM access_grants WHERE package=?1 AND staff=?2)", params![package, staff], |row| row.get(0))?;
+            if !granted {
+                return Err(Failure::Changed);
+            }
+            tx.execute("INSERT OR IGNORE INTO template_publishers VALUES (?1, ?2)", params![package, staff])?;
+        } else {
+            tx.execute("DELETE FROM template_publishers WHERE package=?1 AND staff=?2", params![package, staff])?;
+        }
+        audit(&tx, actor, package, Some(&digest), if allow { "publisher_granted" } else { "publisher_revoked" })?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn publishers(&self, package: &str) -> Outcome<Vec<String>> {
+        let conn = self.connection()?;
+        let mut query = conn.prepare("SELECT staff FROM template_publishers WHERE package=?1 ORDER BY staff")?;
+        let rows = query.query_map([package], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(rows)
     }
 
     pub(crate) fn active(&self, package: &str) -> Outcome<ActiveInstall> {
@@ -261,7 +316,7 @@ impl Store {
         let conn = self.connection()?;
         let mut query = conn.prepare(
             "SELECT p.package, p.digest,
-            CASE WHEN i.state IS NOT NULL THEN i.state WHEN a.digest IS NOT NULL THEN 'approved' ELSE 'uploaded' END
+            CASE WHEN i.state IS NOT NULL THEN i.state WHEN a.digest IS NOT NULL AND length(a.approval) > 0 THEN 'approved' ELSE 'uploaded' END
             FROM packages p LEFT JOIN approvals a USING (package, digest)
             LEFT JOIN installs i ON i.package=p.package AND i.digest=p.digest ORDER BY p.package, p.digest",
         )?;
@@ -284,8 +339,11 @@ impl Store {
             .ok_or(Failure::NotFound)?;
         let state: Option<String> =
             conn.query_row("SELECT state FROM installs WHERE package=?1 AND digest=?2", params![package, digest], |row| row.get(0)).optional()?;
-        let approved: bool =
-            conn.query_row("SELECT EXISTS (SELECT 1 FROM approvals WHERE package=?1 AND digest=?2)", params![package, digest], |row| row.get(0))?;
+        let approved: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM approvals WHERE package=?1 AND digest=?2 AND length(approval) > 0)",
+            params![package, digest],
+            |row| row.get(0),
+        )?;
         let state = match state {
             Some(state) => state,
             None if approved => "approved".to_owned(),

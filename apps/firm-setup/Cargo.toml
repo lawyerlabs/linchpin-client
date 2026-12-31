@@ -14,7 +14,7 @@ protected-store = []
 # Uses the non-pilot release verifier with protected enrolment; no pilot trust.
 production = ["protected-store"]
 # Trusts only the public test key and a registry on this computer. For rehearsals of the Linux stack.
-synthetic-release = []
+synthetic-release = ["linchpin-app-package/synthetic"]
 # Trusts only the dedicated synthetic Windows pilot release key.
 windows-pilot = ["protected-store"]
 
@@ -28,6 +28,7 @@ ed25519-dalek = { version = "3", default-features = false }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "x11", "wayland"] }
 egui.workspace = true
 getrandom.workspace = true
+linchpin-app-package = { path = "../../crates/app-package" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-theme = { path = "../../crates/linchpin-theme" }
 # ureq-proto traces raw request bytes, including firm credentials. Disable log trace at compile time.
@@ -38,6 +39,9 @@ sha2.workspace = true
 tempfile = "3"
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 atomicwrites = "0.4.4"

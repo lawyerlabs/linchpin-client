@@ -197,7 +197,7 @@ impl Reach<'_> {
         field(
             "draft-lawyer",
             "Lawyer from Settings",
-            &format!("<select id=\"draft-lawyer\" name=\"lawyer\">{options}</select>"),
+            &format!("<select data-combobox id=\"draft-lawyer\" name=\"lawyer\">{options}</select>"),
             &Button::soft("Fill in this lawyer").sends("do", "lawyer").to_string(),
         )
     }

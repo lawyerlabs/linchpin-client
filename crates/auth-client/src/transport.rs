@@ -43,8 +43,11 @@ impl Server {
 /// Asks a plan endpoint for the module-aware response shape (ADR 0019
 /// decision 4). Services that do not recognise the capability answer the
 /// legacy response, which clients already accept.
-fn module_aware(mut url: Url) -> Url {
+fn module_aware(mut url: Url, product: crate::admission::PlanProduct) -> Url {
     url.query_pairs_mut().append_pair("capabilities", "modules.v1");
+    if matches!(product, crate::admission::PlanProduct::Share) {
+        url.query_pairs_mut().append_pair("share_usage", "v2");
+    }
     url
 }
 
@@ -245,6 +248,7 @@ impl Transport {
 
     pub(crate) fn product_plan(
         &self,
+        product: crate::admission::PlanProduct,
         token: &Secret,
         receipt: Option<&str>,
     ) -> std::result::Result<crate::plan::PlanSnapshot, crate::plan::PlanError> {
@@ -258,18 +262,18 @@ impl Transport {
             }
             let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&Activate { receipt }).map_err(|_| PlanError::InvalidResponse)?);
             self.agent
-                .post(module_aware(self.server.endpoint("manage/v1/plan/activation")).as_str())
+                .post(module_aware(self.server.endpoint("manage/v1/plan/activation"), product).as_str())
                 .header("Authorization", bearer.as_str())
                 .header("Content-Type", "application/json")
                 .send(&bytes[..])
         } else {
-            self.agent.get(module_aware(self.server.endpoint("manage/v1/plan")).as_str()).header("Authorization", bearer.as_str()).call()
+            self.agent.get(module_aware(self.server.endpoint("manage/v1/plan"), product).as_str()).header("Authorization", bearer.as_str()).call()
         };
         let mut response = response.map_err(|_| PlanError::Unavailable)?;
         match response.status().as_u16() {
             200 => {
                 let bytes = response.body_mut().with_config().limit(BODY_LIMIT).read_to_vec().map_err(|_| PlanError::InvalidResponse)?;
-                serde_json::from_slice::<PlanSnapshot>(&bytes).map_err(|_| PlanError::InvalidResponse)?.validate()
+                serde_json::from_slice::<PlanSnapshot>(&bytes).map_err(|_| PlanError::InvalidResponse)?.validate(product)
             }
             400 if receipt.is_some() => Err(PlanError::ReceiptRefused),
             401 => Err(PlanError::SignInRequired),
@@ -529,7 +533,9 @@ pub(crate) mod tests {
 
     #[test]
     fn module_aware_appends_capability_query() {
-        let url = module_aware(Url::parse("https://example.invalid/manage/v1/plan").unwrap());
-        assert_eq!(url.query(), Some("capabilities=modules.v1"));
+        let endpoint = Url::parse("https://example.invalid/manage/v1/plan").unwrap();
+        use crate::admission::PlanProduct;
+        assert_eq!(module_aware(endpoint.clone(), PlanProduct::Sign).query(), Some("capabilities=modules.v1"));
+        assert_eq!(module_aware(endpoint, PlanProduct::Share).query(), Some("capabilities=modules.v1&share_usage=v2"));
     }
 }

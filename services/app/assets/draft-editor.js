@@ -45,7 +45,7 @@ function show() {
   let words;
   if (busy) { words = working; }
   else if (conflict) { words = 'Conflict. Your changes are not saved.'; }
-  else if (unsaved()) { words = problem ? 'Not saved. ' + problem : 'Not saved'; }
+  else if (unsaved()) { words = problem ? 'Unable to save. ' + problem : 'Not saved'; }
   else if (savedAt) { words = 'Saved ' + savedAt.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}); }
   if (words && !readOnly) { setText(byId('draft-state'), words); }
   // Save case also puts the other fields in, so only one of these shows.
@@ -57,6 +57,7 @@ function show() {
   // A new case always has its buttons.
   root.querySelectorAll('[data-draft-case-save]').forEach((place) => { place.hidden = !caseEdited && fields.elements.case_id.value !== ''; });
   byId('draft-conflict').hidden = !conflict;
+  if (byId('draft-save')) setText(byId('draft-save'), problem && unsaved() ? 'Retry save' : 'Save');
   const stop = busy || conflict || locked;
   for (const [name, off] of [['draft-save', stop || !opened], ['draft-apply', stop || !(opened || failed)], ['draft-copy', busy], ['draft-newer', busy]]) {
     if (byId(name)) { byId(name).disabled = off; }
@@ -106,6 +107,7 @@ async function call(name, body) {
 function lock() {
   if (locked) { return; }
   locked = true;
+  root.dispatchEvent(new Event("draft-lock"));
   fields.hidden = true;
   byId('draft-locked').hidden = false;
   byId('draft-unlock').focus();
@@ -117,6 +119,7 @@ function leave() {
   pending = null;
   dirty = unapplied = caseEdited = conflict = false;
   delete document.body.dataset.busy;
+  root.dispatchEvent(new Event("draft-lock"));
   root.remove();
   location.replace('/app/');
 }
@@ -125,7 +128,8 @@ async function unlock() {
   const state = byId('draft-locked-state');
   state.textContent = 'Checking…';
   try {
-    await call('person', {});
+    const person = await call('person', {});
+    root.dispatchEvent(new CustomEvent('draft-unlock', {detail: person.tag}));
   } catch (fault) {
     state.textContent = fault.code === 'signed_out' ? 'You are not signed in yet.' : fault.message;
     return;
@@ -307,7 +311,7 @@ const sources = [];
 const MAX_SOURCES = 100;
 let plugins = '';        // '', 'reading' or 'shown'
 
-function researchState(words) { setText(byId('draft-research-state'), words); }
+function researchState(words) { setText(byId('draft-research-state') || document.querySelector('[data-research-state]'), words); }
 
 // Reads which plugins there are. This sends nothing to a plugin.
 async function readPlugins() {
@@ -346,6 +350,7 @@ async function research(button) {
     let place = shown && shown.querySelector('[data-research-result]');
     if (!place) { place = document.createElement('div'); place.tabIndex = -1; byId('draft-research').prepend(place); }
     place.innerHTML = reply.html;
+    if (readOnly) { place.querySelectorAll("[data-research-insert]").forEach((button) => button.remove()); }
     researchState('');
     place.focus();
   } catch (fault) {
@@ -359,9 +364,17 @@ async function research(button) {
 async function insertCitation(button) {
   const {researchInsert: text, url, name, fetched} = button.dataset;
   const say = (words) => { researchState(words); };
-  if (working || conflict || !opened || !ready) { say('The document cannot change now. Try again.'); return; }
+  const panel = button.closest('#tool-research');
+  const allowed = () => root.isConnected && button.isConnected && !button.closest('[hidden]') && !readOnly && !locked && !working && !conflict && !pending && !unsure && opened && ready;
+  if (!allowed()) { say('The document cannot change now. Try again.'); return; }
   if (sources.length >= MAX_SOURCES && !sources.some((source) => source.url === url)) { say('You inserted 100 citations. Save the document and open it again. Then insert more.'); return; }
+  const section = button.closest('[data-research-plugin]');
+  const before = await window.wordcraft.docInspect();
+  const check = await call('citation', {id, package: section.dataset.researchPlugin, revision: section.dataset.revision});
   const {selection} = await window.wordcraft.docInspect();
+  if (!allowed() || check.revision !== revision || JSON.stringify(before.selection) !== JSON.stringify(selection)) {
+    say('The document or cursor changed. Check the document before inserting.'); return;
+  }
   const {anchor, focus} = selection;
   if (JSON.stringify(anchor) !== JSON.stringify(focus)) { say('Text is selected. Put the cursor where the citation goes. Then try again.'); return; }
   try {
@@ -374,6 +387,11 @@ async function insertCitation(button) {
   if (old >= 0) { sources.splice(old, 1); }
   sources.push({name, url, fetched_at: fetched});
   say('The citation is in the document.');
+  if (panel) {
+    panel.dispatchEvent(new Event('citation-inserted'));
+    canvas.focus();
+    return;
+  }
   showText('.product-tools');
 }
 
@@ -523,7 +541,15 @@ async function change(name, extra) {
   for (const [key, value] of Object.entries(extra || {})) { values.set(key, value); }
   hold(true);
   try {
-    const {check} = await call(name, values);
+    let result;
+    try { result = await call(name, values); }
+    catch (fault) {
+      if (name !== 'apply' || fault.code !== 'edited_fields') { throw fault; }
+      if (!window.confirm(fault.message)) { message('Nothing was applied. Your edits remain.'); return; }
+      values.set('replace_edited', 'yes');
+      result = await call(name, values);
+    }
+    const {check} = result;
     // The server changed the document, so the warning stays if the editor cannot open it now.
     addChecks(check);
     await openChanged();
@@ -738,13 +764,25 @@ byId('draft-headings').addEventListener('click', (event) => {
   if (number >= 0) { goTo(number).catch(() => message('The editor could not go to that heading.')); }
 });
 
+let inserting = false;
+async function insertOnce(button) {
+  if (inserting) { return; }
+  inserting = true;
+  try { await insertCitation(button); }
+  catch (_) { researchState('The editor could not insert the citation. Check access and try again.'); }
+  finally { inserting = false; }
+}
+byId('tool-research')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-research-insert]');
+  if (button) { insertOnce(button); }
+});
 if (byId('draft-research')) {
   // The plugins are read when the view opens for the first time.
   new IntersectionObserver((seen) => { if (seen.some((view) => view.isIntersecting)) { readPlugins(); } }).observe(byId('draft-research-state').parentElement);
   byId('draft-research').addEventListener('click', (event) => {
     const button = event.target.closest('[data-research-run], [data-research-insert]');
     if (!button) { return; }
-    if (button.dataset.researchRun) { research(button); } else { insertCitation(button).catch(() => researchState('The editor could not insert the citation.')); }
+    if (button.dataset.researchRun) { research(button); } else { insertOnce(button); }
   });
 }
 
@@ -804,7 +842,7 @@ if (!readOnly) {
     if (unsaved() && !conflict && !locked && !working) { run('Saving…', () => save('autosave')); }
   }, AUTOSAVE_MS);
   window.addEventListener('online', () => {
-    if (pending !== null && !conflict && !locked) { run('Saving…', () => save('autosave')); }
+    if (unsaved() && !working && !conflict && !locked) { run('Saving…', () => save('autosave')); }
   });
 } else {
   fields.addEventListener('submit', (event) => event.preventDefault());

@@ -171,7 +171,7 @@ impl fmt::Debug for ProceedingMeta {
 }
 
 /// The values part of a content file; the DOCX follows after a u32 length.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct ContentValues {
     pub proceeding: Values,
     pub details: Values,
@@ -235,6 +235,8 @@ pub struct DraftSummary {
     pub revision: u64,
     pub template_slug: String,
     pub template_version: u32,
+    /// The name of a firm template. A released template has its name in the release.
+    pub template_name: Option<String>,
     pub version_count: usize,
     /// The earlier revisions that can be read or restored, newest first.
     pub versions: Vec<u64>,

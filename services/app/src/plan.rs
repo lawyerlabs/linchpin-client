@@ -160,7 +160,16 @@ pub fn render_plan_result(product: PlanProduct, result: Result<PlanSnapshot, Pla
                 PlanKind::Active => "Paid",
                 PlanKind::Expired => "Free (paid plan expired)",
             };
-            let used = match snap.limit {
+            let limit = match product {
+                PlanProduct::Sign => snap.limit,
+                PlanProduct::Share => snap
+                    .modules
+                    .as_ref()
+                    .and_then(|rows| rows.iter().find(|row| row.module == linchpin_auth_client::entitlement::ModuleId::Share))
+                    .and_then(|row| row.limit)
+                    .or(snap.limit),
+            };
+            let used = match limit {
                 Some(limit) => format!("{} of {limit} used this month", snap.used),
                 None => format!("{} used this month, no limit", snap.used),
             };
@@ -208,6 +217,8 @@ fn module_name(module: linchpin_auth_client::entitlement::ModuleId) -> &'static 
         ModuleId::Extraction => "Extraction",
         ModuleId::ExternalPlugins => "External plugins",
         ModuleId::Draft => "Draft",
+        ModuleId::Finance => "Finance",
+        ModuleId::Time => "Time",
     }
 }
 
@@ -222,7 +233,7 @@ fn module_row_text(row: &linchpin_auth_client::entitlement::ModuleRow) -> String
         },
         ModuleState::Free => match (row.used, row.limit) {
             (Some(used), Some(limit)) => format!("Free \u{2014} {used} of {limit} used this month"),
-            _ => "Free".to_owned(),
+            _ => "Free (no publication limit)".to_owned(),
         },
         ModuleState::AllowanceUsed => "Allowance used".to_owned(),
         ModuleState::Expired => "Expired".to_owned(),

@@ -131,6 +131,7 @@ export function mountRecorder(tool, shell) {
     notice = '';
     wake?.release();
     wake = null;
+    delete shell.button.dataset.started;
     delete document.body.dataset.captureBusy;
     consent.disabled = false;
     consent.checked = false;
@@ -225,6 +226,7 @@ export function mountRecorder(tool, shell) {
         if (performance.now() - started >= LONGEST) end('A recording can be four hours long. Linchpin stopped and saves this one.');
       };
       recording.start(1000);
+      shell.button.dataset.started = new Date().toISOString();
       timer = setInterval(tick, 500);
       tick();
       elapsed.hidden = false;

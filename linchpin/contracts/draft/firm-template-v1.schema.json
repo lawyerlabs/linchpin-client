@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "firm-template/v1 manifest (template.json)",
+  "$comment": "Shape only. firm-template-v1.md has the rules that a schema cannot say: value limits, unique keys, the digest, the signature and the Word file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "document", "groups"],
+  "properties": {
+    "schema": { "const": "firm-template/v1" },
+    "name": { "$ref": "#/$defs/label" },
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "bytes"],
+      "properties": {
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 10485760 }
+      }
+    },
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["label", "fields"],
+        "properties": {
+          "label": { "$ref": "#/$defs/label" },
+          "fields": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/field" } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,49}$" },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "label", "type", "required"],
+      "properties": {
+        "key": { "$ref": "#/$defs/key" },
+        "label": { "$ref": "#/$defs/label" },
+        "help": { "type": "string", "maxLength": 300 },
+        "type": { "enum": ["text", "lines", "date", "time", "choice", "names", "number", "money"] },
+        "required": { "type": "boolean" },
+        "max_chars": { "type": "integer", "minimum": 1, "maximum": 600 },
+        "max_lines": { "type": "integer", "minimum": 1, "maximum": 6 },
+        "max_items": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "format": { "enum": ["email", "phone", "lso_number"] },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "text"],
+            "properties": {
+              "id": { "$ref": "#/$defs/key" },
+              "label": { "type": "string", "minLength": 1 },
+              "text": { "type": "string", "minLength": 1, "maxLength": 300 }
+            }
+          }
+        }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "text" } } }, "then": { "required": ["max_chars"] } },
+        { "if": { "properties": { "type": { "const": "lines" } } }, "then": { "required": ["max_chars", "max_lines"] } },
+        { "if": { "properties": { "type": { "const": "names" } } }, "then": { "required": ["max_chars", "max_items"] } },
+        { "if": { "properties": { "type": { "const": "choice" } } }, "then": { "required": ["options"] } }
+      ]
+    }
+  }
+}

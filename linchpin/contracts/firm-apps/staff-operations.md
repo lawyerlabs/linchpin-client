@@ -124,6 +124,40 @@ link is unaffected). Links to inactive owners still count until revoked.
 Disabling a member does not revoke Draft or Sign links: they give no access
 while the member is disabled, and work again if the member is enabled.
 
+### `linchpin:finance:staff`
+
+| Operation | Kind | Target type | Who | Phases |
+|---|---|---|---|---|
+| `finance.use` | read | `finance_installation` | Each active person of the firm | Admission, Disclosure |
+| `finance.administer` | read | `finance_installation` | Active administrators only; others receive `not_permitted` | Admission, Disclosure |
+
+The target is always the product installation itself. The Finance service asks
+`finance.administer` to know whether the person is an administrator, and
+`finance.use` when Auth refuses that. Auth does not decide who can open
+Finance: the plugin service has the approval, the access list and the licence,
+and Finance has the level of each person for each company.
+
+**Names of the staff:** `POST /internal/v1/finance/people` (service credential
+bound to `linchpin:finance:staff`) with `{"product_installation_id": "lps_..."}`
+returns `{"people": [{"user_id", "display_name", "active"}]}`. It includes
+people who left, because the change history of the books shows names. It never
+includes an email address, and grants no access.
+
+### `linchpin:time:staff`
+
+| Operation | Kind | Target type | Who | Phases |
+|---|---|---|---|---|
+| `time.use` | read | `time_installation` | Each active person of the firm | Admission, Disclosure |
+| `time.administer` | read | `time_installation` | Active administrators only; others receive `not_permitted` | Admission, Disclosure |
+
+The rules are the same as for `linchpin:finance:staff`. `time.administer`
+permits a person to give and remove Time access for each company. It gives no
+access to the time of another person.
+
+**Names of the staff:** `POST /internal/v1/time/people` (service credential
+bound to `linchpin:time:staff`). The request and the answer are the same as for
+Finance. The credential of one app is refused on the address of the other.
+
 ### `linchpin:share:staff`
 
 | Operation | Kind | Target type | Phases |

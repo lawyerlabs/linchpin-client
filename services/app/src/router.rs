@@ -12,7 +12,7 @@
 //! | `GET /app/` | session | Home |
 //! | `GET /app/profile` | session | Signed-in profile |
 //! | `GET /app/admin` | admin | Settings directory only (no forms) |
-//! | `GET /app/settings` | session | Admin: same Settings directory; staff: placeholder |
+//! | `GET /app/settings` | session | Personal settings and, for administrators, firm settings |
 //! | `GET /app/admin/firm` | admin | Firm details (firm-name form) |
 //! | `GET /app/admin/plan` | admin | Plan and usage + licence controls |
 //! | `GET /app/admin/onboarding` | admin | Setup guidance |
@@ -62,18 +62,27 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use ui::{Button, Message, field};
 
+mod ai;
+mod app_service;
+mod assistant_admin;
+mod assistant_plugin;
 mod capture;
 #[cfg(any(test, feature = "catalog"))]
 pub mod catalog;
+mod chat;
+pub use assistant_admin::AssistantAdminGateway;
+pub use assistant_plugin::AssistantGateway;
 mod confirm;
 mod convert;
 mod draft;
 pub(crate) mod firm_details;
 pub(crate) mod icons;
+mod menu;
 mod onboarding;
 mod people;
 mod plugin_pages;
 mod plugins;
+mod research;
 mod search;
 mod share_sent;
 pub(crate) mod sign;
@@ -199,6 +208,10 @@ pub struct AppState {
     pub draft: Option<Arc<crate::draft::DraftState>>,
     /// `None` when Convert is off.
     pub convert: Option<Arc<crate::convert::Convert>>,
+    /// `None` when Finance is not configured.
+    pub finance: Option<Arc<crate::app_service::AppService>>,
+    /// `None` when Time is not configured.
+    pub time: Option<Arc<crate::app_service::AppService>>,
 }
 
 pub use plugins::PluginState;
@@ -241,6 +254,8 @@ pub struct LicenceState {
     pub authority: Arc<dyn LicenceAuthority>,
     /// First 16 hex chars of SHA-256(credential) for operator display.
     pub fingerprint: String,
+    /// `None` when the stack has no folders for the installer.
+    pub installer: Option<Arc<crate::installer::Installer>>,
 }
 
 /// Browser Sign wiring: Auth admission, hosted firm relay and page module.
@@ -283,7 +298,26 @@ pub struct ShareState {
 const INVITE_FORM_MAX: usize = (crate::invite_template::MESSAGE_MAX_CHARS + crate::invite_template::SUBJECT_MAX_CHARS) * 12 + 256;
 
 pub fn routes(state: AppState) -> Router {
-    Router::new()
+    routes_with_chat_pilot(state, false)
+}
+
+/// Enable only the synthetic Chat pilot. Requests still require a licensed loopback assistant.
+pub fn routes_with_chat_pilot(state: AppState, enabled: bool) -> Router {
+    routes_with_assistant_gateway(state, enabled, None)
+}
+
+pub fn routes_with_assistant_gateway(state: AppState, pilot: bool, assistant: Option<Arc<AssistantGateway>>) -> Router {
+    routes_with_assistant_admin(state, pilot, assistant, None)
+}
+
+pub fn routes_with_assistant_admin(
+    state: AppState,
+    pilot: bool,
+    assistant: Option<Arc<AssistantGateway>>,
+    assistant_admin: Option<Arc<AssistantAdminGateway>>,
+) -> Router {
+    let admin_integration = assistant.as_ref().map(|_| assistant_admin::Integration(assistant_admin));
+    let app = Router::new()
         .route("/", get(root))
         .route("/health", get(health))
         .route("/app/manifest.webmanifest", get(public))
@@ -311,6 +345,9 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/admin/signing", get(admin_signing))
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
+        .route("/app/admin/ai", get(ai::settings))
+        .route("/app/admin/ai/configure", post(ai::configure).layer(DefaultBodyLimit::max(8192)))
+        .route("/app/admin/ai/test", post(ai::test).layer(DefaultBodyLimit::max(256)))
         .route("/app/admin/system", get(admin_system))
         // Specific licence routes BEFORE the {product} wildcard.
         .route("/app/admin/licence/code", post(licence_code).layer(DefaultBodyLimit::max(8192)))
@@ -350,16 +387,34 @@ pub fn routes(state: AppState) -> Router {
         .route("/app/share/api/shares/{id}", delete(share_delete))
         .route("/app/share/api/shares/{id}/objects/{o}/parts/{p}", put(share_part).layer(DefaultBodyLimit::max(8_325_104)))
         .route("/app/share/api/shares/{id}/commit", post(share_commit).layer(DefaultBodyLimit::max(4096)))
-        .route("/app/assistant/api/preflight", post(crate::assistant::preflight).layer(DefaultBodyLimit::max(65536)))
-        .route("/app/assistant/api/runs", post(crate::assistant::runs).layer(DefaultBodyLimit::max(65536)))
         .merge(people::routes())
         .merge(plugins::routes())
         .merge(plugin_pages::routes())
+        .merge(research::routes(assistant.clone()))
         .merge(draft::routes())
+        .merge(app_service::routes());
+    let app = if assistant.is_none() {
+        app.route("/app/assistant/api/preflight", post(crate::assistant::preflight).layer(DefaultBodyLimit::max(65536)))
+            .route("/app/assistant/api/runs", post(crate::assistant::runs).layer(DefaultBodyLimit::max(65536)))
+    } else {
+        app
+    };
+    let app = match assistant {
+        Some(gateway) => app
+            .merge(assistant_plugin::routes(Arc::clone(&gateway)))
+            .layer(axum::middleware::from_fn_with_state((state.clone(), gateway), assistant_plugin::menu)),
+        None if pilot => app.merge(chat::routes(&state)).layer(axum::middleware::from_fn_with_state(state.clone(), chat::menu)),
+        None => app,
+    };
+    let app = app
         .merge(convert::routes())
         .route("/app/{*path}", get(not_found))
-        .layer(axum::middleware::from_fn_with_state(state.clone(), draft::menu))
-        .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), menu::find))
+        .with_state(state);
+    match admin_integration {
+        Some(integration) => app.layer(axum::Extension(integration)),
+        None => app,
+    }
 }
 
 // ── host and origin guards ───────────────────────────────────────────────────
@@ -448,7 +503,7 @@ pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<String> {
                 if found.is_some() {
                     return None;
                 } // duplicate — reject
-                if value.len() > 256 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if value.is_empty() || value.len() > 256 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return None;
                 }
                 found = Some(value.to_owned());
@@ -487,7 +542,14 @@ fn missing(shell: &Shell) -> Response {
 
 const MANIFEST: &str = include_str!("../assets/manifest.webmanifest");
 const SERVICE_WORKER: &str = include_str!("../assets/sw.js");
-const SHELL_JS: &str = include_str!("../assets/shell.js");
+const SHELL_JS: &str = concat!("(function () {\n", include_str!("../assets/choices.js"), "\n", include_str!("../assets/shell.js"), "\n})();");
+// Browser chrome needs literal colours even though the page uses CSS variables.
+static CANVAS_COLOURS: std::sync::LazyLock<[&str; 2]> = std::sync::LazyLock::new(|| {
+    let mut colours = include_str!("../../../assets/browser-tokens.css")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("--surface-canvas: ")?.split_once(';').map(|(value, _)| value));
+    [colours.next().expect("light canvas"), colours.next().expect("dark canvas")]
+});
 const SHELL_CSS: &str = concat!(include_str!("../../../assets/browser-tokens.css"), "\n", include_str!("../assets/shell.css"));
 const OFFLINE: &str = include_str!("../assets/offline.html");
 const BRAND_MARK: &str = include_str!("../assets/linchpin-favicon.svg");
@@ -527,26 +589,6 @@ async fn public(State(s): State<AppState>, headers: HeaderMap, uri: axum::http::
 
 // ── session pages ────────────────────────────────────────────────────────────
 
-/// The next step of the setup checklist, for administrators. Empty when no step is left. A step
-/// that cannot be read is not counted and is never named as the next one.
-async fn setup_next(s: &AppState, firm: &FirmName, token: &str) -> String {
-    let session = Secret::from_string(token.to_owned());
-    let people = match s.members.clone() {
-        Some(members) => tokio::task::spawn_blocking(move || members.list(&session).ok()).await.ok().flatten(),
-        None => None,
-    };
-    let items = settings_items(s, firm);
-    let steps = [
-        (items.firm, onboarding::firm_done(s).await),
-        (items.email, Some(onboarding::email_done(s).await)),
-        (items.people, people.map(|people| people.iter().filter(|person| person.active).count() > 1)),
-        (items.sharing, Some(s.share_management.is_some())),
-    ];
-    let done = steps.iter().filter(|(_, done)| *done == Some(true)).count();
-    let Some(((href, label, _), _)) = steps.iter().find(|(_, done)| *done == Some(false)) else { return String::new() };
-    format!("<p class=\"setup-next\">Setup: {done} of {} done. Next: <a href=\"{href}\">{label}</a></p>", steps.len())
-}
-
 async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, user, is_admin) = match identity(&s, &headers).await {
         Ok(identity) => identity,
@@ -580,7 +622,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
     let search = search::search_box("", "");
-    let setup = if is_admin { setup_next(&s, &shell.firm, &token).await } else { String::new() };
+    let setup = if is_admin { onboarding::next(&s, &token).await } else { String::new() };
     let main = format!("<h1>Linchpin</h1>{search}{setup}<h2>What do you want to do?</h2>{tasks}{missing}");
     let response = page(StatusCode::OK, "Home", "home", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
@@ -617,30 +659,51 @@ async fn profile(State(s): State<AppState>, headers: HeaderMap) -> Response {
         &format!(
             "<h1>Profile</h1><p>You are signed in.</p>\
              <p><a href=\"/\">Manage your account, passkeys and sign out</a></p>{}",
-            if is_admin { "<p><a href=\"/app/admin\">Settings</a></p>" } else { "" }
+            if is_admin { "<p><a href=\"/app/settings\">Settings</a></p>" } else { "" }
         ),
     );
     navigation(response, &headers, &session_tag(&token))
 }
 
 async fn settings(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, user_id, is_admin) = match identity(&s, &headers).await {
+    let (token, is_admin) = match gate(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
-    let recordings = capture::settings_section(&s, user_id).await;
-    // Admins get the same Settings directory here (rendered, not redirected:
-    // shell navigation fetches with redirect:error). Staff keep the ordinary
-    // placeholder and gain no administrator access.
-    if is_admin {
-        // Already gated above with the verified is_admin flag; render directly
-        // so the session exchange runs exactly once.
-        return render_admin_directory(&s, &headers, token, "/app/settings", &recordings).await;
+    render_settings(&s, &headers, token, is_admin).await
+}
+
+// Shell navigation rejects redirects. Keep the old address behind its admin gate.
+async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(identity) => identity,
+        Err(r) => return *r,
+    };
+    render_settings(&s, &headers, token, true).await
+}
+
+async fn render_settings(s: &AppState, headers: &HeaderMap, token: String, is_admin: bool) -> Response {
+    let firm = read_firm_name(s).await;
+    let mut personal = Vec::new();
+    if let Some(status) = assistant_plugin::personal_settings_status(&token) {
+        personal.push(("/app/settings/ai", "My AI connections", status));
     }
-    let shell = Shell::read(&s).await.signed_in(&token);
-    let personal = if recordings.is_empty() { "<p>Workspace settings are not available yet.</p>" } else { &recordings };
-    let response = page(StatusCode::OK, "Settings", "settings", &shell, &format!("<h1>Settings</h1>{personal}"));
-    navigation(response, &headers, &session_tag(&token))
+    if s.capture.is_some() {
+        personal.push((capture::RETENTION_PAGE, "My recordings", "Audio retention"));
+    }
+    let mut body = String::new();
+    if !personal.is_empty() {
+        body = format!(r#"<section class="card"><h2>My settings</h2>{}</section>"#, settings_list(&personal));
+    }
+    if is_admin {
+        body += &settings_directory(s, &firm);
+    } else if body.is_empty() {
+        body += "<p>Workspace settings are not available yet.</p>";
+    }
+    let current = if is_admin { "/app/settings" } else { "settings" };
+    let shell = Shell::new(s, firm).signed_in(&token);
+    let main = format!("<h1>Settings</h1>{body}");
+    navigation(page(StatusCode::OK, "Settings", current, &shell, &main), headers, &session_tag(&token))
 }
 
 const SIGN_UNAVAILABLE: &str = "<h1>Sign</h1><p>Sign is not available yet. It is not set up on this server.</p>";
@@ -822,7 +885,7 @@ fn share_compose(public_origin: &str, tools: &str) -> String {
          {next_file}</div>\
          <canvas id=\"share-file-preview\" role=\"img\" hidden></canvas>\
          <p id=\"share-file-description\" role=\"status\"></p></div>\
-         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\"><span class=\"sign-drop-link\">Choose files</span>, or drop them here</span>\
+         <label class=\"sign-drop-zone\" for=\"share-files\"><span id=\"share-files-replace\"><span class=\"sign-drop-link\">Choose files</span><span class=\"sign-drop-hint\">, or drop them here</span></span>\
          <input type=\"file\" id=\"share-files\" multiple aria-describedby=\"share-files-replace\" aria-label=\"Choose files\" class=\"visually-hidden\"></label>\
          </div>\
          <section id=\"share-reviewed\" class=\"product-preview-content\" hidden aria-labelledby=\"share-reviewed-h\">\
@@ -1085,29 +1148,6 @@ fn slug(p: PlanProduct) -> &'static str {
 
 type Observation = Result<PlanSnapshot, PlanBridgeError>;
 
-/// Settings directory only: no editable forms and no downstream service
-/// fanout beyond the local firm-name read.
-/// Render the Settings directory after auth has already been resolved.
-/// `current` is the request path. The rail marks exactly one link current for
-/// that URL, so `/app/settings` and `/app/admin` never mark each other's link.
-async fn render_admin_directory(s: &AppState, headers: &HeaderMap, token: String, current: &str, personal: &str) -> Response {
-    let firm = read_firm_name(s).await;
-    let main = format!("<h1>Settings</h1>{personal}{}", settings_directory(s, &firm));
-    navigation(page(StatusCode::OK, "Settings", current, &Shell::new(s, firm).signed_in(&token), &main), headers, &session_tag(&token))
-}
-
-async fn admin_directory(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match admin_gate(&s, &headers).await {
-        Ok(t) => t,
-        Err(r) => return *r,
-    };
-    render_admin_directory(&s, &headers, token, "/app/admin", "").await
-}
-
-async fn admin(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    admin_directory(State(s), headers).await
-}
-
 async fn admin_plan(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let (token, _) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
@@ -1151,9 +1191,14 @@ struct Shell {
     /// Sign keeps saved drafts, and filed records, on this server.
     drafts: bool,
     records: bool,
-    /// This person can use Draft.
+    /// This person can use Draft, Finance, and Time.
     draft: bool,
+    finance: bool,
+    time: bool,
     capture: bool,
+    /// In-process first-party tools the staff admission layer has made available.
+    app_tools: Vec<AppTool>,
+    app_destinations: Vec<AppDestination>,
     /// This server can change files to text.
     convert: bool,
     /// The page's session tag. The browser may keep unfinished work only on a page that has one.
@@ -1170,7 +1215,11 @@ impl Shell {
             drafts: false,
             records: false,
             draft: false,
+            finance: false,
+            time: false,
             capture: false,
+            app_tools: Vec::new(),
+            app_destinations: Vec::new(),
             convert: false,
             tag: None,
         }
@@ -1184,8 +1233,12 @@ impl Shell {
             sign: s.sign.is_some(),
             drafts: s.sign.as_ref().is_some_and(|sign| sign.drafts.is_some()),
             records: s.sign.as_ref().is_some_and(|sign| sign.records.is_some()),
-            draft: draft::in_menu(),
+            draft: menu::shown().draft,
+            finance: menu::shown().finance,
+            time: menu::shown().time,
             capture: s.capture.is_some(),
+            app_tools: if menu::shown().time { vec![TIME_TOOL] } else { Vec::new() },
+            app_destinations: Vec::new(),
             convert: s.convert.is_some(),
             tag: None,
         }
@@ -1266,15 +1319,23 @@ async fn page_state(s: &AppState, headers: &HeaderMap) -> PageState {
 
 /// Settings sections, shown below Settings in the open rail. Only pages behind `admin_gate` render them.
 const ADMIN_PLACES: [(&str, &[(&str, &str)]); 3] = [
-    ("Firm", &[("/app/admin/onboarding", "Get started"), ("/app/admin/firm", "Firm details"), ("/app/admin/people", "People")]),
+    (
+        "Firm",
+        &[
+            ("/app/admin/onboarding", "Get started"),
+            ("/app/admin/firm", "Firm details"),
+            ("/app/admin/people", "People"),
+            ("/app/admin/email", "Email"),
+        ],
+    ),
     (
         "Tools",
         &[
             ("/app/admin/signing", "Signing"),
             ("/app/admin/sharing", "Sharing"),
             ("/app/admin/recording", "Recording"),
-            ("/app/admin/email", "Email"),
             ("/app/admin/plugins", "Manage plugins"),
+            ("/app/admin/ai", "Firm AI"),
         ],
     ),
     ("Plan", &[("/app/admin/plan", "Plan and usage"), ("/app/admin/system", "System")]),
@@ -1298,7 +1359,7 @@ async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Respons
     };
     let shell = Shell::read(&s).await.signed_in(&token);
     let (destination, destination_checked_at) = read_destination(&s, &headers).await;
-    let invite = read_invite_settings(&s).await;
+    let invite = read_firm_settings(&s).await;
     let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
     let main = format!("<h1>Signing</h1>{body}");
     navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), &headers, &session_tag(&token))
@@ -1330,7 +1391,8 @@ async fn admin_email(State(s): State<AppState>, headers: HeaderMap, Query(q): Qu
     let warning = sign_in_email_warning(status.as_ref());
     let setting = mail_setting_html(&s, status.as_ref());
     let note = q.done.as_deref().and_then(mail_changed_message).map(|message| message.to_string()).unwrap_or_default();
-    let main = format!("<h1>Email</h1>{note}<section class=\"card\">{warning}{setting}</section>");
+    let back = firm_details::From::read(q.from.as_deref()).back("email");
+    let main = format!("<h1>Email</h1>{note}{back}<section class=\"card\">{warning}{setting}</section>");
     navigation(page(StatusCode::OK, "Email", "/app/admin/email", &Shell::read(&s).await.signed_in(&token), &main), &headers, &session_tag(&token))
 }
 
@@ -1796,7 +1858,7 @@ async fn invite_write(
 /// Re-renders the invitation form with an error. Used for 409/422/503.
 /// shortcut: the error page omits the plan results; reconsider if UX needs them.
 async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str)>, why: &str) -> Response {
-    let settings = read_invite_settings(s).await;
+    let settings = read_firm_settings(s).await;
     let firm = read_firm_name(s).await;
     let body = format!("<h1>Signing</h1><section class=\"card\">{}</section>", invite_html(&settings, typed, Some(why)));
     page(status, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
@@ -1804,7 +1866,7 @@ async fn invite_page(s: &AppState, status: StatusCode, typed: Option<(&str, &str
 
 /// Success page after a saved invitation change, shown with the current invitation section.
 async fn invite_saved(s: &AppState) -> Response {
-    let settings = read_invite_settings(s).await;
+    let settings = read_firm_settings(s).await;
     let firm = read_firm_name(s).await;
     let body = format!(
         "<h1>Signing</h1>{message}\
@@ -1815,16 +1877,16 @@ async fn invite_saved(s: &AppState) -> Response {
     page(StatusCode::OK, "Signing", "/app/admin/signing", &Shell::new(s, firm), &body)
 }
 
-/// Reads the firm invitation settings off the async thread.
+/// Reads the firm settings off the async thread.
 /// `Err` when the store is absent or unreadable; the caller must not show the built-in preview then.
-async fn read_invite_settings(s: &AppState) -> Result<crate::firm_settings::FirmSettings, InviteReadError> {
-    let store = s.firm_settings.clone().ok_or(InviteReadError::NotConfigured)?;
-    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| InviteReadError::Unavailable)?.map_err(|_| InviteReadError::Unavailable)
+async fn read_firm_settings(s: &AppState) -> Result<crate::firm_settings::FirmSettings, FirmReadError> {
+    let store = s.firm_settings.clone().ok_or(FirmReadError::NotConfigured)?;
+    tokio::task::spawn_blocking(move || store.read()).await.map_err(|_| FirmReadError::Unavailable)?.map_err(|_| FirmReadError::Unavailable)
 }
 
-/// Why the invitation settings could not be read. Never confused with the built-in default.
+/// Why the firm settings could not be read. Never confused with the built-in default.
 #[derive(Debug)]
-enum InviteReadError {
+enum FirmReadError {
     NotConfigured,
     Unavailable,
 }
@@ -1836,6 +1898,18 @@ enum FirmName {
     Unset,
     Set(String),
     Unavailable,
+}
+
+impl FirmName {
+    /// What the rail of each page shows, also the one that an app plugin draws.
+    fn label(&self) -> Option<&str> {
+        match self {
+            Self::NotConfigured => None,
+            Self::Unset => Some("Firm name not set"),
+            Self::Set(name) => Some(name),
+            Self::Unavailable => Some("Firm name unavailable"),
+        }
+    }
 }
 
 /// Hostname and IDs that support asks for. Nobody changes them on this page.
@@ -1859,7 +1933,7 @@ fn sign_section_html(
     s: &AppState,
     destination: &DestinationStatus,
     checked_at: Option<u64>,
-    invite: &Result<crate::firm_settings::FirmSettings, InviteReadError>,
+    invite: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
 ) -> String {
     let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
@@ -1886,7 +1960,7 @@ fn sign_section_html(
 
 /// Invitation form with a synthetic preview of the saved text. After a refusal,
 /// `typed` is what the admin typed and `error` is the reason; the preview still shows the saved text.
-fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
+fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
     use crate::invite_template::{DEFAULT_MESSAGE, DEFAULT_SUBJECT, Fields, MESSAGE_MAX_CHARS, SUBJECT_MAX_CHARS, fill};
     let error_html = error.map_or(String::new(), |why| Message::bad(&html_escape(why)).id("invite-error").to_string());
     let aria = if error.is_some() { " aria-describedby=\"invite-error invite-fields\"" } else { " aria-describedby=\"invite-fields\"" };
@@ -1895,8 +1969,8 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, InviteReadError
         // No saved preview over an unreadable or unset store. Show the operation error and any typed values only.
         Err(e) => {
             let status = match e {
-                InviteReadError::NotConfigured => "Invitation text is not available: the firm settings store is not configured.",
-                InviteReadError::Unavailable => "Invitation text is unavailable. Try again later; it is not reset.",
+                FirmReadError::NotConfigured => "Invitation text is not available: the firm settings store is not configured.",
+                FirmReadError::Unavailable => "Invitation text is unavailable. Try again later; it is not reset.",
             };
             // Kept values are read-only: this store cannot save, so they must not look editable.
             let describedby = if error.is_some() { "invite-error invite-status" } else { "invite-status" };
@@ -2037,6 +2111,7 @@ struct SettingsItems {
     recording: SettingsItem,
     email: SettingsItem,
     plugins: SettingsItem,
+    ai: SettingsItem,
     plan: SettingsItem,
     system: SettingsItem,
 }
@@ -2064,6 +2139,7 @@ fn settings_items(s: &AppState, firm: &FirmName) -> SettingsItems {
         ),
         recording: ("/app/admin/recording", "Recording", pick(s.capture.is_some(), "Record configured", "Record not configured")),
         email: ("/app/admin/email", "Email", pick(s.mail_on(), "Firm mail configured", "Firm mail not configured")),
+        ai: ("/app/admin/ai", "Firm AI", "Local model and cloud tests"),
         plugins: ("/app/admin/plugins", "Manage plugins", pick(s.plugins.is_some(), "Open to see status", "Not configured")),
         // Plan reads without a licence show a placeholder, so both are necessary.
         plan: ("/app/admin/plan", "Plan and usage", pick(s.plan.is_some() && s.licence.is_some(), "Plan configured", "Plan not configured")),
@@ -2076,13 +2152,15 @@ fn settings_list(items: &[SettingsItem]) -> String {
     let rows: String = items
         .iter()
         .map(|(href, label, status)| {
-            format!("<li><a href=\"{href}\" data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
+            // Keep old bookmarks to the inline recording preference useful.
+            let anchor = if *href == capture::RETENTION_PAGE { r#" id="recordings""# } else { "" };
+            format!("<li><a href=\"{href}\"{anchor} data-settings-destination>{label}</a> <span class=\"status\">{status}</span></li>")
         })
         .collect();
     format!("<ul class=\"settings-list\">{rows}</ul>")
 }
 
-/// Grouped Settings directory for `/app/admin`. Every link stays usable regardless of status.
+/// Administrator sections of Settings. Every link stays usable regardless of status.
 fn settings_directory(s: &AppState, firm: &FirmName) -> String {
     let items = settings_items(s, firm);
     let list = settings_list;
@@ -2091,8 +2169,8 @@ fn settings_directory(s: &AppState, firm: &FirmName) -> String {
          <section class=\"card\" aria-labelledby=\"h-settings-firm\"><h2 id=\"h-settings-firm\">Firm and access</h2>{}</section>\
          <section class=\"card\" aria-labelledby=\"h-settings-tools\"><h2 id=\"h-settings-tools\">Tools and integrations</h2>{}</section>\
          <section class=\"card\" aria-labelledby=\"h-settings-plan\"><h2 id=\"h-settings-plan\">Plan and operations</h2>{}</section>",
-        list(&[items.firm, items.people]),
-        list(&[items.signing, items.sharing, items.recording, items.email, items.plugins]),
+        list(&[items.firm, items.people, items.email]),
+        list(&[items.signing, items.sharing, items.recording, items.plugins, items.ai]),
         list(&[items.plan, items.system]),
     )
 }
@@ -2264,6 +2342,12 @@ fn admin_nav(current: &str) -> String {
 /// that also opens the Settings sections. A page behind `admin_gate` passes its
 /// path; an access error passes `admin`, which shows no sections.
 fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &str) -> Response {
+    let mut placed = chat::placements(shell, current).unwrap_or_else(|| shell.clone());
+    assistant_plugin::placement(&mut placed, current);
+    if placed.plugins && placed.tag.is_some() && current != "draft-item" {
+        placed.app_tools.push(RESEARCH_TOOL);
+    }
+    let shell = &placed;
     let sections = if current.starts_with("/app/admin") || current == "/app/settings" { admin_nav(current) } else { String::new() };
     let in_settings = !sections.is_empty() || current == "admin";
     let in_sign = current == "sign" || current.starts_with("/app/sign/");
@@ -2289,9 +2373,11 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
             "sign" => r#"<path d="m4 20 2-6L17 3l4 4L10 18zM14 6l4 4"/>"#,
             "share" => r#"<path d="m8 12 8-5m-8 5 8 5"/><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/>"#,
             "draft" => r#"<path d="M14 3H6v18h12V7zM14 3v5h4M9 12h6M9 16h6"/>"#,
+            "finance" => r#"<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2zM9 8h6M9 12h6"/>"#,
+            "time" => r#"<path d="M4 6h16v14H4zM4 10.5h16M8 3.5V8M16 3.5V8"/>"#,
             "convert" => r#"<path d="M11 3H4v18h11v-5M11 3l4 4v2M11 3v4h4M9 12.5h12m-3.5-3.5 3.5 3.5-3.5 3.5"/>"#,
             "capture" => r#"<path d="M8 6h12M8 12h12M8 18h12M3 6h1M3 12h1M3 18h1"/>"#,
-            "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
+            "first-party-app" | "plugins" => r#"<path d="M9 3v5M15 3v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3"/>"#,
             "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>"#,
             _ => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>"#,
         };
@@ -2300,19 +2386,31 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <span class=\"rail-label\">{label}</span></a>{places}</li>"
         )
     };
-    let firm_label = match &shell.firm {
-        FirmName::NotConfigured => String::new(),
-        FirmName::Unset => "<p class=\"firm-name\">Firm name not set</p>".to_owned(),
-        FirmName::Set(name) => format!("<p class=\"firm-name\">{}</p>", html_escape(name)),
-        FirmName::Unavailable => "<p class=\"firm-name\">Firm name unavailable</p>".to_owned(),
-    };
+    let firm_label = shell.firm.label().map(|text| format!("<p class=\"firm-name\">{}</p>", html_escape(text))).unwrap_or_default();
     let tag = shell.tag.as_ref().map(|tag| format!(" data-session-tag=\"{tag}\"")).unwrap_or_default();
+    let app_destinations: String = shell
+        .draft
+        .then_some(&DRAFT_DESTINATION)
+        .into_iter()
+        .chain(shell.finance.then_some(&FINANCE_DESTINATION))
+        .chain(shell.time.then_some(&TIME_DESTINATION))
+        .chain(shell.app_destinations.iter().filter(|_| shell.tag.is_some()))
+        .map(|app| link(app.id, app.href, &html_escape(app.label), ""))
+        .collect();
+    // The Draft editor has no session tag, but its page also has a signed-in person.
+    let app_tools = if shell.tag.is_some() || current == "draft-item" { shell.app_tools.as_slice() } else { &[] };
+    let mut more_tools = String::new();
+    if !app_tools.is_empty() {
+        let buttons: String = app_tools.iter().map(AppTool::more_button).collect();
+        more_tools = format!("<ul class=\"rail-tools\" aria-label=\"Tools\">{buttons}</ul>");
+    }
     let tools = match current {
-        _ if shell.tag.is_some() => tool_strip(shell.capture),
-        // The Draft editor loads as its own page, so it has only the tools of the document.
-        "draft-item" => tool_strip(false),
+        _ if shell.tag.is_some() => tool_strip(shell.capture, app_tools),
+        // The Draft editor loads as its own page, which would end a recording, so it has no Record.
+        "draft-item" => tool_strip(false, app_tools),
         _ => String::new(),
     };
+    let [light_canvas, dark_canvas] = *CANVAS_COLOURS;
     let body = if main.contains("class=\"product-grid") { main.to_owned() } else { product_grid(main) };
     html(
         status,
@@ -2322,8 +2420,8 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <title>{title} — Linchpin</title>\
              <link rel=\"icon\" href=\"/app/linchpin-favicon.svg\" type=\"image/svg+xml\">\
              <link rel=\"manifest\" href=\"/app/manifest.webmanifest\">\
-             <meta name=\"theme-color\" content=\"#f4f6f8\">\
-             <meta name=\"theme-color\" content=\"#14181d\" media=\"(prefers-color-scheme: dark)\">\
+             <meta name=\"theme-color\" content=\"{light_canvas}\">\
+             <meta name=\"theme-color\" content=\"{dark_canvas}\" media=\"(prefers-color-scheme: dark)\">\
              <link rel=\"stylesheet\" href=\"/app/shell.css\">\
              <script src=\"/app/shell.js\" defer></script></head><body>\
              <a class=\"skip\" href=\"#main\">Skip to content</a>\
@@ -2332,14 +2430,14 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
              <div class=\"staff-shell\"{tag}>\
              <nav class=\"app-rail\" aria-label=\"Linchpin apps\" data-rail=\"open\"><div class=\"rail-head\"><img class=\"brand\" src=\"/app/linchpin-favicon.svg\" alt=\"\" aria-hidden=\"true\">\
              {firm_label}{menu}</div>\
-             <ul>{}{}{}{}{}{}{}{}</ul><ul class=\"rail-account\">{}{}</ul></nav>\
+             <ul>{}{}{}{}{}{}{}{}</ul>{more_tools}<ul class=\"rail-account\">{}{}</ul></nav>\
              <main id=\"main\" class=\"product-main\" tabindex=\"-1\">{body}</main>{tools}\
              </div></body></html>",
             link("home", "/app/", "Home", ""),
             link("search", "/app/search", "Search", ""),
             link("sign", "/app/sign", "Sign", &sign_places),
             link("share", "/app/share", "Share", &share_places),
-            if shell.draft { link("draft", "/app/draft", "Draft", "") } else { String::new() },
+            app_destinations,
             if shell.convert { link("convert", "/app/convert", "Convert", "") } else { String::new() },
             if shell.capture { link("capture", "/app/capture", "Recordings", "") } else { String::new() },
             if shell.plugins { link("plugins", "/app/plugins", "Plugins", "") } else { String::new() },
@@ -2355,27 +2453,89 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
     )
 }
 
+/// A staff destination admitted by the host, with a fixed same-origin route.
+#[derive(Clone)]
+struct AppDestination {
+    id: &'static str,
+    href: &'static str,
+    label: &'static str,
+}
+
+const DRAFT_DESTINATION: AppDestination = AppDestination { id: "draft", href: "/app/draft", label: "Draft" };
+const FINANCE_DESTINATION: AppDestination = AppDestination { id: "finance", href: "/app/finance", label: "Finance" };
+const TIME_DESTINATION: AppDestination = AppDestination { id: "time", href: "/app/time", label: "Timesheet" };
+
+/// App tools are compiled into the host. Never fill these fields from a manifest or an
+/// upstream response. The owning route must independently check access on every request.
+/// A panel with `data-tool-source` is empty: `shell.js` gets its contents from the service of the app.
+#[derive(Clone)]
+struct AppTool {
+    id: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    panel: &'static str,
+    status: &'static str,
+    phone_bar: bool,
+}
+
+const RESEARCH_TOOL: AppTool = AppTool {
+    id: "research",
+    label: "Research",
+    glyph: r#"<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>"#,
+    panel: include_str!("../assets/research-tool.html"),
+    status: "",
+    phone_bar: false,
+};
+
+const RECORD_TOOL: AppTool = AppTool {
+    id: "record",
+    label: "Record",
+    glyph: r#"<path d="M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>"#,
+    panel: include_str!("../assets/record-tool.html"),
+    status: "",
+    phone_bar: true,
+};
+
+const TIME_TOOL: AppTool = AppTool {
+    id: "time",
+    label: "Time",
+    glyph: r#"<path d="M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2"/>"#,
+    panel: include_str!("../assets/time-tool.html"),
+    status: "<span data-tool-status></span>",
+    phone_bar: false,
+};
+
+impl AppTool {
+    fn button(&self, class: &'static str, status: &str) -> String {
+        let button = Button::frame(
+            class,
+            &format!("<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\">{}</svg><span>{}</span>{status}", self.glyph, html_escape(self.label)),
+        )
+        .attr("aria-controls", &format!("tool-{}", self.id))
+        .attr("aria-expanded", "false");
+        let button = if self.id == RESEARCH_TOOL.id { button.hidden() } else { button };
+        button.to_string()
+    }
+
+    fn more_button(&self) -> String {
+        format!("<li>{}</li>", self.button("rail-tool", ""))
+    }
+
+    fn strip_button(&self) -> String {
+        let placement = if self.phone_bar { "strip-phone-tool" } else { "strip-desktop-tool" };
+        format!("<li class=\"{placement}\">{}</li>", self.button("product-rail-icon strip-button", self.status))
+    }
+}
+
 /// The right strip and its app-wide tools. They are outside `<main>`, so they stay when the
 /// browser changes the page. The script adds the open item's tools below the separator.
-fn tool_strip(record: bool) -> String {
-    let (panel, button) = if record {
-        (
-            include_str!("../assets/record-tool.html"),
-            Button::frame(
-                "product-rail-icon strip-button",
-                "<svg aria-hidden=\"true\" viewBox=\"0 0 24 24\"><path d=\"M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6\"/></svg><span>Record</span>",
-            )
-            .attr("aria-controls", "tool-record")
-            .attr("aria-expanded", "false")
-            .to_string(),
-        )
-    } else {
-        ("", String::new())
-    };
-    let button = if button.is_empty() { button } else { format!("<li>{button}</li>") };
+fn tool_strip(record: bool, app_tools: &[AppTool]) -> String {
+    let tools = record.then_some(&RECORD_TOOL).into_iter().chain(app_tools);
+    let panels: String = tools.clone().map(|tool| tool.panel).collect();
+    let buttons: String = tools.map(AppTool::strip_button).collect();
     format!(
-        "{panel}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
-         <ul class=\"strip-app-tools\">{button}</ul><div class=\"strip-item-tools\" role=\"group\" aria-label=\"Tools for the open item\"></div></aside>"
+        "{panels}<aside class=\"tool-strip\" aria-label=\"Tools\" hidden>\
+         <ul class=\"strip-app-tools\">{buttons}</ul><div class=\"strip-item-tools\" role=\"group\" aria-label=\"Tools for the open item\"></div></aside>"
     )
 }
 
@@ -2418,4 +2578,41 @@ fn disconnected() -> Response {
         "Disconnected",
         "<h1>Cannot reach sign-in</h1><p>Linchpin cannot check your session. Check your connection, then try again. You are not signed out.</p><p><a href=\"\">Try again</a></p>",
     )
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn admitted_app_placements_require_a_signed_in_shell() {
+        let mut shell = Shell::guest();
+        shell.capture = true;
+        shell.app_destinations.push(AppDestination { id: "first-party-app", href: "/app/example", label: "Example & notes" });
+        shell.app_tools.push(AppTool {
+            id: "example",
+            label: "Example tool",
+            glyph: r#"<path d="M3 4h18v16H3z"/>"#,
+            panel: r#"<section class="tool-panel" id="tool-example" aria-label="Example tool" hidden><div class="product-panel-heading"><h2 tabindex="-1">Example tool</h2></div></section>"#,
+            status: r#"<time data-elapsed-seconds="12" data-running="true">00:00:12</time>"#,
+            phone_bar: false,
+        });
+
+        async fn rendered(shell: &Shell) -> String {
+            let response = page(StatusCode::OK, "Example", "/app/example", shell, "<h1>Example</h1>");
+            String::from_utf8(axum::body::to_bytes(response.into_body(), 128_000).await.unwrap().to_vec()).unwrap()
+        }
+
+        let anonymous = rendered(&shell).await;
+        assert!(!anonymous.contains("Example &amp; notes"));
+        assert!(!anonymous.contains("tool-example"));
+
+        let signed_in = rendered(&shell.signed_in("synthetic-session")).await;
+        assert!(signed_in.contains(r#"<a href="/app/example" aria-current="page">"#));
+        assert!(signed_in.contains("Example &amp; notes"));
+        assert_eq!(signed_in.matches(r#"aria-controls="tool-example""#).count(), 2);
+        assert_eq!(signed_in.matches(r#"id="tool-example""#).count(), 1);
+        assert_eq!(signed_in.matches(r#"aria-controls="tool-record""#).count(), 1);
+        assert!(signed_in.contains(r#"data-elapsed-seconds="12" data-running="true""#));
+    }
 }

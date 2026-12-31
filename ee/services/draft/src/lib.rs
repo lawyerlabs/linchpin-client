@@ -4,6 +4,7 @@
 
 pub mod access;
 pub mod apply_child;
+pub mod assistant;
 pub mod audit;
 pub mod config;
 pub mod docx;

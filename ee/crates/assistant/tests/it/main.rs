@@ -657,3 +657,29 @@ fn provider_error_kinds_map_to_reasons_without_leaking_content() {
         assert!(!err.to_string().contains("SECRET-SOURCE"));
     }
 }
+
+#[test]
+fn skills_reject_unavailable_evidence_and_invented_references() {
+    use linchpin_assistant::Skill;
+    let one = src("manual-v1", "Wait for ten minutes.");
+    let two = src("manual-v2", "Wait for twenty minutes.");
+    let versions = [one.clone(), two];
+    let compare = Skill::from_question(" /compare cooling times").unwrap();
+    assert!(compare.instruction(&versions, false).is_ok());
+    assert!(compare.instruction(&versions[..1], false).is_err());
+    assert!(compare.instruction(&[one.clone(), one], false).is_err());
+    for reply in ["Only one [1]", "Repeated [1] [1]", "Invented [1] [2] [3]"] {
+        assert!(compare.review(reply.into(), &versions).is_err());
+    }
+    let answer = compare.review("Ten [1] versus twenty [2]".into(), &versions).unwrap();
+    assert_eq!(answer.citations[1].source_id, "manual-v2");
+    assert!(Skill::from_question("/send").is_err());
+    assert!(Skill::from_question("/research").unwrap().instruction(&versions, false).is_err());
+    assert!(Skill::Research.instruction(&versions, true).is_ok());
+    for command in ["/summarize", "/chronology", "/review", "/draft", "/explain", "/redact"] {
+        let skill = Skill::from_question(command).unwrap();
+        assert!(skill.instruction(&versions, false).is_ok());
+        assert!(skill.instruction(&[], false).is_err());
+        assert!(skill.review("Uncited".into(), &versions).is_err());
+    }
+}

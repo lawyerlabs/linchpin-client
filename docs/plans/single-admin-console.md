@@ -25,7 +25,7 @@ task was lost. They stay open here.
 | System & backups: service availability (fixture only) | TLS and destination state in `PageState` | T2 |
 | Email delivery | none in either | T2 (unavailable state) |
 | Activity & audit | none in either | T2 (unavailable state, no durable audit) |
-| AI activity, providers, models, model test | none | T4 |
+| AI activity, providers, models, model test | Local configuration only at `/app/admin/ai` | T4 |
 | Set up your firm checklist | `/app/admin/onboarding` (two links) | T6 |
 
 ## Tickets

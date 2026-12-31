@@ -8,6 +8,10 @@ Status: Built, not released. Last updated 2026-12-28.
   first plugin.
 - **Stay in control.** An administrator reviews and approves the exact version,
   gives staff access, saves the service key, and can disable the plugin.
+- **Revoke an approval.** An administrator can revoke the approval of one exact
+  version. A revoked version cannot be enabled until it is approved again;
+  if it is in use it is disabled at once. Keys and staff access are kept, and
+  the revocation is recorded in the audit list.
 - **Install in one form.** The review page has the approval, the keys and the
   staff access. One button does the full install.
 - **See what is sent.** A plugin that changes something sends it only after the
@@ -29,7 +33,8 @@ Status: Built, not released. Last updated 2026-12-28.
 - Progress: [full synthetic run](../progress/external-plugins-full-run.md),
   [signed catalogue](../progress/2026-12-23-plugin-catalogue.md),
   [guided setup](../progress/2026-12-24-guided-setup-plugins-draft.md),
-  [install in one form](../progress/2026-12-28-plugin-install-one-form.md)
+  [install in one form](../progress/2026-12-28-plugin-install-one-form.md),
+  [revoke an approval](../progress/2026-12-29-revoke-plugin-approval.md)
 - Operations: [plugin key copies](../operations/plugin-key-copies.md)
 - Code: [plugin routes](../../services/app/src/router/plugins.rs),
   [`ee/services/plugins`](../../ee/services/plugins/Cargo.toml)

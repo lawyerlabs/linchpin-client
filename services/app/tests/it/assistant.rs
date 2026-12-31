@@ -182,7 +182,7 @@ fn loopback_mode_requires_literal_loopback_host() {
     assert!(AssistantState::loopback("http://[::1]:8096", "test-model").is_some());
 }
 
-fn plan_stub_with_chat(chat: bool) -> Arc<dyn PlanExchange> {
+pub(super) fn plan_stub_with_chat(chat: bool) -> Arc<dyn PlanExchange> {
     struct Stub {
         chat: bool,
     }
@@ -257,6 +257,7 @@ async fn loopback_preflight_passes_entitlement_gate_with_chat_grant() {
     .await;
     assert_eq!(s, StatusCode::OK, "{body}");
     let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["model_label"], "test-model");
     assert!(v["preflight_token"].as_str().is_some_and(|t| !t.is_empty()));
 }
 

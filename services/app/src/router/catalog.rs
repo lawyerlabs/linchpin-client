@@ -42,6 +42,8 @@ fn buttons() -> String {
         Button::icon(Icon::Back, "Previous page").to_string(),
         Button::icon(Icon::Next, "Next page").to_string(),
         Button::icon(Icon::Bin, "Delete Lease amendment").to_string(),
+        Button::add("Add a row").to_string(),
+        Button::icon(Icon::Minus, "Remove row 2").to_string(),
         Button::link("Lease amendment").to_string(),
         format!(
             "<label class=\"quiet-button file-button\">{}Add files<input type=\"file\" class=\"visually-hidden\" multiple></label>",
@@ -101,7 +103,10 @@ fn list() -> String {
         let action = |which, words: &str, delete: &str| {
             format!("<a href=\"#\" class=\"row-action\"{delete} aria-label=\"{words} {name}\">{}</a>", action_label(which, words))
         };
-        let actions = action(Icon::Save, "Download", "") + &action(Icon::Bin, "Delete", " data-delete");
+        let actions = action(Icon::Draft, "Edit", "")
+            + &action(Icon::Save, "Download", "")
+            + &action(Icon::Clock, "History", "")
+            + &action(Icon::Bin, "Delete", " data-delete");
         vec![format!("<a href=\"#\">{name}</a><div>{below}</div>"), "Staff".to_owned(), state, detail.to_owned(), actions]
     };
     let rows = [
@@ -148,6 +153,37 @@ fn editable() -> String {
     format!("<h3 id=\"c-lawyers\">Lawyers</h3>{}", edit_table("c-lawyers", &columns, rows))
 }
 
+fn data_table() -> String {
+    use super::ui::data::{
+        Column::{Number, Text},
+        table,
+    };
+    let columns =
+        [Text("Matter"), Text("Responsible lawyer"), Text("Last entry"), Number("Hours"), Number("Rate"), Number("Amount"), Number("Adjustment")];
+    let rows = [
+        ("Lease renewal", "Harper Bell", "Dec 18", "12.50", "240.00", "3,000.00"),
+        ("Estate planning", "Quinn Reyes", "Dec 17", "4.25", "320.00", "1,360.00"),
+        ("Purchase agreement", "Alexandra Montgomery", "Dec 16", "32.75", "400.00", "13,100.00"),
+        ("Mediation", "Harper Bell", "Dec 15", "3.00", "240.00", "720.00"),
+        ("Title review", "Quinn Reyes", "Dec 14", "1.50", "320.00", "480.00"),
+        ("Contract review", "Alexandra Montgomery", "Dec 13", "2.00", "400.00", "800.00"),
+        ("Refinancing", "Harper Bell", "Dec 12", "5.75", "240.00", "1,380.00"),
+        ("Trust review", "Quinn Reyes", "Dec 11", "7.00", "320.00", "2,240.00"),
+        ("Closing", "Harper Bell", "Dec 10", "6.25", "240.00", "1,500.00"),
+    ]
+    .map(|(matter, lawyer, date, hours, rate, amount)| {
+        let edit = format!(r#"<input aria-label="Adjustment for {matter}" inputmode="decimal" size="8" value="0.00">"#);
+        [matter.into(), lawyer.into(), date.into(), hours.into(), rate.into(), amount.into(), edit]
+    });
+    format!(
+        r#"<h3 id="c-work">Work by matter (CAD)</h3>{}<h3>Empty</h3>{}<h3>Loading</h3>{}<h3>Error</h3>{}"#,
+        table("c-work", columns, rows),
+        empty("No entries for this period. Choose another period to see work."),
+        Message::info("Loading entries…"),
+        Message::bad("Entries could not be loaded. Check your connection and try again.")
+    )
+}
+
 fn rows() -> String {
     format!(
         "<ul class=\"rows\"><li class=\"row sign-recip-row\"><span class=\"avatar\" aria-hidden=\"true\">HB</span>\
@@ -181,9 +217,18 @@ fn parts() -> Vec<Part> {
             &["main-button", "soft-button", "quiet-button", "danger-button", "icon-button", "link-button", "file-button", "icon"],
             buttons(),
         ),
+        part(
+            "Assistant conversation",
+            "Group each speaker with their message. Keep source links beside the answer and the question within reach.",
+            &["assistant-citation", "assistant-compose", "assistant-conversation", "assistant-frame", "assistant-message", "assistant-self", "assistant-transcript"],
+            super::ui::chat_message("You", "How much notice is required?")
+                + &super::ui::chat_message("Assistant", "Give 30 days’ written notice. [1]")
+                + r#"<a class="assistant-citation" href="chat-cited#passage">[1] Agreement · page 2</a>"#,
+        ),
         part("Messages", "About the page or the last action. An empty message takes no room.", &["message"], messages()),
         part("Empty list and help text", "An empty list says so in words.", &["empty", "muted"], empty("No lawyers yet.") + "<p class=\"muted\">Help text.</p>"),
         part("Form fields", "The label is above the control. Help or an error is below it.", &["field", "field-row", "error", "sign-error"], fields()),
+        part("Responsive rows", "Give related fields room according to their contents. Keep actions beside the value.", &["property-row", "compact-facts"], layout::example()),
         part("Status labels", "An icon and a word. The colour only repeats them.", &["state"], states()),
         part(
             "Lists",
@@ -193,6 +238,12 @@ fn parts() -> Vec<Part> {
                 "action-label", "row-edit", "row-editor", "list-head", "list-filter", "list-sort", "search-box",
             ],
             list(),
+        ),
+        part(
+            "Scrollable data table",
+            "Keep the first column and headings in view. Scroll to compare values or edit an adjustment.",
+            &["data-frame", "data-scroll", "data-table", "data-number"],
+            data_table(),
         ),
         part(
             "Rows in a panel",
@@ -211,7 +262,7 @@ fn parts() -> Vec<Part> {
             "The rail is on the left, or at the bottom of a phone. It is around this page.",
             &[
                 "staff-shell", "app-rail", "brand", "rail-account", "rail-active", "rail-extra", "rail-group", "rail-head", "rail-label", "rail-toggle", "firm-name",
-                "skip", "product-main", "product-rail-icon", "visually-hidden", "long-name", "short-name", "offline",
+                "rail-tool", "rail-tools", "skip", "product-main", "product-rail-icon", "visually-hidden", "long-name", "short-name", "offline",
             ],
             String::new(),
         ),
@@ -221,21 +272,21 @@ fn parts() -> Vec<Part> {
             &[
                 "product-grid", "page-grid", "product-panel", "product-panel-heading", "product-panel-open", "product-preview",
                 "product-preview-content", "product-signed-in", "product-strip", "product-tablist", "product-taskbar", "product-taskbar-panels",
-                "product-tools", "product-workspace", "product-actions", "task-head", "share-preview-content",
+                "register-panel", "product-tools", "product-workspace", "product-actions", "task-head", "share-preview-content",
             ],
             String::new(),
         ),
         part(
             "Tool strip",
-            "The tools of the app and of the open item. It is on the right of this page.",
-            &["tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools"],
+            "The tools of the app and of the open item. It is on the right of this page. On a phone, a tool with a state is a bar above the menu.",
+            &["activity-overlay", "activity-button", "activity-controls", "tool-strip", "tool-panel", "strip-app-tools", "strip-button", "strip-item-tools", "strip-desktop-tool", "strip-phone-tool"],
             String::new(),
         ),
         part(
             "Document pages and fields",
             "Paper stays light in dark mode. Open the Sign screen to see the drop zone.",
             &[
-                "sign-drop-zone", "sign-drop-link", "is-dragging", "sign-page", "sign-overlay", "sign-field", "sign-field--selected", "sign-pager",
+                "sign-drop-zone", "sign-drop-link", "sign-drop-hint", "is-dragging", "sign-page", "sign-overlay", "sign-field", "sign-field--selected", "sign-pager",
                 "pager", "page-number", "page-tile", "preview-navigator",
             ],
             String::new(),
@@ -277,21 +328,34 @@ fn shell() -> Shell {
     shell
 }
 
-const SCREENS: [(&str, &str); 9] = [
+mod applications;
+mod chat;
+mod layout;
+
+const SCREENS: [(&str, &str); 17] = [
     ("parts", "All parts"),
+    ("layout", "Fields and settings"),
+    ("chat", "Chat walkthrough"),
+    ("chat-draft", "Assistant in Draft"),
     ("sign", "Sign workspace"),
     ("share", "Share workspace"),
     ("convert", "Convert: choose a file"),
+    ("convert-selected", "Convert: replace a file"),
     ("convert-waiting", "Convert: wait"),
     ("convert-problem", "Convert: no text"),
     ("convert-pdf", "Convert: PDF result"),
     ("convert-word", "Convert: Word result"),
+    ("application-assistant", "Assistant settings"),
+    ("application-research", "Research settings"),
     ("plugin", "Manage a plugin"),
+    ("personal-ai", "My AI connections"),
+    ("firm-ai", "Firm AI"),
 ];
 
 /// A page of the app with the real frame. The modules of Sign and Share do not run here, so their pages start open.
 fn screen(name: &str) -> Option<Response> {
     let (current, main) = match name {
+        "layout" => ("home", layout::example()),
         "parts" => {
             let parts: String = parts()
                 .iter()
@@ -309,8 +373,17 @@ fn screen(name: &str) -> Option<Response> {
         }
         "sign" => ("sign", SIGN_WORKSPACE.replace("id=\"sign-workspace\" hidden", "id=\"sign-workspace\"")),
         "share" => ("share", share_compose("https://share.example.invalid", "").replace("id=\"share-compose\" hidden", "id=\"share-compose\"")),
-        "convert" | "convert-waiting" | "convert-problem" | "convert-pdf" | "convert-word" => ("convert", super::convert::example(name)),
+        "convert" | "convert-selected" | "convert-waiting" | "convert-problem" | "convert-pdf" | "convert-word" => {
+            ("convert", super::convert::example(name))
+        }
+        "chat" | "chat-first" | "chat-cited" | "chat-draft" | "chat-wait" | "chat-stop" | "chat-blocked" | "chat-preview" => {
+            ("chat", chat::example(name))
+        }
+        "application-assistant" => ("/app/admin/plugins", applications::assistant()),
+        "application-research" => ("/app/admin/plugins", applications::research()),
         "plugin" => ("/app/admin/plugins", super::plugins::example()),
+        "personal-ai" => ("settings", super::assistant_plugin::personal_example()),
+        "firm-ai" => ("/app/admin/ai", super::assistant_admin::catalogue_example()),
         _ => return None,
     };
     // Without its module, the note that a page needs JavaScript would stay.
@@ -337,6 +410,9 @@ async fn view(Path((scheme, name)): Path<(String, String)>) -> Response {
     let body = String::from_utf8_lossy(&body).replace("href=\"/app/shell.css\"", &format!("href=\"/view/{scheme}/shell.css\""));
     // The overview shows the pages in frames. The app forbids that.
     head.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; frame-ancestors 'self'"));
+    if matches!(name.as_str(), "layout" | "personal-ai" | "firm-ai" | "application-assistant" | "plugin") {
+        head.headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("form-action 'none'"));
+    }
     head.headers.remove(header::CONTENT_LENGTH);
     Response::from_parts(head, body.into())
 }
@@ -408,6 +484,12 @@ mod tests {
             let (status, body) = get(&format!("/view/dark/{name}")).await;
             assert_eq!(status, StatusCode::OK);
             assert!(body.contains("class=\"app-rail\"") && body.contains("href=\"/view/dark/shell.css\""), "{name}");
+        }
+        for name in ["personal-ai", "firm-ai", "application-assistant", "application-research"] {
+            let (_, body) = get(&format!("/view/light/{name}")).await;
+            let body = body.split_once("<main ").unwrap().1.split_once("</main>").unwrap().0;
+            assert!(body.contains(r#"class="list-table"#), "{name}");
+            assert!(body.matches(r#"class="main-button"#).count() <= 1, "{name}");
         }
         let (_, sign) = get("/view/light/sign").await;
         assert!(sign.contains("id=\"sign-workspace\">"), "without its module the workspace must start open");

@@ -52,12 +52,13 @@ const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 pub enum AssistantMode {
     Disabled,
     Mock,
-    Loopback { client: Arc<OpenAiClient> },
+    Loopback { client: Arc<OpenAiClient>, model: String },
 }
 
 pub struct AssistantState {
     pub mode: AssistantMode,
     tokens: Mutex<HashMap<String, Binding>>,
+    pub(crate) test: Option<Arc<tokio::sync::Mutex<Box<dyn TestAccess>>>>,
 }
 
 #[derive(Clone)]
@@ -76,13 +77,36 @@ struct SourceNotice {
     skipped_pages: Vec<u64>,
 }
 
+// The runtime also accepts paths and URLs. Only display short model identifiers.
+fn display_name(model: &str) -> &str {
+    let (name, tag) = model.split_once(':').unwrap_or((model, ""));
+    if model.len() <= 96
+        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !name.starts_with("sk-")
+        && !model.contains("..")
+        && name.bytes().chain(tag.bytes()).all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        model
+    } else {
+        "Name hidden"
+    }
+}
+
 impl AssistantState {
+    pub(crate) fn label(&self) -> &str {
+        match &self.mode {
+            AssistantMode::Disabled => "Disabled",
+            AssistantMode::Mock => "Synthetic sample",
+            AssistantMode::Loopback { model, .. } => model,
+        }
+    }
+
     pub fn disabled() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Disabled, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self { mode: AssistantMode::Disabled, test: None, tokens: Mutex::new(HashMap::new()) })
     }
 
     pub fn mock() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Mock, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self { mode: AssistantMode::Mock, test: None, tokens: Mutex::new(HashMap::new()) })
     }
 
     /// Loopback mode only for a literal loopback IP base URL with a
@@ -90,8 +114,16 @@ impl AssistantState {
     /// never at request time. The `OpenAiClient` re-validates the
     /// endpoint as a literal loopback IP over plain HTTP.
     pub fn loopback(base_url: &str, model: &str) -> Option<Arc<Self>> {
+        Self::configured(base_url, model, None)
+    }
+
+    pub fn configured(base_url: &str, model: &str, access: Option<Box<dyn TestAccess>>) -> Option<Arc<Self>> {
         let client = OpenAiClient::new(base_url, model, ClientConfig { read_timeout: MODEL_TIMEOUT, ..ClientConfig::default() }).ok()?;
-        Some(Arc::new(Self { mode: AssistantMode::Loopback { client: Arc::new(client) }, tokens: Mutex::new(HashMap::new()) }))
+        Some(Arc::new(Self {
+            mode: AssistantMode::Loopback { client: Arc::new(client), model: display_name(model).to_owned() },
+            test: access.map(|access| Arc::new(tokio::sync::Mutex::new(access))),
+            tokens: Mutex::new(HashMap::new()),
+        }))
     }
 }
 
@@ -211,15 +243,17 @@ async fn assistant_identity(state: &AppState, headers: &HeaderMap) -> Result<(St
 
 /// Real (loopback) runs require a verified `chat` module grant (ADR 0019),
 /// read from the Share plan snapshot. Fail closed on any error.
-async fn assistant_entitled(state: &AppState, assistant: &AssistantState, session: Secret) -> bool {
+pub(crate) async fn assistant_entitled(state: &AppState, assistant: &AssistantState, session: Secret) -> bool {
     if !matches!(assistant.mode, AssistantMode::Loopback { .. }) {
         return true;
     }
-    let Some(plan) = state.plan.clone() else { return false };
-    match tokio::task::spawn_blocking(move || plan.read(PlanProduct::Share, session)).await {
-        Ok(Ok(snapshot)) => snapshot.has_module(ModuleId::Chat),
-        _ => false,
-    }
+    chat_grant(state, session).await == Some(true)
+}
+
+pub(crate) async fn chat_grant(state: &AppState, session: Secret) -> Option<bool> {
+    let plan = state.plan.clone()?;
+    let snapshot = tokio::task::spawn_blocking(move || plan.read(PlanProduct::Share, session)).await.ok()?.ok()?;
+    Some(snapshot.has_module(ModuleId::Chat))
 }
 
 /// The checks both assistant endpoints start with. Returns the assistant and the signed-in user ID.
@@ -320,7 +354,7 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
             "workflow_version": 1,
             "preflight_token": token,
             "policy_revision": POLICY_REVISION,
-            "model_label": "glimmer-multi (firm server)",
+            "model_label": assistant.label(),
             "processing_host_label": "Firm processing host",
             "limits": {"max_sources": linchpin_assistant::MAX_SOURCES, "max_question_chars": linchpin_assistant::MAX_QUESTION_CHARS},
             "sources": sources,
@@ -384,7 +418,7 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         AssistantMode::Disabled => reason_response("not_entitled"),
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
         // The model call blocks for up to its read timeout, so it must not hold a server thread.
-        AssistantMode::Loopback { client } => {
+        AssistantMode::Loopback { client, .. } => {
             let (client, question) = (client.clone(), question.to_owned());
             tokio::task::spawn_blocking(move || loopback_run(&client, &question, &resolved, &binding))
                 .await
@@ -503,5 +537,106 @@ fn loopback_run(client: &Arc<OpenAiClient>, question: &str, sources: &[Source], 
             out.push_str(&sse_event("error", json!({"reason": err.reason()})));
             sse(&out)
         }
+    }
+}
+
+use linchpin_auth_client::{
+    admission::{AiAdmission, Phase},
+    session_bridge::SessionBridge,
+};
+
+pub trait TestAccess: Send + Sync {
+    fn management_actor(&self, subject: &Secret, phase: Phase, op: linchpin_auth_client::admission::AiOperation) -> Option<String>;
+    fn delegate(&self, session: Secret) -> Option<Secret>;
+    fn actor(&self, subject: &Secret, phase: Phase) -> Option<String>;
+}
+pub struct ModelAccess {
+    pub bridge: SessionBridge,
+    pub admission: AiAdmission,
+}
+impl TestAccess for ModelAccess {
+    fn management_actor(&self, subject: &Secret, phase: Phase, op: linchpin_auth_client::admission::AiOperation) -> Option<String> {
+        self.admission.check_management(subject, phase, op).ok()
+    }
+    fn delegate(&self, session: Secret) -> Option<Secret> {
+        self.bridge.exchange(session).ok().map(|d| d.token)
+    }
+    fn actor(&self, subject: &Secret, phase: Phase) -> Option<String> {
+        self.admission.check_test(subject, phase).ok()
+    }
+}
+
+pub(crate) enum TestResult {
+    Answered,
+    Busy,
+    Retry,
+    Denied,
+    Unreachable,
+    Timeout,
+    Invalid,
+    TooLarge,
+}
+
+impl AssistantState {
+    pub(crate) async fn test_model(&self, session: Secret, user: String) -> TestResult {
+        use TestResult::*;
+        let (AssistantMode::Loopback { client, .. }, Some(lock)) = (&self.mode, &self.test) else { return Denied };
+        let Ok(guard) = lock.clone().try_lock_owned() else { return Busy };
+        let access = Arc::new(guard);
+        let check = access.clone();
+        let actor = user.clone();
+        let admission = tokio::task::spawn_blocking(move || {
+            let subject = check.delegate(session).ok_or(Retry)?;
+            if check.actor(&subject, Phase::Admission).as_ref() != Some(&actor) {
+                return Err(Denied);
+            }
+            Ok(subject)
+        })
+        .await
+        .unwrap_or(Err(Denied));
+        let subject = match admission {
+            Ok(token) => Arc::new(token),
+            Err(reason) => return reason,
+        };
+        let (check, token, actor, client) = (access.clone(), subject.clone(), user.clone(), client.clone());
+        // A slow stream can outlive the page deadline. Keep the slot until the worker exits.
+        let deadline = std::time::Instant::now() + MODEL_TIMEOUT;
+        let worker = tokio::task::spawn_blocking(move || {
+            use linchpin_guard::{Decision, FailMode, GuardRequest, Message as GuardMessage, Role};
+            const PROMPT: &str = "Reply with the word ready.";
+            let pipeline = Pipeline::builder().build();
+            let (decision, request) = pipeline.run(GuardRequest::new("ai-test", vec![GuardMessage::new(Role::User, PROMPT.to_owned())]));
+            if pipeline.fail_mode() == FailMode::FailOpen
+                || !matches!(decision, Decision::Allow)
+                || !matches!(request.messages.as_slice(), [m] if m.role == Role::User && m.text == PROMPT)
+                || check.actor(&token, Phase::Effect).as_ref() != Some(&actor)
+            {
+                return Denied;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Timeout;
+            }
+            let mut sink =
+                |_: &str| if std::time::Instant::now() >= deadline { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) };
+            match client.complete(&[Message::User(PROMPT.to_owned())], &mut sink) {
+                Ok(text) if !text.trim().is_empty() => Answered,
+                Ok(_) => Invalid,
+                Err(e) => match e.kind {
+                    LlmProviderErrorKind::Unavailable => Unreachable,
+                    LlmProviderErrorKind::Timeout => Timeout,
+                    LlmProviderErrorKind::TooLarge => TooLarge,
+                    LlmProviderErrorKind::BadResponse => Invalid,
+                    LlmProviderErrorKind::Cancelled => Timeout,
+                },
+            }
+        });
+        let outcome = match tokio::time::timeout_at(deadline.into(), worker).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => return Denied,
+            Err(_) => Timeout,
+        };
+        tokio::task::spawn_blocking(move || if access.actor(&subject, Phase::Disclosure).as_ref() == Some(&user) { outcome } else { Denied })
+            .await
+            .unwrap_or(Denied)
     }
 }

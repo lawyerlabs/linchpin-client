@@ -281,12 +281,43 @@ pub fn load_or_create_key(path: &Path, state_dir: &Path) -> Result<Zeroizing<[u8
     read_key(path)
 }
 
+/// Loads a tagged key or atomically upgrades an existing untagged key. An older reader
+/// refuses the longer format. Call while holding the state-dir lock.
+pub fn load_or_upgrade_tagged_key(path: &Path, state_dir: &Path, tag: u8) -> Result<Zeroizing<[u8; KEY_LEN]>, StoreError> {
+    match read_key_sized::<{ KEY_LEN + 1 }>(path) {
+        Ok(tagged) if tagged[0] == tag => {
+            // A previous opener may have stopped after rename but before directory sync.
+            sync_dir(state_dir)?;
+            let mut key = Zeroizing::new([0; KEY_LEN]);
+            key.copy_from_slice(&tagged[1..]);
+            Ok(key)
+        }
+        Ok(_) => Err(StoreError::BadKey("unsupported format")),
+        Err(StoreError::BadKey(_) | StoreError::NotFound) => {
+            let key = load_or_create_key(path, state_dir)?;
+            let mut tagged = Zeroizing::new([tag; KEY_LEN + 1]);
+            tagged[1..].copy_from_slice(key.as_ref());
+            atomic_write(state_dir, path, tagged.as_ref())?;
+            Ok(key)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn read_key(path: &Path) -> Result<Zeroizing<[u8; KEY_LEN]>, StoreError> {
+    read_key_sized(path)
+}
+
 /// Reads the key file. Uses `symlink_metadata` to refuse symlinks, opens the
 /// file, re-checks dev+ino to prevent TOCTOU, verifies regular file and 0600
-/// permissions, then reads exactly 32 bytes.
-fn read_key(path: &Path) -> Result<Zeroizing<[u8; KEY_LEN]>, StoreError> {
+/// permissions, then reads exactly the requested number of bytes.
+fn read_key_sized<const N: usize>(path: &Path) -> Result<Zeroizing<[u8; N]>, StoreError> {
     // symlink_metadata does not follow symlinks.
-    let pre_meta = std::fs::symlink_metadata(path).map_err(io)?;
+    let pre_meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(StoreError::NotFound),
+        Err(error) => return Err(io(error)),
+    };
     if !pre_meta.is_file() {
         return Err(StoreError::BadKey("not a regular file (symlink or other)"));
     }
@@ -310,11 +341,11 @@ fn read_key(path: &Path) -> Result<Zeroizing<[u8; KEY_LEN]>, StoreError> {
             return Err(StoreError::BadKey("not a regular file or permissions wider than 0600"));
         }
     }
-    if post_meta.len() != KEY_LEN as u64 {
-        return Err(StoreError::BadKey("must be 32 bytes"));
+    if post_meta.len() != N as u64 {
+        return Err(StoreError::BadKey(if N == KEY_LEN { "must be 32 bytes" } else { "wrong length" }));
     }
     // Read from the opened handle (not the path again).
-    let mut data = Zeroizing::new([0u8; KEY_LEN]);
+    let mut data = Zeroizing::new([0u8; N]);
     {
         let mut f = f;
         f.read_exact(data.as_mut()).map_err(io)?;

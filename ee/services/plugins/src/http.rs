@@ -7,7 +7,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use linchpin_plugin_contract::wire::{ErrorCode, Response as WireResponse, WireResult};
+use linchpin_plugin_contract::{
+    app::AppPlugin,
+    wire::{ErrorCode, Response as WireResponse, WireResult},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -15,19 +18,22 @@ use std::sync::Arc;
 pub fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/management/v1/receipt", get(receipt_access).put(install_receipt))
-        .route("/management/v1/apps/draft/receipt", get(draft_receipt_access).put(install_draft_receipt))
-        .route("/service/v1/apps/draft/access", post(draft_access))
+        .route("/management/v1/apps/{app}/receipt", get(app_receipt_access).put(install_app_receipt))
+        .route("/service/v1/apps/{app}/access", post(app_access))
+        .route("/service/v1/apps/{app}/staff", post(app_staff))
         .route("/management/v1/packages", get(inventory).post(upload))
         .route("/management/v1/packages/{package}/{digest}", get(package_detail))
         .route("/management/v1/packages/{package}/access", get(access_list))
         .route("/management/v1/audit", get(audit_list))
-        .route("/management/v1/packages/{package}/{digest}/approval", put(approve))
+        .route("/management/v1/packages/{package}/{digest}/approval", put(approve).delete(revoke))
         .route("/management/v1/packages/{package}/{digest}/enable", post(enable))
         .route("/management/v1/packages/{package}/disable", post(disable))
         .route("/management/v1/packages/{package}/uninstall", post(uninstall))
         .route("/management/v1/packages/{package}/access/{staff}", put(access))
+        .route("/management/v1/packages/{package}/publishers/{staff}", put(publisher))
         .route("/management/v1/packages/{package}/keys", get(key_status))
         .route("/management/v1/packages/{package}/keys/{secret}", put(set_key).delete(delete_key))
+        .route("/staff/v1/apps/assistant", get(assistant_access))
         .route("/staff/v1/plugins", get(list))
         .route("/staff/v1/plugins/{package}", get(view))
         .route("/staff/v1/plugins/{package}/actions/{action}/confirm", post(confirm))
@@ -103,8 +109,13 @@ async fn receipt_access(State(service): State<Arc<Service>>, headers: HeaderMap)
     response(move || service.receipt_access(&bearer(&headers)?).map(|()| change())).await
 }
 
-async fn draft_receipt_access(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
-    response(move || service.draft_receipt_access(&bearer(&headers)?).map(|()| change())).await
+/// The app that an address names.
+fn named(app: &str) -> Outcome<AppPlugin> {
+    AppPlugin::ALL.into_iter().find(|known| known.name() == app).ok_or(Failure::NotFound)
+}
+
+async fn app_receipt_access(State(service): State<Arc<Service>>, Path(app): Path<String>, headers: HeaderMap) -> Response {
+    response(move || service.app_receipt_access(&bearer(&headers)?, named(&app)?).map(|()| change())).await
 }
 
 async fn install_receipt(State(service): State<Arc<Service>>, req: Request) -> Response {
@@ -113,30 +124,28 @@ async fn install_receipt(State(service): State<Arc<Service>>, req: Request) -> R
     response(move || service.install_receipt(&bearer(&parts.headers)?, data).map(|()| change())).await
 }
 
-async fn install_draft_receipt(State(service): State<Arc<Service>>, req: Request) -> Response {
+async fn install_app_receipt(State(service): State<Arc<Service>>, Path(app): Path<String>, req: Request) -> Response {
     let (parts, stream) = req.into_parts();
     let data = body(&parts.headers, stream).await;
-    response(move || service.install_draft_receipt(&bearer(&parts.headers)?, data).map(|()| change())).await
+    response(move || service.install_app_receipt(&bearer(&parts.headers)?, named(&app)?, data).map(|()| change())).await
 }
 
-async fn draft_access(State(service): State<Arc<Service>>, req: Request) -> Response {
+/// The credential of an app's own service: 64 lower-hex characters.
+fn app_credential(headers: &HeaderMap) -> Outcome<[u8; 32]> {
+    let raw = bearer(headers)?;
+    let mut credential = [0u8; 32];
+    for (i, byte) in credential.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).map_err(|_| Failure::Denied)?;
+    }
+    Ok(credential)
+}
+
+async fn app_access(State(service): State<Arc<Service>>, Path(app): Path<String>, req: Request) -> Response {
     let (parts, stream) = req.into_parts();
-    // Authenticate the credential shape before the body is parsed.
-    let credential = match single_header(&parts.headers, header::AUTHORIZATION)
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .filter(|t| t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
-    {
-        Some(raw) => {
-            let mut credential = [0u8; 32];
-            for (i, byte) in credential.iter_mut().enumerate() {
-                match u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16) {
-                    Ok(b) => *byte = b,
-                    Err(_) => return failure(Failure::Denied),
-                }
-            }
-            credential
-        }
-        None => return failure(Failure::Denied),
+    // Check the form of the credential before the body is read.
+    let credential = match app_credential(&parts.headers) {
+        Ok(credential) => credential,
+        Err(error) => return failure(error),
     };
     let data = body(&parts.headers, stream).await;
     response(move || {
@@ -149,9 +158,20 @@ async fn draft_access(State(service): State<Arc<Service>>, req: Request) -> Resp
         if access.staff.len() != 32 || !access.staff.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(Failure::Invalid);
         }
-        service.draft_access(&credential, &access.staff).map(|result| reply(200, result))
+        service
+            .app_access(
+                named(&app)?,
+                &credential,
+                &access.staff,
+                single_header(&parts.headers, HeaderName::from_static("x-linchpin-draft-templates")) == Some("1"),
+            )
+            .map(|result| reply(200, result))
     })
     .await
+}
+
+async fn app_staff(State(service): State<Arc<Service>>, Path(app): Path<String>, headers: HeaderMap) -> Response {
+    response(move || service.app_staff(named(&app)?, &app_credential(&headers)?).map(|result| reply(200, result))).await
 }
 
 async fn inventory(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
@@ -180,6 +200,10 @@ async fn approve(State(service): State<Arc<Service>>, Path((package, digest)): P
     let (parts, stream) = req.into_parts();
     let data = body(&parts.headers, stream).await;
     response(move || service.approve(&bearer(&parts.headers)?, &package, &digest, &data?).map(|()| change())).await
+}
+
+async fn revoke(State(service): State<Arc<Service>>, Path((package, digest)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    response(move || service.revoke(&bearer(&headers)?, &package, &digest).map(|()| change())).await
 }
 
 async fn enable(State(service): State<Arc<Service>>, Path((package, digest)): Path<(String, String)>, headers: HeaderMap) -> Response {
@@ -211,6 +235,17 @@ async fn access(State(service): State<Arc<Service>>, Path((package, staff)): Pat
     .await
 }
 
+async fn publisher(State(service): State<Arc<Service>>, Path((package, staff)): Path<(String, String)>, req: Request) -> Response {
+    let (parts, stream) = req.into_parts();
+    let data = body(&parts.headers, stream).await;
+    response(move || {
+        let actor = bearer(&parts.headers)?;
+        let access: Access = serde_json::from_slice(&data?).map_err(|_| Failure::Invalid)?;
+        service.publisher(&actor, &package, &staff, access.allow).map(|()| change())
+    })
+    .await
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyValue {
@@ -234,6 +269,10 @@ async fn set_key(State(service): State<Arc<Service>>, Path((package, secret)): P
 
 async fn delete_key(State(service): State<Arc<Service>>, Path((package, secret)): Path<(String, String)>, headers: HeaderMap) -> Response {
     response(move || service.delete_key(&bearer(&headers)?, &package, &secret).map(|()| change())).await
+}
+
+async fn assistant_access(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {
+    response(move || service.assistant_access(&bearer(&headers)?).map(|()| change())).await
 }
 
 async fn list(State(service): State<Arc<Service>>, headers: HeaderMap) -> Response {

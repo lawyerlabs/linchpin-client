@@ -28,6 +28,17 @@ CREATE TABLE IF NOT EXISTS access_grants (
     staff TEXT NOT NULL,
     PRIMARY KEY (package, staff)
 );
+-- Staff who may publish firm templates (Draft). Always a subset of access_grants.
+CREATE TABLE IF NOT EXISTS template_publishers (
+    package TEXT NOT NULL REFERENCES installs (package),
+    staff TEXT NOT NULL,
+    PRIMARY KEY (package, staff)
+);
+-- The database also clears the grant when an older service revokes access.
+CREATE TRIGGER IF NOT EXISTS revoke_template_publisher AFTER DELETE ON access_grants
+BEGIN
+    DELETE FROM template_publishers WHERE package = OLD.package AND staff = OLD.staff;
+END;
 CREATE TABLE IF NOT EXISTS audit_events (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,

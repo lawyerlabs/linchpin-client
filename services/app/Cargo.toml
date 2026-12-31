@@ -24,11 +24,16 @@ name = "catalog"
 required-features = ["catalog"]
 
 [dependencies]
+linchpin-mcp-client.workspace = true
+linchpin-mcp-http-transport.workspace = true
+linchpin-chat.workspace = true
+linchpin-html.workspace = true
 linchpin-stt = { workspace = true, features = ["candle", "webm"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 linchpin-auth-client = { path = "../../crates/auth-client" }
 linchpin-sendmail = { path = "../../crates/sendmail" }
 linchpin-share-workflow = { path = "../../crates/share-workflow" }
+linchpin-app-package = { path = "../../crates/app-package" }
 linchpin-assistant = { path = "../../ee/crates/assistant" }
 linchpin-draft-contract = { path = "../../ee/crates/draft-contract" }
 linchpin-guard = { workspace = true }
@@ -42,7 +47,7 @@ linchpin-llm = { workspace = true }
 linchpin-llm-openai = { workspace = true }
 url = "2.5"
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "form", "query", "json", "multipart"] }
 chrono = { workspace = true, features = ["serde"] }
 log = { workspace = true }
 serde = { workspace = true }

@@ -18,8 +18,10 @@ const PROJECT: &str = r#"{"name": "test-stack", "services": {
   "draft": {"image": "@DRAFT@", "command": ["/instance/config/draft.json"], "mem_limit": "2147483648", "volumes": [
     {"type": "bind", "source": "@STACK@/draft-config", "target": "/instance/config", "read_only": true},
     {"type": "bind", "source": "@STACK@/draft-state", "target": "/instance/state"}]},
-  "canlii": {"image": "@CANLII@", "volumes": [{"type": "volume", "source": "canlii-key", "target": "/run/plugin-keys", "read_only": true}]}
-}, "x-auth": {"image": "@AUTH@"}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
+  "canlii": {"image": "@CANLII@", "volumes": [{"type": "volume", "source": "canlii-key", "target": "/run/plugin-keys", "read_only": true}]},
+  "app-gate": {"image": "nginx@DIGEST@", "environment": {"ASSISTANT_ADDRESS": "10.197.7.53", "TIME_ADDRESS": "10.197.7.55"}}
+}, "networks": {"finance": {"name": "test-stack_finance", "internal": true, "driver_opts": {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}, "ipam": {"config": [{"subnet": "10.197.7.48/28"}]}}},
+  "x-auth": {"image": "@AUTH@"}, "volumes": {"canlii-key": {"name": "test-stack_canlii-key",
   "driver_opts": {"device": "tmpfs", "o": "size=1m,mode=0700", "type": "tmpfs"}}}}"#;
 
 const KEYS: &str = r#"{"database": "/instance/state/plugins.db", "receipt_file": "/instance/state/receipt/module.lm1",
@@ -34,13 +36,13 @@ impl ImageEngine for Images {
     }
 }
 
-struct Fixture {
-    folder: tempfile::TempDir,
-    stack: Stack,
+pub(super) struct Fixture {
+    pub(super) folder: tempfile::TempDir,
+    pub(super) stack: Stack,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path();
         for name in
@@ -60,27 +62,41 @@ impl Fixture {
         fs::write(root.join("plugins-state/receipt/module.lm1"), "receipt").unwrap();
         fs::write(root.join("plugins-vault-key/plugin-vault.key"), "vault key").unwrap();
         let docker = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-docker.sh");
-        let stack = Stack::with(root, &docker, verify_synthetic).unwrap();
+        let stack = Stack::with(root, &docker, verify_synthetic, apps::tests::verify).unwrap();
         Self { folder, stack }
     }
 
     /// Release 1 is installed and runs.
-    fn installed() -> Self {
-        let fixture = Self::new();
+    pub(super) fn installed() -> Self {
+        let fixture = Self::with_backup();
         assert_eq!(fixture.install(1), Ok(()));
         fixture.write("fake.log", "");
         fixture
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    fn with_backup() -> Self {
+        let fixture = Self::new();
+        let project = fixture.read("fake.project.json");
+        fixture.write(
+            "fake.project.json",
+            &project.replace(
+                r#"  "app-gate": {"#,
+                r#"  "backup": {"image": "@BACKUP@"}, "restore": {"image": "@BACKUP@"},
+  "app-gate": {"#,
+            ),
+        );
+        fixture
+    }
+
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.folder.path().join(name)
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub(super) fn write(&self, name: &str, text: &str) {
         fs::write(self.path(name), text).unwrap();
     }
 
-    fn read(&self, name: &str) -> String {
+    pub(super) fn read(&self, name: &str) -> String {
         fs::read_to_string(self.path(name)).unwrap_or_default()
     }
 
@@ -94,7 +110,7 @@ impl Fixture {
         self.stack.install(&self.release(revision), &format!("release-{revision}"), &mut Images(true))
     }
 
-    fn update(&self, revision: u64) -> Result<Updated, Error> {
+    pub(super) fn update(&self, revision: u64) -> Result<Updated, Error> {
         self.stack.update(&self.release(revision), &format!("release-{revision}"), &mut Images(true))
     }
 
@@ -167,9 +183,28 @@ fn an_update_keeps_the_data_and_deletes_the_copy() {
     assert!(!fixture.copy_exists());
     let log = fixture.read("fake.log");
     let step = |name: &str| log.find(name).unwrap();
-    assert!(step(" stop\n") < step("copy save") && step("copy save") < step("\nup "));
+    assert!(step(" stop\n") < step("run --rm --name linchpin-stack-backup-") && step("run --rm --name linchpin-stack-backup-") < step("copy save"));
+    assert!(step("copy save") < step("\nup "));
     assert_eq!(fixture.update(2), Err(Error::Release));
     assert_eq!(fixture.update(1), Err(Error::Release));
+}
+
+#[test]
+fn an_update_requires_a_verified_encrypted_backup_before_changing_the_release() {
+    let fixture = Fixture::installed();
+    fixture.write("fake.fail", "backup\n");
+    assert_eq!(fixture.update(2), Err(Error::Backup));
+    fixture.assert_in_service(1);
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert!(!fixture.copy_exists());
+
+    let project = fixture.read("fake.project.json");
+    fixture.write("fake.fail", "");
+    fixture.write("fake.log", "");
+    fixture.write("fake.project.json", &project.replace(r#"  "backup": {"image": "@BACKUP@"}, "#, ""));
+    assert_eq!(fixture.update(2), Err(Error::Stack("it has no signed encrypted backup service")));
+    assert!(!fixture.read("fake.log").contains(" stop\n"));
+    fixture.assert_in_service(1);
 }
 
 #[test]
@@ -296,6 +331,12 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
         fixture.write("plugins-config/plugins.json", &KEYS.replace(from, to));
         refused(&fixture, Error::Stack(reason), true);
     }
+    for app in ["finance", "time", "assistant"] {
+        let mut settings: serde_json::Value = serde_json::from_str(KEYS).unwrap();
+        settings[app] = serde_json::json!({"receipt_file": "/instance/vault-key/receipt.lm1"});
+        fixture.write("plugins-config/plugins.json", &settings.to_string());
+        refused(&fixture, Error::Stack("a plugin receipt is not in the data that an update copies"), true);
+    }
     fixture.write("plugins-config/plugins.json", KEYS);
     fs::create_dir(fixture.path("plugins-state/vault")).unwrap();
     fs::create_dir(fixture.path("auth-state/vault")).unwrap();
@@ -361,7 +402,7 @@ fn an_update_does_not_stop_the_services_before_all_checks_pass() {
     let release = fixture.stack.installed().unwrap().unwrap();
     let live = Data { project: String::new(), folders: Vec::new() };
     fs::create_dir(fixture.path("data")).unwrap();
-    assert!(fixture.stack.copy(DISCARD, &live, super::image(&release, "auth").unwrap()).is_err() && fixture.path("data").exists());
+    assert!(fixture.stack.copy(DISCARD, &live, super::image(&release, "auth").unwrap(), Place::Release).is_err() && fixture.path("data").exists());
     fs::remove_file(fixture.path(".release/rollback")).unwrap();
     // A Docker volume must be in memory, and only the CanLII key can be in it.
     let folder = "the data of a service is not in a folder";
@@ -535,7 +576,7 @@ fn draft_data_must_be_in_the_copied_folder() {
 
 #[test]
 fn a_rollback_restores_the_mail_setting() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_backup();
     let project = fixture.read("fake.project.json");
     let state = r#"{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}"#;
     let mail = r#"{"type": "bind", "source": "@STACK@/mail-config", "target": "/instance/mail"}"#;
@@ -567,7 +608,7 @@ fn with_share(project: &str) -> String {
 
 #[test]
 fn share_is_installed_and_rolled_back_with_its_data() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_backup();
     fs::create_dir(fixture.path("share-config")).unwrap();
     fs::create_dir_all(fixture.path("share-state/blobs")).unwrap();
     fixture.write("share-state/share.sqlite", "shares");
@@ -726,7 +767,7 @@ fn a_start_gives_the_signed_images_to_compose_directly() {
 
 #[test]
 fn each_compose_command_gets_the_images_of_its_release() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_backup();
     assert_eq!(fixture.install(1), Ok(()));
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
     fixture.make_bad(3);
@@ -975,7 +1016,7 @@ fn a_command_that_does_not_end_keeps_the_lock_and_stops_all_later_steps() {
     fixture.stack.stuck.set(true);
     assert!(fixture.stack.stop_services(&release).is_err());
     drop(lock);
-    let other = Stack::with(fixture.folder.path(), &fixture.stack.docker, verify_synthetic).unwrap();
+    let other = Stack::with(fixture.folder.path(), &fixture.stack.docker, verify_synthetic, apps::tests::verify).unwrap();
     assert_eq!(other.stop(), Err(Error::Busy));
     assert!(!fixture.read("fake.log").contains("stop"));
 }

@@ -5,11 +5,13 @@
 //! in to the same browser gets nothing from an open tab.
 
 use super::super::plugin_pages::Client;
+use super::super::research::{self as shared, Scope};
 use super::super::ui::{Button, ENTER};
 use super::super::{AppState, AuthError, api_error, exact_origin, host_ok, html_escape, media_type_is, misdirected, page, session_cookie};
 use super::case::{self, CaseForm, CaseTab, Reach};
 use super::form::{self, Entered, Step, View};
 use super::research::{self, Source, sources};
+use super::templates;
 use super::{Draft, EXPIRED, Fail, Page, Staff, Stop, access, call, call_raw, delegate, hidden, titled, valid_id, when};
 use crate::draft::DraftState;
 use crate::firm_settings::FirmSettingsStore;
@@ -38,6 +40,7 @@ const PERSON: &str = "x-linchpin-person";
 #[derive(Deserialize)]
 pub(super) struct OpenDocument {
     pub document: Draft,
+    pub firm_template: Option<templates::DocumentTemplate>,
     /// The values that this document has of its case.
     pub proceeding: Values,
     details: Values,
@@ -56,6 +59,10 @@ struct OpenVersion {
 }
 
 impl OpenDocument {
+    pub(super) fn details(&self) -> &Values {
+        &self.details
+    }
+
     fn entered(&self) -> Entered {
         Entered { proceeding: self.proceeding.clone(), details: self.details.clone(), kept: self.kept.clone() }
     }
@@ -89,7 +96,7 @@ pub(super) async fn open(State(s): State<AppState>, headers: HeaderMap, Form(bod
 pub(super) async fn show(staff: &Staff, id: &str) -> Page {
     let (open, research) = tokio::join!(read(staff, id), research::offered(staff.plugins.as_ref()));
     let open = open?;
-    let panels = panels(staff.reach(), &open, !staff.active).await;
+    let panels = panels(staff.reach(), &staff.person, &open, !staff.active).await;
     Ok(editor_page(staff, &open, &panels, None, research))
 }
 
@@ -105,7 +112,7 @@ pub(super) async fn version(State(s): State<AppState>, headers: HeaderMap, Form(
     let staff = Staff::open(&s, &headers, true).await?;
     let open = with_version(&staff.draft, &staff.token, &body.id, Some(body.version)).await.map_err(|e| staff.fail(&e))?;
     let research = research::offered(staff.plugins.as_ref()).await;
-    let panels = panels(staff.reach(), &open, true).await;
+    let panels = panels(staff.reach(), &staff.person, &open, true).await;
     Ok(editor_page(&staff, &open, &panels, Some(body.version), research))
 }
 
@@ -116,6 +123,7 @@ async fn with_version(draft: &Arc<DraftState>, token: &str, id: &str, version: O
         let old: OpenVersion = call(draft, token, "documents/versions/read", &json!({"id": id, "version": version})).await?;
         open = OpenDocument {
             document: open.document,
+            firm_template: open.firm_template,
             proceeding: old.proceeding,
             details: old.details,
             kept: old.kept,
@@ -134,7 +142,11 @@ struct Panels {
 
 const NO_FIELDS: &str = "<p>This version of Linchpin does not have the fields of this document. You can still edit and download its text.</p>";
 
-async fn panels(reach: Reach<'_>, open: &OpenDocument, read_only: bool) -> Panels {
+async fn panels(reach: Reach<'_>, person: &str, open: &OpenDocument, read_only: bool) -> Panels {
+    if open.document.template.starts_with(templates::PREFIX) {
+        let (case, details) = templates::panels(reach.draft, reach.token, person, open, read_only).await;
+        return Panels { case: CaseTab { html: case, changed: String::new() }, details };
+    }
     let Some(document) = open.document.document(reach.draft) else {
         return Panels { case: CaseTab { html: NO_FIELDS.to_owned(), changed: String::new() }, details: NO_FIELDS.to_owned() };
     };
@@ -202,7 +214,7 @@ fn versions(versions: &[u64], saved: &[Option<String>], read_only: bool) -> Stri
     format!("<p>Linchpin keeps the last 20 versions. Automatic saves do not count.</p><ul class=\"draft-versions\">{rows}</ul>")
 }
 
-fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Option<u64>, research: bool) -> Response {
+fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Option<u64>, research: research::Placement) -> Response {
     let draft = &staff.draft;
     let document = &open.document;
     let read_only = !staff.active || version.is_some();
@@ -252,9 +264,14 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
             save_case = Button::soft("Save case").attr("data-draft-case", "save"),
         )
     };
+    let assistant_context = if version.is_none() {
+        super::super::assistant_plugin::draft_context_picker(&document.id, document.revision, &open.details)
+    } else {
+        String::new()
+    };
     let main = format!(
         "<div id=\"draft-editor\" data-person=\"{person}\" data-id=\"{id}\" data-revision=\"{revision}\" data-version=\"{number}\" data-read-only=\"{read_only}\" data-js=\"{js}\" data-wasm=\"{wasm}\">\
-         <form id=\"draft-word\" method=\"post\" action=\"/app/draft/download\">{id_field}{revision_field}{name_field}</form>\
+         {assistant_form}<form id=\"draft-word\" method=\"post\" action=\"/app/draft/download\">{id_field}{revision_field}{name_field}</form>\
          <form id=\"draft-version\" method=\"post\" action=\"/app/draft/version\" target=\"_blank\">{id_field}</form>\
          <form id=\"draft-reopen\" method=\"post\" action=\"/app/draft/open\">{id_field}</form>\
          <form id=\"draft-other\" method=\"post\" action=\"/app/draft/open\"></form>\
@@ -288,9 +305,17 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
          <noscript><div class=\"message\" data-tone=\"warn\"><p>The editor needs JavaScript and WebAssembly. You can still download the Word file.</p></div></noscript>\
          <div id=\"draft-canvas\"><p id=\"draft-loading\">Loading the editor. The first time can take a minute.</p><canvas id=\"wordcraft_canvas\" data-host=\"page\"></canvas></div></section>\
          <section class=\"product-panel product-tools\" data-panel-name=\"Document tools\" data-short-name=\"To finish\" aria-label=\"Document tools\" data-product-tabs=\"draft-tools\"><h2>Document tools</h2>\
-         <details open data-product-tab><summary>To finish</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div></details>\
+         <details open data-product-tab><summary>To finish</summary><div id=\"draft-details\">{details}</div><div id=\"draft-sources\">{sources}</div>{assistant_context}</details>\
          <details data-product-tab><summary>Versions</summary><div id=\"draft-versions\">{versions}</div></details>{research}</section>\
          </div></form></div><script type=\"module\" src=\"/app/draft/page.js\"></script>",
+        assistant_form = if assistant_context.is_empty() {
+            String::new()
+        } else {
+            format!(
+                r#"<form id="draft-assistant-field" method="post" action="{}" target="assistant-panel"></form>"#,
+                super::super::assistant_plugin::DRAFT_CONTEXT
+            )
+        },
         person = person_tag(&staff.person),
         id = html_escape(&document.id),
         revision = document.revision,
@@ -306,7 +331,7 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
         changed = panels.case.changed,
         details = panels.details,
         sources = sources(&open.sources),
-        research = if research && staff.active { research::TAB } else { "" },
+        research = if research == research::Placement::Legacy && staff.active { research::TAB } else { "" },
         versions = versions(&document.versions, &document.saved, read_only),
         case_name = html_escape(case_name(document)),
         kind = html_escape(&kind),
@@ -316,7 +341,11 @@ fn editor_page(staff: &Staff, open: &OpenDocument, panels: &Panels, version: Opt
         save_my_text_as_a_new_docume = Button::soft("Save my text as a new document").id("draft-copy"),
         open_the_newer_version_and_l = Button::danger("Open the newer version and lose my changes").id("draft-newer")
     );
-    page(StatusCode::OK, "Draft", "draft-item", &staff.shell, &main)
+    let mut shell = staff.shell.clone();
+    if research == research::Placement::Shared {
+        shell.app_tools.push(super::super::RESEARCH_TOOL);
+    }
+    page(StatusCode::OK, "Draft", "draft-item", &shell, &main)
 }
 
 // ── files ────────────────────────────────────────────────────────────────────
@@ -414,7 +443,7 @@ pub(super) async fn download(State(s): State<AppState>, headers: HeaderMap, Form
 }
 
 /// A name that Windows, macOS and Linux accept, without a file type.
-fn file_name(title: &str) -> String {
+pub(super) fn file_name(title: &str) -> String {
     const CHARS: usize = 120;
     let safe: String = title.chars().map(|c| if c.is_alphanumeric() || " -_.,()'&".contains(c) { c } else { ' ' }).collect();
     let short: String = safe.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(CHARS).collect();
@@ -422,7 +451,7 @@ fn file_name(title: &str) -> String {
     if short.is_empty() { "Document".to_owned() } else { short.to_owned() }
 }
 
-fn disposition(name: &str) -> String {
+pub(super) fn disposition(name: &str) -> String {
     let plain: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || " -_.,()'&".contains(c) { c } else { '_' }).collect();
     let mut full = String::new();
     for byte in name.bytes() {
@@ -433,21 +462,21 @@ fn disposition(name: &str) -> String {
 
 // ── calls of the script ──────────────────────────────────────────────────────
 
-fn answer(status: StatusCode, body: &Value) -> Response {
+pub(super) fn answer(status: StatusCode, body: &Value) -> Response {
     let headers = [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")];
     (status, headers, body.to_string()).into_response()
 }
 
-fn failed(draft: &DraftState, document: Option<&Document>, fail: &Fail) -> Response {
+pub(super) fn failed(draft: &DraftState, document: Option<&Document>, fail: &Fail) -> Response {
     let (status, words) = fail.explain(draft, document);
     answer(status, &json!({"error": fail.code(), "message": words}))
 }
 
 /// An admitted call.
-struct Call {
-    draft: Arc<DraftState>,
-    token: String,
-    person: String,
+pub(super) struct Call {
+    pub draft: Arc<DraftState>,
+    pub token: String,
+    pub person: String,
     plugins: Option<Client>,
     settings: Option<Arc<FirmSettingsStore>>,
 }
@@ -495,7 +524,7 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
     };
     // These calls need no change here. The service checks each field.
     let path = match name.as_str() {
-        "person" => return answer(StatusCode::OK, &json!({})),
+        "person" => return answer(StatusCode::OK, &json!({"tag": session_cookie(&headers).map(|session| super::super::session_tag(&session))})),
         "open" => return open_document(&caller, &body).await,
         "panels" => return update_panels(&caller, &body).await,
         "case" => return show_case(&caller, &body).await,
@@ -504,6 +533,7 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
         "save_case" => return save_case(&caller, &body).await,
         "keep" => "documents/keep-values",
         "save" => return save(&caller, body).await,
+        "citation" => return citation_access(&caller, &body).await,
         "research" | "research_run" => return research_call(&caller, name == "research_run", &body).await,
         "copy" => "documents/copy",
         "export" => "documents/export",
@@ -519,21 +549,60 @@ pub(super) async fn api(State(s): State<AppState>, Path(name): Path<String>, hea
     }
 }
 
+async fn citation_access(caller: &Call, body: &Bytes) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Check {
+        id: String,
+        package: String,
+        revision: String,
+    }
+    let Ok(check) = serde_json::from_slice::<Check>(body) else {
+        return api_error(StatusCode::BAD_REQUEST, "invalid_input");
+    };
+    let Some(plugins) = &caller.plugins else {
+        return api_error(StatusCode::FORBIDDEN, "not_authorized");
+    };
+    if !matches!(plugins.view(&check.package).await, Ok(view) if !view.setup_required && view.revision == check.revision && Scope::Draft.allows(&view))
+    {
+        return api_error(StatusCode::FORBIDDEN, "not_authorized");
+    }
+    if let Some(response) = research_refusal(caller).await {
+        return response;
+    }
+    match with_version(&caller.draft, &caller.token, &check.id, None).await {
+        Ok(open) if open.document.deleted_at.is_none() => answer(StatusCode::OK, &json!({"revision":open.document.revision})),
+        Ok(_) => api_error(StatusCode::FORBIDDEN, "not_authorized"),
+        Err(fail) => failed(&caller.draft, None, &fail),
+    }
+}
+
 /// Reads the research plugins, or sends the typed words to one of them.
 async fn research_call(caller: &Call, run: bool, body: &Bytes) -> Response {
     let Some(plugins) = &caller.plugins else { return api_error(StatusCode::NOT_FOUND, "not_found") };
-    // Only the Draft service knows who has access and if the licence is active.
-    match access(&caller.draft, &caller.token, &caller.person).await {
-        Ok(access) if access.licence_active => {}
-        Ok(_) => return answer(StatusCode::FORBIDDEN, &json!({"error": "licence_inactive", "message": EXPIRED})),
-        Err(fail) => return failed(&caller.draft, None, &fail),
+    if let Some(response) = research_refusal(caller).await {
+        return response;
     }
     if !run {
-        return answer(StatusCode::OK, &json!({"html": research::pane(plugins).await}));
+        return answer(StatusCode::OK, &json!({"html": shared::pane(plugins, Scope::Draft).await}));
     }
-    match serde_json::from_slice(body) {
-        Ok(search) => answer(StatusCode::OK, &research::search(plugins, &search).await),
-        Err(_) => api_error(StatusCode::BAD_REQUEST, "invalid_input"),
+    let Ok(search) = serde_json::from_slice(body) else { return api_error(StatusCode::BAD_REQUEST, "invalid_input") };
+    let result = shared::lookup(plugins, Scope::Draft, &search).await;
+    if result.is_ok()
+        && let Some(response) = research_refusal(caller).await
+    {
+        return response;
+    }
+    let reply = shared::response(result, research::insert);
+    answer(StatusCode::OK, &reply)
+}
+
+async fn research_refusal(caller: &Call) -> Option<Response> {
+    // Only the Draft service knows who has access and if the licence is active.
+    match access(&caller.draft, &caller.token, &caller.person).await {
+        Ok(access) if access.licence_active => None,
+        Ok(_) => Some(answer(StatusCode::FORBIDDEN, &json!({"error": "licence_inactive", "message": EXPIRED}))),
+        Err(fail) => Some(failed(&caller.draft, None, &fail)),
     }
 }
 
@@ -575,7 +644,7 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
         Err(fail) => return failed(draft, None, &fail),
     };
     let document = &open.document;
-    let panels = panels(caller.reach(), &open, wanted.read_only).await;
+    let panels = panels(caller.reach(), &caller.person, &open, wanted.read_only).await;
     answer(
         StatusCode::OK,
         &json!({
@@ -587,7 +656,7 @@ async fn open_document(caller: &Call, body: &Bytes) -> Response {
     )
 }
 
-const CONTROLS: [&str; 15] = [
+pub(super) const CONTROLS: [&str; 16] = [
     "id",
     "owner",
     "revision",
@@ -603,6 +672,7 @@ const CONTROLS: [&str; 15] = [
     "lawyer",
     "use_id",
     "use_revision",
+    "replace_edited",
 ];
 
 /// The submitted panels.
@@ -654,6 +724,9 @@ fn bad() -> Response {
 
 /// Shows the fields again after an answer changed, or after a button in a list.
 async fn update_panels(caller: &Call, body: &Bytes) -> Response {
+    if let Some((template, pairs)) = templates::template_of(body) {
+        return templates::update_panels(caller, &template, pairs).await;
+    }
     let contract = &caller.draft.contract;
     let Some(mut sent) = submitted(&caller.draft, body) else { return bad() };
     let template = &sent.document.template;
@@ -666,7 +739,7 @@ async fn update_panels(caller: &Call, body: &Bytes) -> Response {
         }
         Some("p.lawyer_name".to_owned())
     } else {
-        let Some(focus) = Step::parse(sent.control("do")).and_then(|step| both.step(&step, contract, Some(template))) else { return bad() };
+        let Some(focus) = Step::parse(sent.control("do")).and_then(|step| both.step(&step, contract, &template.fields)) else { return bad() };
         focus.or_else(|| Some(sent.control("focus").to_owned()).filter(|f| !f.is_empty()))
     };
     both.compact();
@@ -740,6 +813,9 @@ fn admitted<'a>(caller: &'a Call, body: &Bytes) -> Result<Sent<'a>, Box<Response
 }
 
 async fn apply(caller: &Call, body: &Bytes) -> Response {
+    if let Some((template, pairs)) = templates::template_of(body) {
+        return templates::apply(caller, &template, pairs).await;
+    }
     let sent = match admitted(caller, body) {
         Ok(sent) => sent,
         Err(response) => return *response,

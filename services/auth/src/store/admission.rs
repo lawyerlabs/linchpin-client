@@ -54,6 +54,8 @@ pub struct Operation {
     pub all_phases_user: bool,
     /// The target names the subject's own Auth user, required in every phase.
     pub owner: bool,
+    /// Only for administrators, also when the audience is for all staff.
+    pub admin: bool,
 }
 
 impl Operation {
@@ -65,6 +67,7 @@ impl Operation {
             target_user,
             all_phases_user,
             owner: false,
+            admin: false,
         }
     }
 
@@ -83,6 +86,12 @@ impl Operation {
         Self::new(name, &[Phase::Admission, Phase::Disclosure], target_types, true, true)
     }
 
+    /// Limits the operation to administrators.
+    fn admin_only(mut self) -> Self {
+        self.admin = true;
+        self
+    }
+
     /// A mutation: all three phases, no owner.
     pub fn mutation(name: &str, target_types: &[&str], target_user: bool) -> Self {
         Self::new(name, &[Phase::Admission, Phase::Effect, Phase::Disclosure], target_types, target_user, false)
@@ -91,6 +100,13 @@ impl Operation {
     /// A mutation requiring an owner in every phase including Admission.
     pub fn mutation_user_all(name: &str, target_types: &[&str]) -> Self {
         Self::new(name, &[Phase::Admission, Phase::Effect, Phase::Disclosure], target_types, true, true)
+    }
+
+    /// The target names the subject's own Auth user in every phase. A link to another member
+    /// never satisfies it.
+    fn own(mut self) -> Self {
+        self.owner = true;
+        self
     }
 }
 
@@ -177,8 +193,19 @@ impl Registry {
                     Operation::read_user_all("draft.proceeding.read", &["draft_proceeding"]),
                     Operation::read_user_all("draft.proceeding.list", &["draft_installation"]),
                     Operation::mutation_user_all("draft.proceeding.delete", &["draft_proceeding"]),
+                    // Firm templates have no owner, so each names the caller and a link gives nothing.
+                    // Draft checks who may publish.
+                    Operation::read_user_all("draft.template.list", &["draft_installation"]).own(),
+                    Operation::read_user_all("draft.template.read", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.create", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.publish", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.save", &["draft_template"]).own(),
+                    Operation::mutation_user_all("draft.template.delete", &["draft_template"]).own(),
                 ],
             )
+            .with_audience(REGISTER_STAFF_AUDIENCE, vec![Operation::read("register.matter.read", &["register_matter"])])
+            .with_audience(FINANCE_STAFF_AUDIENCE, app_operations("finance"))
+            .with_audience(TIME_STAFF_AUDIENCE, app_operations("time"))
             .with_audience(
                 AI_AUDIENCE,
                 vec![
@@ -225,6 +252,13 @@ pub const SHARE_STAFF_AUDIENCE: &str = "linchpin:share:staff";
 pub const SIGN_STAFF_AUDIENCE: &str = "linchpin:sign:staff";
 /// The audience of Draft staff operations.
 pub const DRAFT_STAFF_AUDIENCE: &str = "linchpin:draft:staff";
+/// The audience of Finance staff operations.
+pub const FINANCE_STAFF_AUDIENCE: &str = "linchpin:finance:staff";
+/// The audience for a staff read of an authorized Register matter.
+pub const REGISTER_STAFF_AUDIENCE: &str = "linchpin:register:staff";
+/// The audience of Time staff operations.
+pub const TIME_STAFF_AUDIENCE: &str = "linchpin:time:staff";
+
 /// The audience of AI management (administrator operations, ADR 0023 T3).
 pub const AI_AUDIENCE: &str = "linchpin:ai:management";
 /// The administrator audience for plugin management.
@@ -236,6 +270,25 @@ pub const MAX_LINKED_OWNERS: usize = 32;
 
 /// The audience linchpin-app exchanges a browser session for, to check it is live (ADR 0014).
 pub const LINCHPIN_APP_SESSION_AUDIENCE: &str = "linchpin:app:session";
+
+/// The audience of an app that draws its own pages.
+pub fn app_audience(app: &str) -> Option<&'static str> {
+    match app {
+        "finance" => Some(FINANCE_STAFF_AUDIENCE),
+        "time" => Some(TIME_STAFF_AUDIENCE),
+        _ => None,
+    }
+}
+
+/// The operations of an app that draws its own pages.
+fn app_operations(app: &str) -> Vec<Operation> {
+    let target = format!("{app}_installation");
+    vec![
+        Operation::read(&format!("{app}.use"), &[&target]),
+        // The app asks this to know whether the person is an administrator.
+        Operation::read(&format!("{app}.administer"), &[&target]).admin_only(),
+    ]
+}
 
 /// A delegated credential as issued. Debug never shows the token.
 pub struct Delegated {
@@ -361,6 +414,15 @@ pub fn is_installation_id(value: &str, prefix: &str) -> bool {
     value.strip_prefix(prefix).is_some_and(|rest| lower_hex(rest, 32))
 }
 
+fn register_target(value: &str) -> bool {
+    let Some((company, matter)) = value.split_once(':') else { return false };
+    let bytes = matter.as_bytes();
+    lower_hex(company, 32)
+        && bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, b)| if matches!(i, 8 | 13 | 18 | 23) { *b == b'-' } else { matches!(b, b'0'..=b'9' | b'a'..=b'f') })
+        && bytes.iter().any(|b| matches!(b, b'1'..=b'9' | b'a'..=b'f'))
+}
+
 fn plain_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_ID && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
 }
@@ -435,10 +497,19 @@ impl Store {
             |r| r.get(0),
         )?;
         if live >= DELEGATED_PER_SESSION_AUDIENCE {
-            if !matches!(audience, LINCHPIN_APP_SESSION_AUDIENCE | SHARE_STAFF_AUDIENCE | SIGN_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE) {
+            if !matches!(
+                audience,
+                LINCHPIN_APP_SESSION_AUDIENCE
+                    | SHARE_STAFF_AUDIENCE
+                    | SIGN_STAFF_AUDIENCE
+                    | PLUGINS_STAFF_AUDIENCE
+                    | FINANCE_STAFF_AUDIENCE
+                    | REGISTER_STAFF_AUDIENCE
+                    | TIME_STAFF_AUDIENCE
+            ) {
                 return Err(AuthError::RateLimited);
             }
-            // The app takes one new token for each page check and each Share, Sign or plugin request.
+            // The app takes one new token for each page check, each page of Finance or Time and each Share, Sign or plugin request.
             // One publication, signing request or lookup is several requests. A refusal here would
             // stop a person who works quickly, so the oldest tokens end early instead.
             tx.execute(
@@ -589,7 +660,9 @@ impl Store {
             let user_phase = operation.all_phases_user || matches!(request.phase, Phase::Effect | Phase::Disclosure);
             let shape_ok = operation.target_types.contains(&target.kind)
                 && plain_id(&target.id)
-                && (target.kind != "plan_installation" || target.id == bound_product);
+                && (!matches!(target.kind.as_str(), "plan_installation" | "finance_installation" | "time_installation")
+                    || target.id == bound_product)
+                && (bound_audience != REGISTER_STAFF_AUDIENCE || register_target(&target.id));
             let user_ok = if operation.owner {
                 target.auth_user_id.as_deref() == Some(subject.user_id.as_str())
             } else {
@@ -649,9 +722,18 @@ impl Store {
         }
         // Policy version 2: management audiences require an administrator;
         // staff audiences allow any active firm member.
-        let staff_audience =
-            matches!(bound_audience.as_str(), SIGN_STAFF_AUDIENCE | DRAFT_STAFF_AUDIENCE | SHARE_STAFF_AUDIENCE | PLUGINS_STAFF_AUDIENCE);
-        if !subject.is_admin && !staff_audience {
+        // An administrator operation of a staff audience also requires one.
+        let staff_audience = matches!(
+            bound_audience.as_str(),
+            SIGN_STAFF_AUDIENCE
+                | DRAFT_STAFF_AUDIENCE
+                | SHARE_STAFF_AUDIENCE
+                | PLUGINS_STAFF_AUDIENCE
+                | FINANCE_STAFF_AUDIENCE
+                | REGISTER_STAFF_AUDIENCE
+                | TIME_STAFF_AUDIENCE
+        );
+        if !subject.is_admin && (!staff_audience || operation.admin) {
             return deny(DenyReason::NotPermitted);
         }
         Ok(CheckOutcome::Decided(Box::new(decision(request, &installation, Ok((&subject.user_id, &subject.session_id)), millis))))
@@ -698,6 +780,22 @@ impl Store {
             return Err(AuthError::AdmissionUnavailable);
         }
         Ok(owners)
+    }
+
+    /// Read-only: the ID, display name and active state of everybody in the firm, for the
+    /// service of an app. It includes people who left, because the records of an app show names.
+    pub fn app_people(&self, audience: &str, service_token: &str, product_installation_id: &str) -> Result<Vec<(String, String, bool)>, AuthError> {
+        if !is_token(service_token) {
+            return Err(AuthError::InvalidRequest);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let binding = service_binding(&tx, service_token)?;
+        if binding != Some((audience.to_owned(), product_installation_id.to_owned())) {
+            return Err(AuthError::NotAuthorized);
+        }
+        let mut stmt = tx.prepare("SELECT id, display_name, active FROM users WHERE firm_id = ?1 ORDER BY display_name, id")?;
+        let rows = stmt.query_map(params![FIRM_KEY], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))?;
+        rows.collect::<Result<_, _>>().map_err(AuthError::from)
     }
 }
 

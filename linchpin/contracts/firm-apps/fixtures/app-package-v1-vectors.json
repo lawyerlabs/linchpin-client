@@ -1,0 +1,177 @@
+[
+ {
+  "name": "the register",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\":1,\"id\":\"linchpin.register\",\"version\":\"1.0.0\",\"revision\":2,\"state\":\"active\",\"host_contract\":1,\"module\":null,\"app\":null,\"requires\":[],\"connections\":[],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-register\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":512}},\"signature\":\"yFOh26HmJ+dX5epUD+SBLd+8DWtiavtZYhntOWfmsN5WnBEta98UIkcLWsKbtEf9Cr5H6MKPfQHt+scgM7kMBA==\"}",
+  "result": "good"
+ },
+ {
+  "name": "finance",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"62ScHAIcqTckmeBAFyP33NFgfNKWYZ4QmgjK4Kmnu8kNcPDxLiYbflhPq9TgnICXEF2V3TXklYAFSPONSlqZCQ==\"}",
+  "result": "good"
+ },
+ {
+  "name": "a withdrawn package verifies",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"withdrawn\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"xYDa+mLoD8rxmMFUdINF2kRwRjWCH3e4Cz4IKsOmTjZptAyn4QrD/830YScQHT9v1CsZKwE5D67KA9jY96wOCA==\"}",
+  "result": "good"
+ },
+ {
+  "name": "another host contract verifies",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":2,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"vZEWxk0WLmN/ppbtAXeZOa6OWD2Kh4Ywtw//DlYlXpbNON/ZqfgmXCtpY+M5QPnuye4pMIWahnjmxeXnh63uDw==\"}",
+  "result": "good"
+ },
+ {
+  "name": "another signature domain",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"CgD/Mur0uklwQo5OoLi2+UsGzLSDT8UerE4KJVA5Z9Gn/ObhsTlQ6CksLjSzCm/yBxYFroujaDe700eC2NN1BQ==\"}",
+  "result": "signature"
+ },
+ {
+  "name": "a changed value",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":8,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"62ScHAIcqTckmeBAFyP33NFgfNKWYZ4QmgjK4Kmnu8kNcPDxLiYbflhPq9TgnICXEF2V3TXklYAFSPONSlqZCQ==\"}",
+  "result": "signature"
+ },
+ {
+  "name": "an unknown key",
+  "envelope": "{\"key_id\":\"synthetic-other\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"62ScHAIcqTckmeBAFyP33NFgfNKWYZ4QmgjK4Kmnu8kNcPDxLiYbflhPq9TgnICXEF2V3TXklYAFSPONSlqZCQ==\"}",
+  "result": "key"
+ },
+ {
+  "name": "a second member",
+  "envelope": "{\"extra\":1,\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"62ScHAIcqTckmeBAFyP33NFgfNKWYZ4QmgjK4Kmnu8kNcPDxLiYbflhPq9TgnICXEF2V3TXklYAFSPONSlqZCQ==\"}",
+  "result": "envelope"
+ },
+ {
+  "name": "another schema",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\":2,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"inOSUWKoNSU5qQ450jC9/utk5vVl/zrGAdw55J+0OIcLMATRCcTCdO8/2R0xa6khrn4cNfjkmSgbb45+gHkJCg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "an unknown member",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\":1,\"privileged\":true,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"2jf4Un7OaUNu9jGB2qk24ik46OtD7PTTJPXnY2gg7gF8JMTC84dI9Vr7D8mRoFHmYxSCIHsIj6Benp5QqFsKBA==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a repeated member",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"revision\":8,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"gFQU5Nsb8OcJyDA7HWoNPrREpoHMdJET0SZL8UyvLPcasRSFekO7EE9g9ygxuulNoLVwGwfDqTuSxWjHQ5nLBg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "an absent member",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"1O9vtKzlO7ce0J6wTd1ZG8X47Wa35Q7zyYuHbFn90+mwie8tTdK2ibNcRYentFtJvdOQB1zmWT/tVoEAwg67Dg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "an unknown package",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.other\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"H6bPBxJf/JFCmSbyPAMu/crwLDsmzCossxtg/P0NClUKh8jyypfuly4tAC1otlmD6H184TVKq8on21VhCqwsAw==\"}",
+  "result": "package"
+ },
+ {
+  "name": "the module of another app",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"draft\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"irM0ZFUF5XGapUZBJXAKpU4onOPPtdDwRmBCAiCWkT6McOPpcaPYKSHcfEQDy7/NGZMWZOWEYWsqa1fGpClnBA==\"}",
+  "result": "package"
+ },
+ {
+  "name": "the register with a module",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\":1,\"id\":\"linchpin.register\",\"version\":\"1.0.0\",\"revision\":2,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":null,\"requires\":[],\"connections\":[],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-register\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":512}},\"signature\":\"Otl6oBR5M73npPjuBZiH7RDFJS/jRJiEUv5SIUuFbdQiUmg+9JUa7iYo9Xt46muoFjGNSV2GGDA8sAqbyZXMCg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "finance without an app manifest",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":null,\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"+PvVUgyz9Y88150a849ngPgLsAjyKjQjc10/08GrW/az+T4qqftlSwUfBH5e/2IaOt42a+Rf4wQoY2ixSD9yCg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a version that is not three numbers",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"IG+8JB5vD9oanX88ewvGAW1oF6EBXQ5/bh94uKSrCTG31q7Dq0oBPXGPHA2bCIhqECdLmvBZGVwTGIEbtTrzDg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "revision zero",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":0,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"Pu/3ehwWTrWiCgaGIBNBciyUuFZLI2iSxZvJ4eUxSoVbNLOZmJPos1K1LVJqlI7WU1K/ItMl+g/IwEqzrPjIDw==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a connection that is not permitted",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\":1,\"id\":\"linchpin.register\",\"version\":\"1.0.0\",\"revision\":2,\"state\":\"active\",\"host_contract\":1,\"module\":null,\"app\":null,\"requires\":[],\"connections\":[\"auth\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-register\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":512}},\"signature\":\"d4fpbFjAy5bAISnIlFIsySWk8HKqhEO5OV4muhdFoTxq7YtBjH5caARPToip8QafveKrqv9C5bB0rBCOJ1i5Dg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "an unknown connection",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"share\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"H9Fj7AHW6E/Ntu0CTQRXlVmmxq6wiG7vFY8KDwjRuuQy//nJ00TP3OgY3wPj6j28h3NUfVg6JN8LyuBuwQF+AQ==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a connection that is not named",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"yFxHOElOzPdlRfSICPKlvbTf+cbnAanZXSdNukGCc1hEbd36PbNZAeLUZKdTtpGsBDATLT0Cl8JG8AHdcch/CA==\"}",
+  "result": "package"
+ },
+ {
+  "name": "connections in another order",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"plugins\",\"auth\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"gtqLIVAyvsawXxWuCEnCla2dUsdcNaD1guxls/ba5SMdmUGeoLfhexCEkLOk5H4KR/dTeUT2XsCNgzdP/P4EDw==\"}",
+  "result": "package"
+ },
+ {
+  "name": "the register connection without the requirement",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"zJVAQYwIaqGAiyIRmUi86cRrpFY3keSSIn9lC9beLzO0kLkYjovc4u3BSv+FD+THnF0VCSVWjNQSh5rVhe1GCg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a requirement of itself",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.finance\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"sO335EvB5JUoapiwe0FuPG/TsA/0POsrI1WgSpaDZ2XN6oei9EfZDbr/afuwMJfeFI4uULHgM4esjL0Q947FAw==\"}",
+  "result": "package"
+ },
+ {
+  "name": "an image tag",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"finance:latest\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"xXJIpGKIGk7mFDpE2SFIBU8gdT4MgzoW5nD5xjd+oC+TvInZ2E7X3xzq/gZtVRKkTWh7ATaLg4mM49pQ5qMzDQ==\"}",
+  "result": "package"
+ },
+ {
+  "name": "an image digest with capital letters",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"iNwLuSoihIi+LfOE8zRgEbxDzH+GT1GiZh6QlDxpWhk2UZUkyehiuEhXXB6iD1KBB5v7h4CbfcLHgHim1pLQCA==\"}",
+  "result": "package"
+ },
+ {
+  "name": "an archive that is too large",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":2147483649},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"a/zqM44onhwOCfkMLCOdGOpxUZLwiXiYjTK2bxXHyrjnrLKR2AGSGit6GnjqqJWFzHuEgwuwjg2+sDvp6yjUBA==\"}",
+  "result": "package"
+ },
+ {
+  "name": "no command",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"RhZkR5Gjt4yPllV4kyAV0gDHRu5bZaSrcz/Je5P2o9Q4m5L6UocVuWM9CEiP4ZzsKmf+w8n1IwhbbwM6ntmOBw==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a relative program",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"+yV3pmM2uYV62z1AKdnERC3Nu//K7IgoRVhOYiB87bkZ+bP3/hqAUSBcZakbGRXVaF7CsGAp60NMEV78t4DeAw==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a variable in the command",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"$HOME\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"s+MyDv8Xr6Gnb4bZZosXU02Wt7P2z0w24dyb6kQSX9HPaMCBVs/3f31DQcfy3c3eSagbJ9UappEtrHD+wryZCg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a parent folder in the command",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"/instance/../etc\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"IBw+0FETb1ljMQS33h+c0RWGGT5pAi2zeO7li4zYB0Pz1lyO4mxx7JxiLloNfgKAuxpfEfu2B/GEe8XBlGuZBQ==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a folder with a path",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies/one\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"wB3ZP7GWqFurI6XW9c0YHq/AUdlynSYg18//Np61vtRFw9tsORxL9pxp2ZMbderH9GTxXt/eYpSuh9KxSY2SBg==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a host path",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"volumes\":[\"/:/host\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"i+N2/WrXAoQfy9AHwgKsLLFR+XwFj5JLI04EXmcYvfYT79/1u+hyiLtZBXIFadnydeP57GJ3WC2VAC4pHDR4BQ==\"}",
+  "result": "package"
+ },
+ {
+  "name": "a port",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"ports\":[\"8786:8786\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":1024}},\"signature\":\"VNrwfFPomVvmjpz/aMMj7fufPTSWwXU47kSNpXKOFw1TRllI5VtC7i5rl/9XW+jNB6sgF7WLnbCEoFIqxDtVAw==\"}",
+  "result": "package"
+ },
+ {
+  "name": "too much memory",
+  "envelope": "{\"key_id\":\"synthetic-b600306c\",\"package\":{\"schema\": 1,\"id\":\"linchpin.finance\",\"version\":\"1.2.0\",\"revision\":7,\"state\":\"active\",\"host_contract\":1,\"module\":\"finance\",\"app\":{\"manifest\":\"{\\\"schema\\\":2}\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"},\"requires\":[{\"id\":\"linchpin.register\",\"revision\":2}],\"connections\":[\"auth\",\"plugins\",\"register\"],\"service\":{\"image\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"archive\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":4096},\"command\":[\"/opt/linchpin/bin/linchpin-finance\",\"run\"],\"folders\":[\"companies\",\"snapshots\"],\"memory_mb\":8192}},\"signature\":\"TcPAd6kx6MTAddj/XLwQHIhniFOs8AaPyyxBCfiQDYE5M7i4t/zLiz5HQeCoBmUyIadGy4cKUwSyIPRrDgf6BA==\"}",
+  "result": "package"
+ }
+]

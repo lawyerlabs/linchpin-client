@@ -9,6 +9,7 @@ Sign, or adds or changes the mail settings.
 import base64
 import fcntl
 import getpass
+import hashlib
 import http.client
 import json
 import os
@@ -38,8 +39,14 @@ DRAFT = Path("/instance/draft")
 # A plugin backend reads the folder with its name, and its proxy the folder with "-tls". Both are parts of the
 # plugin configuration, so a backup has them. LegalX is optional: compose.legalx.yaml adds it to the stack.
 CANLII, LEGALX = "canlii", "legalx"
+# The settings and the data of the apps that a firm downloads separately, and their signed manifests.
+# Setup always prepares them. linchpin-stack adds an app later, and changes no setting of Linchpin.
+APPS, APP_PACKAGES = Path("/instance/apps"), Path("/instance/app-packages")
+# The staff app downloads an app to the first folder. The installer on this computer answers in the second one.
+APP_DOWNLOADS, APP_STATUS = Path("/instance/app-downloads"), Path("/instance/app-status")
 # The services write to these. Setup only makes them private.
-SERVICE_FOLDERS = tuple(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package"))
+SERVICE_FOLDERS = (*(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package")),
+                   APPS, APP_PACKAGES, APP_DOWNLOADS, APP_STATUS)
 # The signed Draft package of this image, and the folder where the plugin service reads it.
 SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
@@ -253,7 +260,7 @@ def ask_mail():
     """Ask for the mail server. Without one, the answer is an explicit email-off."""
     print("\nLinchpin emails sign-in codes and security notices. You can add email later.\n"
           "Until then, only a person with a passkey can sign in, new staff cannot sign in,\n"
-          "and a lost passkey cannot be replaced.")
+          "and email cannot be used to recover access.")
     if input("Set up email now? [y/N]: ").strip().lower() not in ("y", "yes"):
         return {"email": "disabled"}
     return ask_relay()
@@ -560,7 +567,7 @@ def identifiers():
     """This deployment's own identifiers. They never change after the first setup."""
     path = SETUP / "deployment.json"
     current = json.loads(path.read_text()) if path.is_file() else {}
-    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft")}
+    products = {f"{name}_installation_id": f"lps_{uuid.uuid4().hex}" for name in ("share", "sign", "plugins", "draft", "finance", "time", "ai")}
     # A stack from an earlier release does not have each product.
     wanted = {"deployment_id": str(uuid.uuid4()), **products, **current}
     if wanted != current:
@@ -682,29 +689,166 @@ def prepare_backend(name):
     if not token.is_file():
         write(token, os.urandom(32).hex().encode())
     renew_certificate(PLUGINS / f"{name}-tls", name, f"{name}-proxy")
+    return backend_settings(name)
+
+
+def backend_settings(name):
     return {"destination": f"https://{name}-proxy:8443/v2/action",
-            "credential_file": f"/instance/config/{name}/{token.name}",
+            "credential_file": f"/instance/config/{name}/token",
             "ca_file": "/instance/config/ca.pem"}
 
 
 def configure_legalx(wanted):
-    """Add the LegalX backend, or remove it after compose.legalx.yaml is gone. Keep the entry of an operator."""
+    """Use hosted LegalX unless a local overlay or operator settings take precedence."""
     package, mount = "firm.legalx", "/instance/legalx-key"
     backends, mounts = dict(wanted["backends"]), dict(wanted.get("key_mounts", {}))
+    generated = backends.get(package) == backend_settings(LEGALX) and mounts.get(package) == mount
+    wanted.pop("hosted_legalx", None)
+    if not generated and (package in backends or package in mounts):
+        return
     if has_legalx():
-        entry = prepare_backend(LEGALX)
-        if package not in backends:
-            backends[package], mounts[package] = entry, mount
-    elif mounts.get(package) == mount:
-        # The plugin service does not start if this folder is not in the stack.
-        del mounts[package]
-        backends.pop(package, None)
-    if (backends, mounts) != (wanted["backends"], wanted.get("key_mounts", {})):
-        wanted["backends"], wanted["key_mounts"] = backends, mounts
+        backends[package], mounts[package] = prepare_backend(LEGALX), mount
+    else:
+        wanted["hosted_legalx"] = True
+        if not generated:
+            return
+        # The overlay is gone. Drop only the pair that setup wrote, leaving the vault alone.
+        del backends[package], mounts[package]
+    wanted["backends"], wanted["key_mounts"] = backends, mounts
+
+
+def shared_credential(name, *folders):
+    """A credential that only the services with these folders know. Auth does not. A second run keeps it."""
+    if not (folders[0] / name).is_file():
+        write(folders[0] / name, os.urandom(32).hex().encode())
+    for folder in folders[1:]:
+        write(folder / name, (folders[0] / name).read_bytes())
+    return f"/instance/config/{name}"
+
+
+def register_credential(name, register, app, *copies):
+    # Both service folders are outside the stack backup. Keep a copy with setup.
+    saved = SETUP / name
+    previous = register / name
+    if not saved.exists() and previous.is_file() and not previous.is_symlink():
+        value = previous.read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{64}", value):
+            sys.exit(f"Invalid existing Register credential: {name}.")
+        write(saved, value)
+    if saved.is_symlink() or (saved.exists() and not re.fullmatch(rb"[0-9a-f]{64}", saved.read_bytes())):
+        sys.exit(f"Invalid Register credential in setup-data: {name}.")
+    return shared_credential(name, SETUP, register, app, *copies)
+
+
+def app_credential(name, folder, audience, installation):
+    # A stack backup keeps Auth and setup-data, but excludes downloaded apps.
+    # Reuse the same binding after restore, leaving the second slot for rotation.
+    saved = SETUP / f"{name}-auth.credential"
+    installed = folder / "auth.credential"
+    if not saved.exists() and not saved.with_suffix(".pending").exists() and installed.is_file() and not installed.is_symlink():
+        previous = installed.read_bytes()
+        if not re.fullmatch(rb"[0-9a-f]{64}", previous):
+            sys.exit(f"Invalid existing {name} service credential.")
+        write(saved, previous)
+    credential(saved, audience, installation)
+    value = saved.read_bytes()
+    if not re.fullmatch(rb"[0-9a-f]{64}", value):
+        sys.exit(f"Invalid {name} service credential in setup-data.")
+    write(installed, value)
+    return "/instance/config/auth.credential"
+
+
+def package_files(name, module):
+    (PLUGINS_STATE / f"{module}-receipt").mkdir(exist_ok=True)
+    return {"receipt_file": f"/instance/state/{module}-receipt/module.lm1",
+            "manifest_file": f"{APP_PACKAGES}/{name}/manifest.json",
+            "signature_file": f"{APP_PACKAGES}/{name}/manifest.sig"}
+
+
+def configure_apps(connection, plugins_origin, ids):
+    """Provision distinct credentials and receipt paths before each signed app is installed."""
+    register = APPS / "register" / "config"
+    legacy = APPS / "register" / "config-v1"
+    legacy.mkdir(parents=True, exist_ok=True)
+    register_origin = f"http://{LOOPBACK}:8787"
+    products, plugins, staff = {}, {}, {}
+    settings = json.loads(app_settings().read_text())
+    hostname = settings["expected_hostname"]
+    for name in ("finance", "time", "register", "assistant"):
+        for folder in ("config", "state"):
+            (APPS / name / folder).mkdir(parents=True, exist_ok=True)
+    for name, port in (("finance", 8786), ("time", 8790)):
+        folder = APPS / name / "config"
+        installation, audience = ids[f"{name}_installation_id"], f"linchpin:{name}:staff"
+        origin = f"http://{LOOPBACK}:{port}"
+        write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
+        access = shared_credential(f"{name}-access.credential", PLUGINS, folder)
+        copies = (legacy,) if name == "finance" else ()
+        own = register_credential(f"{name}-register.credential", register, folder, *copies)
+        question = register_credential(f"register-{name}.credential", register, folder, *copies)
+        products[name] = {"credential_file": own, "origin": origin, "question_credential_file": question}
+        write_json(folder / f"{name}.json", {
+            **connection,
+            "listen": origin.removeprefix("http://"),
+            "origin": f"https://{hostname}",
+            "product_installation_id": installation,
+            "auth_credential_file": app_credential(name, folder, audience, installation),
+            "plugins_origin": plugins_origin,
+            "plugins_credential_file": access,
+            "register_origin": register_origin,
+            "register_credential_file": own,
+            "register_question_credential_file": question,
+        })
+        staff[name] = {"origin": origin,
+                       "credential_file": credential(APP / f"{name}-staff.credential", audience, connection["auth_installation_id"])}
+        plugins[name] = {**package_files(name, name), "access_credential_file": access}
+    # Register revision 1 asks every configured product, even when it is absent.
+    listen = register_origin.removeprefix("http://")
+    write_json(legacy / "register.json", {"listen": listen, "products": {"finance": products["finance"]}})
+    write_json(register / "register.json", {"listen": listen, "products": products})
+    write(register / "installed-dir", str(APP_PACKAGES).encode())
+    # The Assistant listener must never receive a Time credential.
+    earlier = settings.get("time")
+    if isinstance(earlier, dict) and earlier.get("origin") == f"http://{LOOPBACK}:8788":
+        earlier["origin"] = staff["time"]["origin"]
+        write_json(app_settings(), settings)
+    update_app(**staff, installer={"downloads_dir": str(APP_DOWNLOADS), "status_dir": str(APP_STATUS)})
+    plugins["assistant"] = configure_assistant(connection["auth_installation_id"], ids["ai_installation_id"])
+    return plugins
+
+
+def configure_assistant(auth, ai_installation):
+    """Prepare the optional Assistant package without starting it or choosing a model."""
+    assistant = APPS / "assistant" / "config"
+    origin = f"http://{LOOPBACK}:8788"
+    runtime_path = assistant / "assistant.json"
+    runtime = json.loads(runtime_path.read_text()) if runtime_path.is_file() else {}
+    # The previous package always wrote these fields for its bundled model.
+    runtime.pop("model_origin", None)
+    runtime.pop("model", None)
+    credential_file = shared_credential("assistant.credential", APP, assistant)
+    admin_file = shared_credential("assistant-admin.credential", APP, assistant)
+    ai_credential = credential(APP / "ai-management.credential", "linchpin:ai:management", ai_installation)
+    write_json(runtime_path, {
+        **runtime,
+        "listen": f"{LOOPBACK}:8788",
+        "firm": auth,
+        "credential_file": credential_file,
+        "admin": {**runtime.get("admin", {}), "credential_file": admin_file},
+    })
+    update_app(assistant_plugin={
+        "origin": origin,
+        "credential_file": credential_file,
+        "admin": {
+            "credential_file": admin_file,
+            "management": {"credential_file": ai_credential, "installation_id": ai_installation},
+        },
+    })
+    return package_files("assistant", "chat")
 
 
 def configure_plugins():
-    """Set up External Plugins and Draft. They do nothing until an administrator activates them."""
+    """Set up External Plugins, Draft and the separate apps. They do nothing until an administrator activates them."""
     keys = licence_keys()
     ids = identifiers()
     plugins, draft = ids["plugins_installation_id"], ids["draft_installation_id"]
@@ -717,11 +861,7 @@ def configure_plugins():
     for name in ("manifest.json", "manifest.sig"):
         if (SHIPPED_PACKAGE / name).is_file():
             write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
-    # Only these two services know this credential. Auth does not.
-    access = PLUGINS / "draft-access.credential"
-    if not access.is_file():
-        write(access, os.urandom(32).hex().encode())
-    write(DRAFT / access.name, access.read_bytes())
+    access = shared_credential("draft-access.credential", PLUGINS, DRAFT)
     connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
     management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
     canlii = prepare_backend(CANLII)
@@ -744,7 +884,8 @@ def configure_plugins():
         "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
                   "manifest_file": "/instance/draft-package/manifest.json",
                   "signature_file": "/instance/draft-package/manifest.sig",
-                  "access_credential_file": f"/instance/config/{access.name}"},
+                  "access_credential_file": access},
+        **configure_apps(connection, plugins_origin, ids),
         **current,
     }
     if keys:
@@ -762,7 +903,7 @@ def configure_plugins():
         "product_installation_id": draft,
         "auth_credential_file": credential(DRAFT / "staff.credential", draft_staff, draft),
         "plugins_origin": plugins_origin,
-        "plugins_credential_file": f"/instance/config/{access.name}",
+        "plugins_credential_file": access,
         **current_draft,
     }
     # The app asks Auth about its own installation, not about the product.
@@ -846,5 +987,102 @@ def configure_hosted(sign=True):
         print("Sign cannot send invitations until you set up email. Run this command again to add it.")
 
 
+def migrate_legalx():
+    """Run on the Docker host, from the existing guided stack folder."""
+    path = Path(".env")
+    if os.getuid() == 0 or path.is_symlink() or path.stat().st_uid != os.getuid():
+        sys.exit("Run the migration as the owner of this stack.")
+    if any(name.startswith(("COMPOSE_", "LINCHPIN_", "DOCKER_HOST", "DOCKER_CONTEXT")) for name in os.environ):
+        sys.exit("Unset Docker, Compose and Linchpin overrides before migrating this local stack.")
+    original = path.read_bytes()
+    text = original.decode()
+
+    def setting(name, pattern):
+        lines = re.findall(rf"(?m)^[ \t]*(?:export[ \t]+)?{name}[ \t]*=.*$", text)
+        if len(lines) != 1 or not re.fullmatch(rf"{name}={pattern}\r?", lines[0]):
+            sys.exit(f"Expected the guided {name} setting in .env.")
+        return lines[0].split("=", 1)[1].rstrip("\r")
+
+    project = setting("COMPOSE_PROJECT_NAME", "[a-z0-9][a-z0-9_-]*")
+    files = setting("COMPOSE_FILE", r"[a-z.:]+")
+    base = "compose.yaml:compose.desktop.yaml"
+    if files not in {base + suffix for suffix in (":compose.legalx.yaml", ":compose.build.yaml:compose.legalx.yaml",
+                                                  ":compose.release.yaml:compose.legalx.yaml", ":compose.legalx.yaml:compose.release.yaml")}:
+        sys.exit("Unexpected Compose overlays. Leave this stack with its operator.")
+    # Both shipped versions differ only in the introductory comments. Never migrate a customised overlay.
+    overlay = "".join(line for line in Path("compose.legalx.yaml").read_text().splitlines(True) if not line.startswith("#"))
+    if hashlib.sha256(overlay.encode()).hexdigest() != "62051f43a4838d0f893591d3f12942a8eaa43b357a65be3572dc5c4ec4281320":
+        sys.exit("Expected the original compose.legalx.yaml.")
+    setting("LINCHPIN_LEGALX_IMAGE", r"[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}")
+    config = Path("data/plugins-config/plugins.json")
+    settings = json.loads(config.read_bytes())
+    if (settings["backends"].get("firm.legalx") != backend_settings(LEGALX)
+            or settings.get("key_mounts", {}).get("firm.legalx") != "/instance/legalx-key"):
+        sys.exit("Only the original guided LegalX settings can be migrated.")
+
+    def docker(*args):
+        return subprocess.check_output(["docker", *args], text=True).strip()
+
+    # Compare the running services to the project in this folder, before stopping anything.
+    labels = "com.docker.compose."
+    hashes = dict(line.split() for line in docker("compose", "config", "--hash", "legalx,legalx-proxy").splitlines())
+    ids = {}
+    for name in ("plugins", "net", "legalx", "legalx-proxy"):
+        identifier = docker("compose", "ps", "--no-trunc", "-q", name)
+        if not re.fullmatch("[0-9a-f]{64}", identifier):
+            sys.exit(f"Expected one running {name} container.")
+        actual = json.loads(docker("inspect", "--format", "{{json .Config.Labels}}", identifier))
+        expected = {"project": project, "service": name, "project.working_dir": str(Path.cwd())}
+        if name in ("legalx", "legalx-proxy"):
+            expected["config-hash"] = hashes[name]
+        if any(actual.get(labels + key) != value for key, value in expected.items()):
+            sys.exit(f"The {name} container does not match this guided stack.")
+        ids[name] = identifier
+    networks = []
+    for name, services in (("legalx", ("legalx", "legalx-proxy")), ("legalx-ingress", ("net", "legalx-proxy")),
+                           ("legalx-egress", ("legalx-proxy",))):
+        network, = json.loads(docker("network", "inspect", f"{project}_{name}"))
+        owners = network["Labels"]
+        if (owners.get(labels + "project") != project or owners.get(labels + "network") != name
+                or set(network["Containers"]) != {ids[service] for service in services}):
+            sys.exit(f"Unexpected ownership or attachments on {name}.")
+        networks.append(network["Id"])
+
+    print(f"Move {project} to hosted LegalX? This stops plugins, removes the local LegalX backend, proxy and their three networks,"
+          " and restarts the stack. Saved keys and access stay in place. Review the new destination before use.")
+    if input("Type MIGRATE to continue: ") != "MIGRATE":
+        sys.exit("No changes made.")
+    if path.read_bytes() != original or json.loads(config.read_bytes()) != settings:
+        sys.exit("The settings changed. Start again.")
+    updated = re.sub(r"(?m)^COMPOSE_FILE=[^\r\n]*", "COMPOSE_FILE=" + files.replace(":compose.legalx.yaml", ""), text)
+    updated = re.sub(r"(?m)^LINCHPIN_LEGALX_IMAGE=.*\n?", "", updated)
+    # Never overwrite a previous rollback copy. Replace .env atomically.
+    os.link(path, ".env.before-legalx")
+    print("To roll back, restore .env.before-legalx and run setup again. See DESKTOP.md.")
+    with tempfile.NamedTemporaryFile(dir=".", delete=False) as temp:
+        temp.write(updated.encode())
+    Path(temp.name).replace(path)
+    subprocess.run(["docker", "stop", ids["plugins"], ids["legalx"], ids["legalx-proxy"]], check=True)
+    subprocess.run(["docker", "compose", "run", "--rm", "init"], check=True)
+    migrated = json.loads(config.read_bytes())
+    if (migrated.get("hosted_legalx") is not True or "firm.legalx" in migrated["backends"]
+            or "firm.legalx" in migrated.get("key_mounts", {})):
+        sys.exit("Setup did not switch to hosted LegalX. Restore .env.before-legalx and run setup again.")
+    subprocess.run(["docker", "rm", ids["legalx"], ids["legalx-proxy"]], check=True)
+    start = ["linchpin-stack", "start", "."] if ":compose.release.yaml" in files else ["docker", "compose", "up", "-d"]
+    subprocess.run(start, check=True)
+    # Docker refuses to remove a network that still has an endpoint.
+    subprocess.run(["docker", "network", "rm", *networks], check=True)
+    print("In Manage plugins, review LegalX again and check the hosted destination.")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--migrate-legalx"]:
+        try:
+            migrate_legalx()
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyError, EOFError):
+            sys.exit("Migration stopped. Check the stack settings and Docker. See the rollback steps in DESKTOP.md.")
+    elif len(sys.argv) == 1:
+        main()
+    else:
+        sys.exit("Unknown setup option.")

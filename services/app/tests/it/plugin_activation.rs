@@ -67,7 +67,7 @@ impl Activation {
         let backend = Arc::new(Backend {
             active: AtomicBool::new(true),
             manage: AtomicBool::new(true),
-            destination: AtomicBool::new(true),
+            destination: Mutex::new(Some(DESTINATION)),
             reply: Mutex::new(Some((200, card().to_string()))),
             requests: Mutex::default(),
         });
@@ -82,7 +82,7 @@ impl Activation {
         let authority =
             Arc::new(Authority { receipt: Mutex::new(token("first")), calls: AtomicUsize::new(0), error: Mutex::new(None), wire: desk.wire.clone() });
         let mut state = desk.state(make_state(true));
-        state.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: CREDENTIAL.into() }));
+        state.licence = Some(Arc::new(LicenceState { authority: authority.clone(), fingerprint: CREDENTIAL.into(), installer: None }));
         Self { desk, state, authority, path }
     }
     async fn post(&self, action: &str, body: &str) -> Seen {
@@ -518,6 +518,12 @@ fn module_http_request_bodies_use_the_credential_not_its_hash() {
         (false, Module::ExternalPlugins, "external_plugins"),
         (true, Module::Draft, "draft"),
         (false, Module::Draft, "draft"),
+        (true, Module::Finance, "finance"),
+        (false, Module::Finance, "finance"),
+        (true, Module::Chat, "chat"),
+        (false, Module::Chat, "chat"),
+        (true, Module::Time, "time"),
+        (false, Module::Time, "time"),
     ] {
         let response = json!({"receipt": RECEIPT, "revision": 1, "expires_at": 1924992000}).to_string();
         let (client, handle, dir) = http_authority(200, response);

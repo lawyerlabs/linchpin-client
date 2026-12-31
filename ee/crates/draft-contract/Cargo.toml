@@ -12,7 +12,9 @@ name = "linchpin_draft_contract"
 path = "src/lib.rs"
 
 [dependencies]
+base64 = { workspace = true }
 chrono = { workspace = true }
+ring = "0.17"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

@@ -1,3 +1,4 @@
+mod assistant;
 mod backend_tls;
 mod draft;
 mod receipt;
@@ -11,7 +12,8 @@ use linchpin_auth_client::{
     admission::{Phase, PluginOperation},
     entitlement::ModuleId,
 };
-use linchpin_plugins_service::{Boundary, Failure, KeyMount, Outcome, Service, routes};
+use linchpin_plugin_contract::app::AppPlugin;
+use linchpin_plugins_service::{AppState, Boundary, Failure, KeyMount, Outcome, Service, routes};
 use serde_json::{Value, json};
 use std::{
     path::PathBuf,
@@ -34,6 +36,7 @@ const ACTION: &str = "/staff/v1/plugins/firm.canlii/actions/research_case";
 const REQUEST: &str = r#"{"version":2,"operation":"canlii.research_case","inputs":{"database_id":"onsc","case_id":"synthetic-private-input"}}"#;
 const APPROVALS: &str = include_str!("../../../../../linchpin/contracts/firm-apps/fixtures/external-plugins/approval-vectors.json");
 
+const HOSTED_LEGALX: &str = "https://plugins.linchpinpractice.com/legalx/v2/action";
 const MOVED: &str = "https://moved.internal.example/v1/action";
 
 #[derive(Default)]
@@ -53,8 +56,15 @@ struct Flags {
     moved: AtomicBool,
     /// Draft receipt: 0 missing, 1 current, 2 expired, 3 unverifiable.
     draft_receipt_mode: AtomicUsize,
+    /// The app under test is Finance, not Draft.
+    finance: AtomicBool,
+    /// The app is configured, and its package is not on the server.
+    package_absent: AtomicBool,
     /// Shipped draft manifest (raw, signature) injected by tests.
     draft_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
+    assistant_shipped: Mutex<Option<(Vec<u8>, [u8; 64])>>,
+    assistant_configured: AtomicBool,
+    assistant_licensed: AtomicBool,
     draft_credential: Mutex<[u8; 32]>,
     draft_available: AtomicBool,
     /// A change that occurs at the last sign-in check, after the service read the data.
@@ -90,10 +100,13 @@ impl Boundary for Synthetic {
     }
 
     fn install_receipt(&self, module: ModuleId, _: &str) -> Outcome<()> {
-        if module == ModuleId::Draft && self.0.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
+        if matches!(module, ModuleId::Draft | ModuleId::Finance) && self.0.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
-        if module == ModuleId::Draft {
+        if module == ModuleId::Chat {
+            return if self.0.assistant_licensed.load(SeqCst) { Ok(()) } else { Err(Failure::NotActivated) };
+        }
+        if matches!(module, ModuleId::Draft | ModuleId::Finance) {
             return match self.0.draft_receipt_mode.load(SeqCst) {
                 1 => Ok(()),
                 2 => Err(Failure::Inactive),
@@ -114,6 +127,8 @@ impl Boundary for Synthetic {
         match package {
             PACKAGE if self.0.moved.load(SeqCst) => Some(MOVED),
             PACKAGE => Some("https://canlii.internal.example/v1/action"),
+            "firm.legalx" if self.0.moved.load(SeqCst) => Some(HOSTED_LEGALX),
+            "firm.legalx" => Some("https://legalx-proxy:8443/v2/action"),
             "firm.other" => Some("https://other.internal.example/v1/action"),
             _ => None,
         }
@@ -123,26 +138,52 @@ impl Boundary for Synthetic {
         if self.0.healthy.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
     }
 
-    fn draft_shipped(&self) -> Option<(Vec<u8>, [u8; 64])> {
-        self.0.draft_shipped.lock().unwrap().clone()
-    }
-    fn draft_configured(&self) -> bool {
-        self.0.draft_shipped.lock().unwrap().is_some()
-    }
-    fn draft_available(&self) -> bool {
-        self.0.draft_available.load(SeqCst) && self.0.draft_shipped.lock().unwrap().is_some()
-    }
-    fn draft_receipt_state(&self) -> linchpin_plugins_service::receipt::ReceiptState {
+    fn app(&self, app: AppPlugin) -> Option<AppState> {
         use linchpin_plugins_service::receipt::ReceiptState;
-        match self.0.draft_receipt_mode.load(SeqCst) {
+        if app == AppPlugin::Assistant {
+            return self.0.assistant_configured.load(SeqCst).then(|| AppState {
+                shipped: self.0.assistant_shipped.lock().unwrap().clone(),
+                available: true,
+                receipt: if self.0.assistant_licensed.load(SeqCst) { ReceiptState::Current } else { ReceiptState::Missing },
+                expires_at: None,
+                credential: None,
+            });
+        }
+        let under_test = if self.0.finance.load(SeqCst) { AppPlugin::Finance } else { AppPlugin::Draft };
+        let shipped = self.0.draft_shipped.lock().unwrap().clone().filter(|_| app == under_test)?;
+        let receipt = match self.0.draft_receipt_mode.load(SeqCst) {
             1 => ReceiptState::Current,
             2 => ReceiptState::Expired,
             0 => ReceiptState::Missing,
             _ => ReceiptState::Unverifiable,
-        }
+        };
+        Some(AppState {
+            shipped: (!self.0.package_absent.load(SeqCst)).then_some(shipped),
+            available: self.0.draft_available.load(SeqCst),
+            receipt,
+            // 2027-02-01T00:00:00Z: the receipt is valid until the end of January.
+            expires_at: matches!(receipt, ReceiptState::Current | ReceiptState::Expired).then_some(1_801_440_000),
+            credential: Some(*self.0.draft_credential.lock().unwrap()),
+        })
     }
-    fn draft_access_credential(&self) -> Option<[u8; 32]> {
-        Some(*self.0.draft_credential.lock().unwrap())
+
+    fn post_legalx(&self, key: &linchpin_auth_client::Secret, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
+        self.0.calls.fetch_add(1, SeqCst);
+        let request: Value = serde_json::from_slice(raw).unwrap();
+        assert_eq!(request["operation"], "legalx.search_cases");
+        assert!(!request.to_string().contains(key.expose()));
+        if key.expose() == format!("lxf_{}", "a".repeat(43)) {
+            return Ok((401, key.expose().as_bytes().to_vec()));
+        }
+        assert!(key.expose() == format!("lxf_{}", "b".repeat(43)));
+        Ok((
+            200,
+            serde_json::to_vec(&json!({"version":2,"result":{
+                "type":"card/v1","title":"Synthetic case","fields":[],"sections":[],
+                "source":{"name":"LegalX","operation":"legalx.search_cases","fetched_at":"2026-12-22T16:00:00Z"}
+            }}))
+            .unwrap(),
+        ))
     }
 
     fn post(&self, _: &str, raw: &[u8]) -> Outcome<(u16, Vec<u8>)> {
@@ -248,6 +289,19 @@ impl Fixture {
         self.call("POST", &format!("{MANAGE}/{PACKAGE}/{digest}/enable"), ADMIN, "", None).await.0
     }
 
+    async fn revoke(&self, digest: &str) -> u16 {
+        self.call("DELETE", &format!("{MANAGE}/{PACKAGE}/{digest}/approval"), ADMIN, "", None).await.0
+    }
+
+    async fn audit_decisions(&self) -> Vec<String> {
+        self.call("GET", "/management/v1/audit", ADMIN, "", None).await.1["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["decision"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     async fn grant(&self, allow: bool) -> u16 {
         self.call("PUT", &format!("{MANAGE}/{PACKAGE}/access/{STAFF}"), ADMIN, &json!({"allow":allow}).to_string(), None).await.0
     }
@@ -269,6 +323,62 @@ impl Fixture {
         assert_eq!(self.set_key(ADMIN, "api_key", "synthetic-key-value").await.0, 204);
         (digest, approval)
     }
+}
+
+#[tokio::test]
+#[ignore = "set LINCHPIN_TEST_LEGALX_MANIFEST to the exact catalogue manifest file"]
+async fn hosted_legalx_requires_fresh_approval_and_uses_only_the_current_firm_key() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    let raw = std::fs::read_to_string(std::env::var_os("LINCHPIN_TEST_LEGALX_MANIFEST").unwrap()).unwrap();
+    let manifest: Value = serde_json::from_str(&raw).unwrap();
+    let (status, uploaded) = f.call("POST", MANAGE, ADMIN, &raw, None).await;
+    assert_eq!(status, 201, "{uploaded}");
+    let digest = uploaded["digest"].as_str().unwrap();
+    let package = format!("{MANAGE}/firm.legalx");
+    let approve = format!("{package}/{digest}/approval");
+    let enable = format!("{package}/{digest}/enable");
+    let key = format!("{package}/keys/api_key");
+    let action = format!("{DISCOVER}/firm.legalx/actions/search_cases");
+    let request = r#"{"version":2,"operation":"legalx.search_cases","inputs":{"case_words":"synthetic"}}"#;
+    let mut approval = json!({
+        "schema":1, "package_id":"firm.legalx", "manifest_sha256":digest,
+        "grants":manifest["actions"].as_array().unwrap().iter().map(|a| json!({
+            "action":a["id"],"operation":a["operation"],"inputs":a["inputs"],"effect":a["effect"]
+        })).collect::<Vec<_>>(),
+        "backend":{"type":"existing","destination":Synthetic(f.flags.clone()).destination("firm.legalx")},
+        "egress":[], "link_hosts":manifest["link_hosts"], "key_ids":["api_key"]
+    });
+    assert_eq!(f.call("PUT", &approve, ADMIN, &approval.to_string(), None).await.0, 204);
+    assert_eq!(f.call("POST", &enable, ADMIN, "", None).await.0, 204);
+    assert_eq!(f.call("PUT", &format!("{package}/access/{STAFF}"), ADMIN, r#"{"allow":true}"#, None).await.0, 204);
+    let old = format!("lxf_{}", "a".repeat(43));
+    let new = format!("lxf_{}", "b".repeat(43));
+    assert_eq!(f.call("PUT", &key, ADMIN, &json!({"value":old}).to_string(), None).await.0, 204);
+
+    f.flags.moved.store(true, SeqCst);
+    assert_eq!(f.call("POST", &action, STAFF_TOKEN, request, None).await.0, 403);
+    assert_ne!(f.call("PUT", &approve, ADMIN, &approval.to_string(), None).await.0, 204);
+    approval["backend"]["destination"] = json!(HOSTED_LEGALX);
+    assert_eq!(f.call("PUT", &approve, ADMIN, &approval.to_string(), None).await.0, 204);
+    assert_eq!(f.call("POST", &enable, ADMIN, "", None).await.0, 204);
+    assert_eq!(f.call("POST", &action, OTHER_TOKEN, request, None).await.0, 403);
+    assert_eq!(f.flags.calls.load(SeqCst), 0);
+    assert_eq!(f.call("PUT", &key, ADMIN, r#"{"value":"invalid"}"#, None).await.0, 400);
+    let (status, error) = f.call("POST", &action, STAFF_TOKEN, request, None).await;
+    assert_eq!((status, error["error"]["code"].as_str()), (503, Some("setup_required")));
+    assert!(!error.to_string().contains(&old));
+    assert_eq!(f.flags.calls.load(SeqCst), 1);
+    assert_eq!(f.call("PUT", &key, ADMIN, &json!({"value":new}).to_string(), None).await.0, 204);
+    let (status, card) = f.call("POST", &action, STAFF_TOKEN, request, None).await;
+    assert_eq!(status, 200, "{card}");
+    assert_eq!(card["result"]["title"], "Synthetic case");
+    assert_eq!(f.call("DELETE", &key, ADMIN, "", None).await.0, 204);
+    let (status, error) = f.call("POST", &action, STAFF_TOKEN, request, None).await;
+    assert_eq!((status, error["error"]["code"].as_str()), (503, Some("setup_required")));
+    assert_eq!(f.flags.calls.load(SeqCst), 2);
+    let audit = f.call("GET", "/management/v1/audit", ADMIN, "", None).await.1.to_string();
+    assert!(!audit.contains(&old) && !audit.contains(&new));
 }
 
 #[tokio::test]
@@ -614,7 +724,11 @@ impl Boundary for CanliiBoundary {
         Synthetic(self.flags.clone()).authenticate(bearer, operation, phase)
     }
     fn install_receipt(&self, module: ModuleId, _: &str) -> Outcome<()> {
-        if module == ModuleId::Draft && self.flags.draft_available.load(SeqCst) { Ok(()) } else { Err(Failure::Unavailable) }
+        if matches!(module, ModuleId::Draft | ModuleId::Finance) && self.flags.draft_available.load(SeqCst) {
+            Ok(())
+        } else {
+            Err(Failure::Unavailable)
+        }
     }
     fn require_active_module(&self, module: ModuleId) -> Outcome<()> {
         Synthetic(self.flags.clone()).require_active_module(module)
@@ -875,6 +989,94 @@ async fn disable_and_uninstall_work_after_expiry() {
     assert_eq!(key_files(&f.db).len(), 1);
     assert_eq!(f.call("POST", &format!("{MANAGE}/{PACKAGE}/uninstall"), ADMIN, "", None).await.0, 204);
     assert!(key_files(&f.db).is_empty());
+}
+
+#[tokio::test]
+async fn revoke_disables_in_use_version_and_blocks_enable_until_reapproved() {
+    let f = Fixture::new();
+    let (digest, approval) = f.staged_ready(false).await;
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    assert_eq!(f.revoke(&digest).await, 204);
+    // In use: disabled in the same transaction, so staff calls stop at once.
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 403);
+    assert_eq!(f.enable(&digest).await, 404);
+    let detail = f.call("GET", &format!("{MANAGE}/{PACKAGE}/{digest}"), ADMIN, "", None).await.1;
+    assert_eq!(detail["state"], "disabled");
+    assert_eq!(detail["approval_current"], false);
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.enable(&digest).await, 204);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+    assert!(f.audit_decisions().await.iter().any(|d| d == "approval_revoked"));
+}
+
+#[tokio::test]
+async fn revoke_unknown_non_admin_and_second_revoke() {
+    let f = Fixture::new();
+    f.flags.active.store(true, SeqCst);
+    let (digest, approval) = f.stage(false, false).await;
+    assert_eq!(f.approve(&digest, &approval).await, 204);
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/{}/approval", "0".repeat(64)), ADMIN, "", None).await.0, 404);
+    assert_eq!(f.call("DELETE", &format!("{MANAGE}/{PACKAGE}/{digest}/approval"), STAFF_TOKEN, "", None).await.0, 403);
+    assert_eq!(f.revoke(&digest).await, 204);
+    assert_eq!(f.revoke(&digest).await, 204);
+    assert_eq!(f.audit_decisions().await.iter().filter(|d| *d == "approval_revoked").count(), 1);
+    // A revoked (empty) approval no longer shows as approved.
+    let inventory = f.call("GET", MANAGE, ADMIN, "", None).await.1;
+    assert_eq!(inventory["packages"][0]["state"], "uploaded");
+    assert_eq!(f.enable(&digest).await, 404);
+}
+
+#[tokio::test]
+async fn rollback_to_a_revoked_version_is_refused_and_current_stays() {
+    let f = Fixture::new();
+    let (current, _) = f.staged_ready(false).await;
+    let (next, next_approval) = f.stage(false, true).await;
+    assert_eq!(f.approve(&next, &next_approval).await, 204);
+    assert_eq!(f.enable(&next).await, 204);
+    assert_eq!(f.revoke(&current).await, 204);
+    assert_eq!(f.enable(&current).await, 404);
+    assert_eq!(f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await.0, 200);
+}
+
+#[tokio::test]
+async fn revoke_works_after_expiry_and_survives_a_restart() {
+    let f = Fixture::new();
+    let (digest, _) = f.staged_ready(false).await;
+    f.flags.active.store(false, SeqCst);
+    assert_eq!(f.revoke(&digest).await, 204);
+    let reopened = routes(Arc::new(Service::open(&f.db, Synthetic(f.flags.clone())).unwrap()));
+    let reply = reopened
+        .oneshot(
+            Request::builder()
+                .uri(format!("{MANAGE}/{PACKAGE}/{digest}"))
+                .header("authorization", format!("Bearer {ADMIN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let data = to_bytes(reply.into_body(), 1024 * 1024).await.unwrap();
+    let detail: Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(detail["approval_current"], false);
+}
+
+#[tokio::test]
+async fn revoke_during_a_staff_call_discards_the_result() {
+    let f = Fixture::new();
+    let (digest, _) = f.staged_ready(false).await;
+    // The revoke's store effect (empty approval, disable, epoch bump) lands
+    // between dispatch and disclosure, as the before_disclosure hook allows.
+    let db = f.db.clone();
+    *f.flags.before_disclosure.lock().unwrap() = Some(Box::new(move |_| {
+        let conn = rusqlite::Connection::open(db).unwrap();
+        conn.execute("UPDATE approvals SET approval=X'' WHERE package=?1 AND digest=?2", rusqlite::params![PACKAGE, digest]).unwrap();
+        conn.execute("UPDATE installs SET state='disabled', epoch=epoch+1 WHERE package=?1 AND digest=?2", rusqlite::params![PACKAGE, digest])
+            .unwrap();
+        Ok(())
+    }));
+    let (status, answer) = f.call("POST", ACTION, STAFF_TOKEN, REQUEST, None).await;
+    assert_eq!(status, 403);
+    assert!(!answer.to_string().contains("Synthetic case"));
 }
 
 #[tokio::test]

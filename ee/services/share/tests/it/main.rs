@@ -172,6 +172,16 @@ impl Sample {
         for (i, &len) in file_lens.iter().enumerate() {
             wf.add_file(SourceFile { name: format!("f{i}.bin"), media_type: "application/octet-stream".into(), bytes: vec![i as u8; len] }).unwrap();
         }
+        Self::from_workflow(wf)
+    }
+
+    fn note() -> Self {
+        let mut wf = Workflow::new();
+        wf.set_note("Synthetic Share note").unwrap();
+        Self::from_workflow(wf)
+    }
+
+    fn from_workflow(mut wf: Workflow) -> Self {
         wf.review(100 << 20).unwrap();
         let plan = wf.prepare_upload(&mut os_random).unwrap();
         Sample {

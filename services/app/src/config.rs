@@ -64,6 +64,9 @@ pub struct Config {
     /// closed with `not_entitled` (ADR 0019).
     #[serde(default)]
     pub assistant: Option<AssistantConfig>,
+    /// Optional private runtime for the signed Assistant right panel.
+    #[serde(default)]
+    pub assistant_plugin: Option<AssistantPluginConfig>,
     /// External Plugins management. Without it, the pages say that it is not configured.
     #[serde(default)]
     pub plugins: Option<PluginsConfig>,
@@ -73,6 +76,55 @@ pub struct Config {
     /// Convert PDF and Word files to text on this host (ADR 0020). Without it, the menu does not show Convert.
     #[serde(default)]
     pub convert: Option<ConvertConfig>,
+    /// Finance in the browser. Without it, the menu does not show Finance.
+    #[serde(default)]
+    pub finance: Option<AppServiceConfig>,
+    /// Time in the browser. Without it, the menu and the tools do not show Time.
+    #[serde(default)]
+    pub time: Option<AppServiceConfig>,
+    /// Installation of a separate app from the Plugins pages. It also needs `licence`.
+    #[serde(default)]
+    pub installer: Option<InstallerConfig>,
+}
+
+/// The two folders between this program and the installer on the firm's server.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallerConfig {
+    /// This program writes the signed packages and its request here.
+    pub downloads_dir: PathBuf,
+    /// Only the installer writes here.
+    pub status_dir: PathBuf,
+}
+
+/// An app plugin that draws its own pages: the loopback listener of its service, and its credential.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppServiceConfig {
+    /// The service, e.g. `http://127.0.0.1:8099`.
+    pub origin: String,
+    /// Path to the service credential for the audience of the app, e.g. `linchpin:finance:staff`.
+    pub credential_file: PathBuf,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantPluginConfig {
+    pub origin: String,
+    pub credential_file: PathBuf,
+    /// Enable the saved copies controls when the private runtime has its archive configured.
+    #[serde(default)]
+    pub saved_copies: bool,
+    #[serde(default)]
+    pub admin: Option<AssistantPluginAdminConfig>,
+}
+
+/// Optional administrator access to the same private Assistant runtime.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistantPluginAdminConfig {
+    pub credential_file: PathBuf,
+    pub management: AiManagement,
 }
 
 impl Config {
@@ -134,8 +186,7 @@ pub struct PluginCatalogueConfig {
 }
 
 /// Staff assistant configuration. `mock` serves the B2 contract mock
-/// over synthetic sources only; `loopback` dispatches to the Go AI
-/// workflow completion endpoint on a literal loopback address.
+/// over synthetic sources only. Loopback uses a local model runtime.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssistantConfig {
@@ -143,6 +194,14 @@ pub struct AssistantConfig {
     pub mock: bool,
     #[serde(default)]
     pub loopback: Option<AssistantLoopbackConfig>,
+    pub management: Option<AiManagement>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiManagement {
+    pub credential_file: PathBuf,
+    pub installation_id: String,
 }
 
 #[derive(serde::Deserialize)]

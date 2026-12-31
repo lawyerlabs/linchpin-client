@@ -49,7 +49,7 @@ def auth_config(staff, name):
     }
 
 
-def app_config(staff, auth_id):
+def app_config(staff, auth_id, ai_id):
     return {
         "listen": "127.0.0.1:7000",
         "auth_origin": "https://127.0.0.1:8443",
@@ -57,6 +57,8 @@ def app_config(staff, auth_id):
         "auth_installation_id": auth_id,
         "audience": "linchpin:app:session",
         "service_credential_file": f"{CONFIG}/app.credential",
+        "assistant": {"management": {"credential_file": f"{CONFIG}/ai-management.credential",
+                                     "installation_id": ai_id}},
         "expected_hostname": staff,
         "mail_file": MAIL_FILE,
         "plugins": {"origin": "http://127.0.0.1:8784",
@@ -193,6 +195,8 @@ def main():
         audience = f"linchpin:plugins:{role}"
         mint(stack, audience, auth_id, f"app-config/plugins-{role}.credential")
         mint(stack, audience, product_id, f"plugins-config/{role}.credential")
+    ai_id = "lps_" + secrets.token_hex(16)
+    mint(stack, "linchpin:ai:management", ai_id, "app-config/ai-management.credential")
     draft_id = "lps_" + secrets.token_hex(16)
     mint(stack, "linchpin:draft:staff", auth_id, "app-config/draft-staff.credential")
     mint(stack, "linchpin:draft:staff", draft_id, "draft-config/staff.credential")
@@ -201,7 +205,7 @@ def main():
     for folder in ("plugins-config", "draft-config"):
         (stack / folder / "draft-access.credential").write_text(access)
     write_json(stack / "draft-config/draft.json", draft_config(auth_id, draft_id))
-    write_json(stack / "app-config/app.json", app_config(staff, auth_id))
+    write_json(stack / "app-config/app.json", app_config(staff, auth_id, ai_id))
     write_json(stack / "plugins-config/plugins.json", plugins_config(name, auth_id, product_id, receipts))
     print(f"The stack is ready. Go to {stack} and run: docker compose up -d --wait")
 

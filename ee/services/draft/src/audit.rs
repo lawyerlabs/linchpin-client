@@ -39,12 +39,16 @@ pub enum AuditAction {
     Delete,
     Recover,
     Purge,
+    Publish,
+    Withdraw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AuditKind {
     Draft,
     Proceeding,
+    /// A firm template. Its events are in their own log, which an older release does not read.
+    Template,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,7 +75,7 @@ pub struct AuditEvent {
     pub kind: AuditKind,
     pub record_id: Id,
     pub result: AuditResult,
-    /// The revision that an export or a hand-off to Share took.
+    /// The document revision or the firm template version affected by the event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
     /// The proceeding that this event links a draft to, or whose change staff did not apply.

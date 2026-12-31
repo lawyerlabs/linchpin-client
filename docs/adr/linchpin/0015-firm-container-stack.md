@@ -147,7 +147,7 @@ signing service.
   its allowance. One firm's state, journal or uncertain send never blocks or
   reaches another firm.
 - **Allowance.** The signing service counts accepted sends per firm. Free
-  allows five per UTC month (ADR 0016 Decision 1); Paid removes the cap.
+  allows ten per UTC calendar month (ADR 0016 Decision 1). Paid removes the cap.
   The plan comes from the licensing authority on each check, so Sign in firm
   mode stores no receipt. Admin's Sign plan status becomes a read that
   `staff-web` relays from the Linchpin API. Share keeps its local receipt
@@ -441,3 +441,36 @@ This replaces Decision 8. Where this record gives a task to the setup app, the t
 - The release signature does not cover this image. The digest in `.env` selects it.
 - The operator updates it separately from the stack.
 - A server needs a registry account with read access to download it.
+
+## Amendment for lawyerlabs/linchpin-ops#137: apps with a separate download
+
+**Status:** Proposed. **Date:** 2026-12-29.
+
+### Decision
+
+1. The signed release does not have Finance or the Register. Each one is a signed package with its own key, and
+   `linchpin-stack` installs it.
+2. Each app is its own Compose project. A package names only its image, command, data folders, memory and the
+   Linchpin services that it calls. `linchpin-stack` writes the remaining settings, so a package cannot select a
+   mount, a port, a network or a right.
+3. The apps share one `internal` network with one Linchpin service, `app-gate`. Each app has its own gate. A gate
+   passes only the connections that the package names.
+4. The guided setup makes the network, the settings and the folders in advance. An installation thus restarts no
+   Linchpin service.
+5. A release update checks that each installed app supports the new release before a service stops.
+6. An administrator can install an app from the staff app. The staff app downloads the packages and writes a
+   request. The installer, `linchpin-stack serve`, runs on the server as a systemd service and installs the app.
+   No container can control Docker.
+7. The installer has no network. It accepts only the name of an app and the digests of the packages that the
+   administrator approved. It checks the signature, the revision and the images itself.
+
+### Consequences
+
+- An app that fails to update goes back to its previous version and data, together with the apps that need it.
+- The guided backup does not have the data of the apps.
+- The network has the `isolated` gateway mode, so an app cannot reach a program of the computer. This needs Docker
+  Engine 28. `linchpin-stack` already needs 28.1 to read one platform of an image.
+- A staff app that an attacker controls can ask for a package. It can only get one that Linchpin signed, that is
+  not older than the installed one, and that supports this release.
+- The installer can control Docker, so it can control the server. It has the same rights as the person who
+  installs a release. A firm that does not want it uses the commands.

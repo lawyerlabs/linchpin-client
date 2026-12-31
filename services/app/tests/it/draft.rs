@@ -40,6 +40,8 @@ struct World {
     calls: Vec<(String, Value)>,
     /// What Apply reports, if the test has no Apply program.
     disconnected: Value,
+    firm_edited: bool,
+    firm_conversion: bool,
 }
 
 #[derive(Clone)]
@@ -99,9 +101,67 @@ impl ShareForward for Wire {
         let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
         let lost = {
             let mut world = self.world.lock().unwrap();
-            world.calls.push((request.path.clone(), body));
+            world.calls.push((request.path.clone(), body.clone()));
             world.lost.filter(|(end, _)| request.path.ends_with(end)).map(|(_, error)| error())
         };
+        let conversion = self.world.lock().unwrap().firm_conversion;
+        if conversion {
+            let (status, reply) = if request.path.ends_with("/templates/list") {
+                let publisher = self.world.lock().unwrap().plugin.is_some_and(|p| p.templates);
+                (200, json!({"publisher": publisher, "templates": [], "damaged": 0, "unavailable": 0}))
+            } else if request.path.ends_with("/templates/conversions/upload") && body["name"] == "Synthetic" {
+                (422, json!({"error": {"code": "upload_screening", "hits": [{"kind": "email", "sentence": "<synthetic>"}]}}))
+            } else if request.path.ends_with("/templates/conversions/upload") {
+                (200, json!({"id": body["id"], "state": "preparing"}))
+            } else if request.path.ends_with("/templates/conversions/accept") {
+                (200, json!({"id": "11111111111111111111111111111111", "cleanup_pending": true}))
+            } else if request.path.ends_with("/templates/conversions/message") {
+                (409, json!({"error": {"code": "revision_conflict", "message": "Read the latest fields."}}))
+            } else if request.path.ends_with("/templates/conversions/read") {
+                let state = if body["id"].as_str().is_some_and(|id| id.ends_with('2')) { "accepted" } else { "ready" };
+                let groups = if state == "ready" {
+                    json!([{"label":"People","fields":[{"label":"<Name>","type":"text","found":[{"text":"<value>","where":"title"}]}]}])
+                } else {
+                    json!([])
+                };
+                (
+                    200,
+                    json!({"id": body["id"], "state": state, "revision": 2, "proposed_by": "model", "table": {"groups": groups, "left_as_text": []}}),
+                )
+            } else if request.path.ends_with("/templates/publish") {
+                (409, json!({"error": {"code": "conflict"}}))
+            } else if request.path.ends_with("/templates/read") {
+                let manifest: Value =
+                    serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
+                (200, json!({"name": "Synthetic", "published_at": null, "groups": manifest["groups"], "sections": [], "docx": ""}))
+            } else {
+                (0, Value::Null)
+            };
+            if status != 0 {
+                return lost.map_or(Ok(Reply { status, body: reply.to_string().into_bytes() }), Err);
+            }
+        }
+        if self.world.lock().unwrap().firm_edited {
+            let (status, reply) = if request.path.ends_with("/documents/read") {
+                let manifest: Value =
+                    serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
+                let id = body["id"].as_str().unwrap();
+                (200, json!({"document": {"template": format!("firm-{id}")}, "firm_template": {"id": id, "groups": manifest["groups"]}}))
+            } else if request.path.ends_with("/templates/read") {
+                let manifest: Value =
+                    serde_json::from_str(include_str!("../../../../linchpin/contracts/draft/fixtures/firm-template/template.json")).unwrap();
+                (200, json!({"name": "Synthetic", "published_at": "now", "groups": manifest["groups"], "sections": [], "docx": ""}))
+            } else if request.path.ends_with("/documents/apply") && body["replace_edited"] == false {
+                (422, json!({"error": {"code": "refused", "reason": "edited_fields", "at": "client_name"}}))
+            } else if request.path.ends_with("/documents/apply") {
+                (200, json!({"revision": 2, "disconnected": []}))
+            } else {
+                (0, Value::Null)
+            };
+            if status != 0 {
+                return Ok(Reply { status, body: reply.to_string().into_bytes() });
+            }
+        }
         if let Some(error @ ForwardError::NotSent) = lost {
             return Err(error);
         }
@@ -124,9 +184,9 @@ impl ShareForward for Wire {
     }
 }
 
-struct Desk {
+pub(super) struct Desk {
     world: Arc<Mutex<World>>,
-    draft: Arc<DraftState>,
+    pub(super) draft: Arc<DraftState>,
     plugins: Option<Arc<PluginState>>,
     _dir: tempfile::TempDir,
 }
@@ -154,9 +214,98 @@ impl Page {
     }
 }
 
-const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true });
-const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false });
-const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true });
+const ACTIVE: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: true, templates: false });
+const EXPIRED: Option<PluginAccess> = Some(PluginAccess { access: true, licence_active: false, templates: false });
+const NO_ACCESS: Option<PluginAccess> = Some(PluginAccess { access: false, licence_active: true, templates: false });
+
+#[tokio::test]
+async fn firm_apply_requires_explicit_confirmation_to_replace_edited_fields() {
+    let desk = Desk::new(true);
+    let page = desk.blank(ADA, KIND).await;
+    let person = data(&page, "person");
+    desk.world().firm_edited = true;
+    let id = "11111111111111111111111111111111";
+    let body = form(&[("id", id), ("revision", "1"), ("template", &format!("firm-{id}"))]);
+    let refused = desk.api("apply", person, FORM, body.clone()).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.json()["error"], "edited_fields");
+    assert!(refused.json()["message"].as_str().unwrap().contains("Client name"));
+    assert_eq!(desk.calls("documents/apply").len(), 1);
+    let accepted = desk.api("apply", person, FORM, format!("{body}&replace_edited=yes")).await;
+    assert_eq!(accepted.status, StatusCode::OK);
+    assert_eq!(desk.calls("documents/apply")[1]["replace_edited"], true);
+    assert_eq!(desk.api("apply", person, FORM, format!("{body}&replace_edited=no")).await.status, StatusCode::BAD_REQUEST);
+    assert!(desk.calls("templates/read").is_empty(), "the document supplies its own template fields even after removal");
+}
+
+#[tokio::test]
+async fn conversion_screening_is_text_and_cleanup_retry_keeps_the_choice() {
+    let desk = Desk::new(true);
+    desk.world().firm_conversion = true;
+    desk.get("/app/draft/templates/new").await.says(403, "Only a person who publishes");
+    assert!(desk.calls("conversions/upload").is_empty());
+    desk.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+    let page = desk.get("/app/draft/templates/new").await;
+    let id = hidden(page.text(), "id");
+    let upload = format!(
+        "--test\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n{id}\r\n--test\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nSynthetic\r\n--test\r\nContent-Disposition: form-data; name=\"confirmed\"\r\n\r\nyes\r\n--test\r\nContent-Disposition: form-data; name=\"docx\"; filename=\"sample.docx\"\r\n\r\nsynthetic\r\n--test--\r\n"
+    );
+    let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", "multipart/form-data; boundary=test")];
+    let stopped = desk.ask("POST", "/app/draft/templates/conversion/upload", upload, &headers).await;
+    stopped.says(422, "&lt;synthetic&gt;");
+    assert!(!stopped.text().contains("<synthetic>"));
+    assert_eq!(hidden(stopped.text(), "id"), id);
+    desk.world().lost = Some(("conversions/upload", || ForwardError::Unknown));
+    let upload = format!(
+        "--test\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n{id}\r\n--test\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nRetry\r\n--test\r\nContent-Disposition: form-data; name=\"confirmed\"\r\n\r\nyes\r\n--test\r\nContent-Disposition: form-data; name=\"docx\"; filename=\"sample.docx\"\r\n\r\nsynthetic\r\n--test--\r\n"
+    );
+    let unknown = desk.ask("POST", "/app/draft/templates/conversion/upload", upload, &headers).await;
+    unknown.says(502, "The result is not known");
+    assert_eq!(hidden(unknown.text(), "id"), id);
+    desk.world().lost = Some(("conversions/accept", || ForwardError::Unknown));
+    let unknown = desk.post("/app/draft/templates/conversion/accept", &[("id", &id), ("revision", "2"), ("keep_blanks_as_text", "yes")]).await;
+    unknown.says(502, "retry this same acceptance");
+    assert_eq!(hidden(unknown.text(), "id"), id);
+    assert_eq!(hidden(unknown.text(), "revision"), "2");
+    assert_eq!(hidden(unknown.text(), "keep_blanks_as_text"), "yes");
+    desk.world().lost = None;
+    let accepted = desk.post("/app/draft/templates/conversion/accept", &[("id", &id), ("revision", "2"), ("keep_blanks_as_text", "yes")]).await;
+    accepted.says(200, "removal from the preparation service is not confirmed");
+    assert_eq!(hidden(accepted.text(), "id"), id);
+    assert_eq!(hidden(accepted.text(), "revision"), "2");
+    assert_eq!(hidden(accepted.text(), "keep_blanks_as_text"), "yes");
+}
+
+#[tokio::test]
+async fn template_conflicts_keep_the_correction_and_offer_current_publish_choices() {
+    let desk = Desk::new(true);
+    desk.world().firm_conversion = true;
+    desk.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+    let id = "11111111111111111111111111111111";
+    let previous = "22222222222222222222222222222222";
+    let stale = desk.post("/app/draft/templates/publish", &[("id", id), ("replaces", previous)]).await;
+    stale.says(409, "selected previous version changed");
+    assert!(stale.text().contains("Publish as") && !stale.text().contains("already published"));
+    assert_eq!(desk.calls("templates/publish")[0]["replaces"], previous);
+
+    let conversion = "11111111-1111-1111-1111-111111111111";
+    let text = "\nMove <synthetic>\nto Client";
+    let conflict = desk.post("/app/draft/templates/conversion/message", &[("id", conversion), ("revision", "1"), ("text", text)]).await;
+    conflict.says(409, "Read current fields");
+    assert!(!conflict.text().contains("<synthetic>"));
+    assert!(conflict.text().contains("&#10;"));
+    let current = desk.post("/app/draft/templates/conversion/read", &[("id", conversion), ("text", text)]).await;
+    current.says(200, "Move &lt;synthetic&gt;\nto Client");
+    current.says(200, r#"<th scope="row">&lt;Name&gt;"#);
+    current.says(200, r#"<td>People</td><td><div class="document-text">&lt;value&gt; (title)</div></td>"#);
+    assert_eq!(hidden(current.text(), "revision"), "2");
+    assert_eq!(desk.calls("conversions/message").len(), 1, "reading does not resend the correction");
+    let accepted = desk.post("/app/draft/templates/conversion/read", &[("id", "11111111-1111-1111-1111-111111111112"), ("text", text)]).await;
+    accepted.says(200, "This correction was not sent");
+    accepted.says(200, "No fields found.");
+    assert!(!accepted.text().contains(r#"class="data-scroll""#));
+    accepted.says(200, "Move &lt;synthetic&gt;\nto Client");
+}
 
 /// A small editor bundle.
 fn bundle(dir: &std::path::Path) -> EditorFiles {
@@ -175,22 +324,62 @@ fn bundle(dir: &std::path::Path) -> EditorFiles {
 }
 
 impl Desk {
-    fn new(editor: bool) -> Self {
+    pub(super) fn set_chat_link(&self, allowed: bool) {
+        self.world().linked = allowed;
+    }
+    pub(super) async fn chat_context_sample(&self) -> String {
+        let case = self.new_case(BO).await;
+        self.service(
+            BO,
+            "documents/create",
+            json!({
+                "owner": BO, "proceeding": case, "template": KIND,
+                "details": {"deponent_name": "Synthetic Deponent", "deponent_place": "City of Toronto"}, "kept": []
+            }),
+        )
+        .await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+    pub(super) async fn sample(&self) -> String {
+        data(&self.blank(ADA, KIND).await, "id").to_owned()
+    }
+
+    pub(super) fn new(editor: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let editor = editor.then(|| bundle(&dir.path().join("editor")));
-        Self::start(dir, editor, None)
+        Self::start(dir, editor, None, vec![], None)
     }
     /// `program` is the Draft service program that does Apply. Without it, an export gives the saved file.
-    fn start(dir: tempfile::TempDir, editor: Option<EditorFiles>, program: Option<std::path::PathBuf>) -> Self {
+    fn start(
+        dir: tempfile::TempDir,
+        editor: Option<EditorFiles>,
+        program: Option<std::path::PathBuf>,
+        keys: Vec<linchpin_draft_contract::firm::TrustedKey>,
+        hosted: Option<linchpin_draft_service::assistant::Client>,
+    ) -> Self {
         logs();
-        let world =
-            Arc::new(Mutex::new(World { person: Ok(ADA), linked: false, plugin: ACTIVE, lost: None, calls: vec![], disconnected: json!([]) }));
+        let world = Arc::new(Mutex::new(World {
+            person: Ok(ADA),
+            linked: false,
+            plugin: ACTIVE,
+            lost: None,
+            calls: vec![],
+            disconnected: json!([]),
+            firm_edited: false,
+            firm_conversion: false,
+        }));
         let fake = Fake(world.clone());
         let store = Store::open(&dir.path().join("state")).unwrap();
         let real_apply = program.is_some();
         let program = program.unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/it/draft-child.sh").into());
         let apply = ApplyRunner::new(program, Duration::from_secs(60), Duration::from_secs(1));
-        let service = Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply);
+        let mut service =
+            Service::new(store, fake.clone(), fake.clone(), "lps_00000000000000000000000000000001".to_owned(), apply).with_template_keys(keys);
+        if let Some(hosted) = hosted {
+            service = service.with_template_assistant(hosted);
+        }
         let wire = Wire { world: world.clone(), real_apply, service: linchpin_draft_service::http::routes(Arc::new(service)) };
         let draft = Arc::new(DraftState::new(Arc::new(fake), Arc::new(wire), editor).unwrap());
         Self { world, draft, plugins: None, _dir: dir }
@@ -426,6 +615,26 @@ async fn a_draft_link_opens_the_documents_of_that_owner_only() {
     assert!(list.text().contains("Bo &lt;b&gt;") && !list.text().contains("Bo <b>"));
     desk.post("/app/draft/open", &[("id", &id)]).await.says(200, "id=\"draft-editor\"");
     assert!(!desk.get("/app/draft").await.text().contains(&id), "Ada's own list stays separate");
+}
+
+/// The editor loads as its own page. Time works there, and Record does not, because a new page ends a recording.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_editor_has_the_place_and_the_tool_of_time() {
+    use linchpin_app::app_service::{AppService, TIME};
+    let desk = Desk::new(true);
+    let id = data(&desk.document(ADA).await, "id").to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, axum::Router::new().fallback(|| async { "Timesheet" })).await.unwrap() });
+    let time = Some(Arc::new(AppService::new(&TIME, Arc::new(Fake(desk.world.clone())), &origin)));
+    let state = AppState { draft: Some(desk.draft.clone()), time, ..make_staff_state() };
+    let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", FORM)];
+    let page = ask(state, "POST", "/app/draft/open", form(&[("id", &id)]), &headers).await;
+    page.says(200, "id=\"draft-editor\"");
+    for part in ["href=\"/app/time\"", "aria-controls=\"tool-time\"", "data-tool-source=\"/app/time/tool\""] {
+        page.says(200, part);
+    }
+    assert!(!page.text().contains("tool-record"));
 }
 
 #[tokio::test]
@@ -836,7 +1045,7 @@ fn research_manifest() -> Value {
     manifest
 }
 
-fn research_card() -> Value {
+pub(super) fn research_card() -> Value {
     json!({"version": 2, "result": {
         "type": "card/v1", "title": "Synthetic One v. \"Two\"", "fields": [{"label": "Citation", "value": "2099 ONSC 1 (CanLII)"}],
         "sections": [
@@ -929,6 +1138,72 @@ async fn research_sends_only_the_typed_words_and_offers_citations_with_approved_
     desk.post("/app/draft/open", &[("id", data(&page, "id"))]).await.says(200, "id=\"draft-editor\"");
 }
 
+async fn open_research() -> (Desk, super::plugin_pages::Desk, String, Value) {
+    let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
+    plugin.backend.answer(200, &research_card());
+    let desk = Desk { plugins: plugin.state(make_staff_state()).plugins, ..Desk::new(true) };
+    let tag = data(&desk.document(ADA).await, "person").to_owned();
+    let pane = desk.api("research", &tag, JSON, "{}".to_owned()).await.json();
+    let revision = after(pane["html"].as_str().unwrap(), "data-revision=\"").split('"').next().unwrap();
+    let search = json!({"package": "firm.demo", "revision": revision, "action": "find", "values": {"f:query": "typed words"}});
+    (desk, plugin, tag, search)
+}
+
+#[tokio::test]
+async fn research_refuses_stale_unknown_and_revoked_searches_before_dispatch() {
+    let (desk, plugin, tag, search) = open_research().await;
+    let refused = async |body: &Value| {
+        let reply = desk.api("research_run", &tag, JSON, body.to_string()).await;
+        reply.says(200, "Nothing was sent.");
+        assert_eq!(reply.json()["changed"], true);
+        assert_eq!(plugin.action_count(), 0);
+        assert!(plugin.backend.requests().is_empty());
+    };
+    let mut unknown = search.clone();
+    unknown["action"] = json!("unknown");
+    refused(&unknown).await;
+    let mut stale = search.clone();
+    stale["revision"] = json!("0".repeat(64));
+    refused(&stale).await;
+
+    let access = format!("{}/access", super::plugin_pages::ADMIN);
+    assert_eq!(plugin.admin(&access, &format!("staff={ADA}&allow=false")).await.status, StatusCode::OK);
+    refused(&search).await;
+}
+
+#[tokio::test]
+async fn research_hides_a_returned_card_if_draft_access_was_revoked() {
+    let (desk, plugin, tag, search) = open_research().await;
+    let world = desk.world.clone();
+    plugin.tamper(move |reply| {
+        world.lock().unwrap().plugin = NO_ACCESS;
+        Ok(reply)
+    });
+    let reply = desk.api("research_run", &tag, JSON, search.to_string()).await;
+    reply.says(403, "not_authorized");
+    assert!(!reply.text().contains("Demo source"));
+    assert_eq!(plugin.backend.requests().len(), 1);
+    desk.api("research_run", &tag, JSON, search.to_string()).await.says(403, "not_authorized");
+    assert_eq!(plugin.action_count(), 1);
+}
+
+#[tokio::test]
+async fn research_hides_a_returned_card_and_stops_new_searches_if_the_destination_changes() {
+    let (desk, plugin, tag, search) = open_research().await;
+    let backend = plugin.backend.clone();
+    plugin.tamper(move |reply| {
+        *backend.destination.lock().unwrap() = Some("https://changed.internal.example/v1/action");
+        Ok(reply)
+    });
+    let reply = desk.api("research_run", &tag, JSON, search.to_string()).await;
+    assert_eq!(reply.json()["changed"], true);
+    assert!(!reply.text().contains("Demo source") && !reply.text().contains("data-research-insert"));
+    assert_eq!(plugin.backend.requests().len(), 1);
+    desk.api("research_run", &tag, JSON, search.to_string()).await.says(200, "Nothing was sent.");
+    assert_eq!(plugin.action_count(), 1);
+    assert_eq!(plugin.backend.requests().len(), 1);
+}
+
 /// Answers each request like a plugin service of a firm that has only the Draft licence.
 struct DraftOnly;
 impl PluginForward for DraftOnly {
@@ -1004,7 +1279,25 @@ async fn editor_files_are_checked_code_and_the_word_file_does_not_need_them() {
 async fn serve_the_browser_test() {
     let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let editor = EditorFiles::load(std::path::Path::new(&set("DRAFT_BROWSER_EDITOR"))).unwrap();
-    let desk = Desk::start(tempfile::tempdir().unwrap(), Some(editor), Some(set("DRAFT_BROWSER_PROGRAM").into()));
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    // Synthetic key used only by this local browser harness.
+    let signer = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
+    let mut keys =
+        vec![linchpin_draft_contract::firm::TrustedKey { id: "browser-test".into(), key: signer.public_key().as_ref().try_into().unwrap() }];
+    let hosted = std::env::var_os("DRAFT_BROWSER_ASSISTANT_CONFIG").map(|path| {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        let cfg: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let string = |name: &str| cfg[name].as_str().unwrap();
+        let key: [u8; 32] = URL_SAFE_NO_PAD.decode(string("public_key")).unwrap().try_into().unwrap();
+        keys.push(linchpin_draft_contract::firm::TrustedKey { id: string("key_id").to_owned(), key });
+        let credential = std::fs::read_to_string(string("credential_file")).unwrap();
+        linchpin_draft_service::assistant::Client::new(
+            linchpin_auth_client::Server::parse(string("origin")).unwrap(),
+            string("deployment").to_owned(),
+            Secret::from_string(credential.trim().to_owned()),
+        )
+    });
+    let desk = Desk::start(tempfile::tempdir().unwrap(), Some(editor), Some(set("DRAFT_BROWSER_PROGRAM").into()), keys, hosted);
     let show = "export default () => { document.getElementById('share-compose').hidden = false; };";
     let share = ShareState {
         exchange: Arc::new(ShareAuth(Mutex::new(None))),
@@ -1012,10 +1305,25 @@ async fn serve_the_browser_test() {
         public_origin: "https://share.firm.example".into(),
         files: Arc::new(module_files(show)),
     };
-    let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
-    plugin.backend.answer(200, &research_card());
+    let sign_dir = sign_drafts::Dir::new();
+    let (plugin, sign) = if let Some(path) = std::env::var_os("DRAFT_BROWSER_LEGALX_MANIFEST") {
+        let plugin = super::plugin_pages::Desk::empty();
+        plugin.enable("firm.canlii", linchpin_canlii_plugin::MANIFEST).await;
+        plugin.enable("firm.legalx", &std::fs::read_to_string(path).unwrap()).await;
+        let (mut app, _, _) = sign_relay::mount(Err(linchpin_app::firm_sign::FirmError::Unknown), &sign_dir);
+        let sign = Arc::get_mut(app.sign.as_mut().unwrap()).unwrap();
+        sign.files = Arc::new(module_files("export default () => { document.getElementById('sign-workspace').hidden = false; };"));
+        (plugin, app.sign)
+    } else {
+        let plugin = super::plugin_pages::Desk::ready_with(&research_manifest()).await;
+        plugin.backend.answer(200, &research_card());
+        (plugin, None)
+    };
     let bridge = Arc::new(Fake(desk.world.clone()));
-    let state = AppState { bridge, draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), ..plugin.state(make_staff_state()) };
+    let mut state = AppState { bridge, draft: Some(desk.draft.clone()), share: Some(Arc::new(share)), sign, ..plugin.state(make_staff_state()) };
+    if let Ok(host) = std::env::var("DRAFT_BROWSER_HOST") {
+        state.expected_hostname = host.into();
+    }
     // The script changes the world with these addresses. The app does not have them.
     let world = desk.world.clone();
     let change = move |axum::extract::Path(change): axum::extract::Path<String>| async move {
@@ -1027,12 +1335,28 @@ async fn serve_the_browser_test() {
             "not-linked" => world.linked = false,
             "licence-expired" => world.plugin = EXPIRED,
             "licence-active" => world.plugin = ACTIVE,
+            "template-publisher" => world.plugin = Some(PluginAccess { access: true, licence_active: true, templates: true }),
+            "template-conflicts" => {
+                world.plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+                world.firm_conversion = true;
+            }
             "no-access" => world.plugin = NO_ACCESS,
             _ => return StatusCode::NOT_FOUND,
         }
         StatusCode::OK
     };
-    let app = axum::Router::new().route("/browser-test/{change}", axum::routing::post(change)).fallback_service(routes(state));
+    let plugin = Arc::new(plugin);
+    let evidence = move || async move {
+        let audit = super::plugins::send(plugin.state(make_state(true)), "GET", "/app/admin/plugins/audit", "", None).await;
+        assert_eq!(audit.status, StatusCode::OK);
+        assert!(!audit.body.contains(super::plugins::KEY));
+        let audit: Value = serde_json::from_str(&audit.body).unwrap();
+        axum::Json(json!({"requests": plugin.backend.requests(), "audit": audit, "staff": ADA}))
+    };
+    let app = axum::Router::new()
+        .route("/browser-test/{change}", axum::routing::post(change))
+        .route("/browser-test/research", axum::routing::get(evidence))
+        .fallback_service(routes(state));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", set("DRAFT_BROWSER_PORT").parse::<u16>().unwrap())).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }

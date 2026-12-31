@@ -23,11 +23,11 @@ use rusqlite::{OptionalExtension, Transaction, params};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlanStatus {
-    /// Provisioned Free: no activated grant, so the Free allowance applies.
+    /// Provisioned Free: no activated grant.
     Free,
-    /// A current Share grant: the Share creation cap is removed.
+    /// A current Share grant.
     Active,
-    /// A Share grant past its expiry: the Free allowance applies.
+    /// A Share grant past its expiry: free publication policy applies.
     Expired,
     /// No usable state: unprovisioned, corrupt, wrongly bound or unverifiable.
     Unavailable,
@@ -36,7 +36,7 @@ pub enum PlanStatus {
 /// Where the effective Share coverage came from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum GrantSource {
-    /// No grant: Free allowance.
+    /// No activated grant.
     None,
     /// A current or expired LP2 (legacy) grant.
     Legacy,
@@ -115,6 +115,8 @@ fn module_name(module: ModuleId) -> &'static str {
         ModuleId::Extraction => "extraction",
         ModuleId::ExternalPlugins => "external_plugins",
         ModuleId::Draft => "draft",
+        ModuleId::Finance => "finance",
+        ModuleId::Time => "time",
     }
 }
 
@@ -129,6 +131,8 @@ fn module_from_name(name: &str) -> Option<ModuleId> {
         "extraction" => ModuleId::Extraction,
         "external_plugins" => ModuleId::ExternalPlugins,
         "draft" => ModuleId::Draft,
+        "finance" => ModuleId::Finance,
+        "time" => ModuleId::Time,
         _ => return None,
     })
 }

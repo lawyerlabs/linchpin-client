@@ -337,7 +337,7 @@ def open_from_list(page, name="Statement of Claim"):
 def refused(page, words):
     """Saves, and the server refuses. The page says so and keeps the text."""
     page.locator("#draft-save").click()
-    expect(page.locator("#draft-state")).to_contain_text("Not saved.", timeout=60_000)
+    expect(page.locator("#draft-state")).to_contain_text("Unable to save.", timeout=60_000)
     expect(page.locator("#draft-state")).to_contain_text(words)
 
 
@@ -499,6 +499,171 @@ def research(desk):
         page.get_by_role("button", name="Download Word", exact=True).click()
     with zipfile.ZipFile(word.value.path()) as package:
         assert link.replace("&", "&amp;") in package.read("word/_rels/document.xml.rels").decode(), "the Word file does not have the link"
+
+
+LOOKUPS = {
+    "firm.canlii": {
+        "research_case": {"database_id": "onsc", "case_id": "2099onsc1"},
+        "graph_case": {"database_id": "onsc", "case_id": "2099onsc2"},
+        "research_statute": {"database_id": "ons", "statute_id": "synthetic-statute"},
+    },
+    "firm.legalx": {
+        "search_cases": {"case_words": "synthetic case terms"},
+        "case_brief": {"citation": "2099 ONSC 1"},
+        "search_legislation": {"law_words": "synthetic law terms"},
+        "read_provision": {"act": "synthetic-act", "provision": "s. 42"},
+    },
+}
+
+
+def open_research(page):
+    mobile = page.viewport_size["width"] < 500
+    if mobile:
+        page.locator(".rail-toggle").click()
+    launch = page.locator((".rail-tools" if mobile else ".strip-app-tools") + ' [aria-controls="tool-research"]')
+    expect(launch).to_be_visible()
+    launch.press("Enter")
+    expect(page.locator("#tool-research h2")).to_be_focused()
+    expect(page.locator("#tool-research")).to_have_count(1)
+    expect(page.locator('[data-panel-id="research"]')).to_have_count(0)
+    return launch
+
+
+def lookup(page, package, action):
+    panel = page.locator("#tool-research")
+    panel.locator("#research-provider").select_option(package)
+    panel.locator("#research-action").select_option(action)
+    inputs = LOOKUPS[package][action]
+    expect(panel.locator("[data-research-field]:visible")).to_have_count(len(inputs))
+    for key, value in inputs.items():
+        panel.locator(f'[data-research-field="f:{key}"]:visible').fill(value)
+    submit = panel.locator("[data-research-run]:visible")
+    expect(submit).to_have_attribute("data-research-run", action)
+    expect(submit.locator("..")).to_contain_text("https://demo.internal.example/v1/action")
+    with page.expect_response(lambda r: r.url == ORIGIN + "/app/research" and r.request.method == "POST") as sent:
+        submit.press("Enter")
+    reply = sent.value
+    assert reply.status == 200
+    body = reply.request.post_data_json
+    assert set(body) == {"package", "revision", "action", "values"} and body["package"] == package and body["action"] == action
+    assert body["values"] == {"f:" + key: value for key, value in inputs.items()}
+    result = panel.locator("[data-research-result]:visible")
+    operation = package.removeprefix("firm.") + "." + action
+    for words in ("Retrieved, not verified.", "Demo source", operation, "2026-12-23T10:00:00Z", "This list is not complete."):
+        expect(result).to_contain_text(words)
+    expect(result.locator("a")).to_have_attribute("href", "https://www.canlii.org/en/synthetic")
+    return {"version": 2, "operation": operation, "inputs": inputs}
+
+
+def panel_shot(desk, page, name):
+    panel = page.locator("#tool-research")
+    desk.fits(page, name)
+    assert panel.evaluate("p => p.scrollWidth <= p.clientWidth"), name
+    tree = panel.aria_snapshot()
+    assert 'heading "Research"' in tree and 'button "Close Research"' in tree, tree
+    (desk.evidence / f"{desk.part}-{name}.aria.txt").write_text(tree)
+    desk.shot(page, name)
+
+
+def shared_research(desk):
+    """Direct lookup uses the real plugin service and no Assistant or model."""
+    expected = []
+    for size in (SIZES[-1], SIZES[0]):
+        page = desk.context(size).new_page()
+        for path in ("", "sign/drafts", "sign", "share", "draft", "plugins/firm.canlii", "plugins/firm.legalx"):
+            assert page.goto(ORIGIN + "/app/" + path).status == 200, path
+            launch = open_research(page)
+            if not path:
+                for package, actions in LOOKUPS.items():
+                    for action in actions:
+                        expected.append(lookup(page, package, action))
+                        expect(page.locator("[data-research-insert]")).to_have_count(0)
+                        if action in ("research_case", "read_provision"):
+                            panel_shot(desk, page, f"{size[0]}-{action}")
+            page.keyboard.press("Escape")
+            expect(page.locator("#tool-research")).to_be_hidden()
+            expect(launch).to_be_focused()
+    assert not any("/assistant/" in url or "/chat/" in url or "/mcp/" in url for url in desk.addresses)
+    with urllib.request.urlopen(f"http://127.0.0.1:{desk.app_port}/browser-test/research", timeout=10) as response:
+        proof = json.load(response)
+    assert [json.loads(request) for request in proof["requests"]] == expected
+    audit = proof["audit"]["events"]
+    results = [row for row in audit if row["decision"] == "result"]
+    assert len(results) == len(expected) and all(row["actor"] == proof["staff"] for row in results)
+    assert all(value not in json.dumps(audit) for request in expected for value in request["inputs"].values())
+    desk.notes.append(f"{len(results)} exact requests and staff audit entries, no terms in audit.")
+
+
+def research_session(desk):
+    """A shared panel must preserve Draft's leave prompt and clear its results on session lock."""
+    context, page = create(desk)
+    type_text(page, "LOCKEDEDIT")
+    with page.expect_event("dialog", timeout=5000) as prompt:
+        page.once("dialog", lambda dialog: dialog.dismiss())
+        page.locator('.app-rail a[href="/app/"]').click(no_wait_after=True)
+    assert prompt.value.type == "beforeunload"
+    assert "LOCKEDEDIT" in editor_text(page)
+    launch = open_research(page)
+    lookup(page, "firm.canlii", "research_case")
+    context.clear_cookies()
+    page.locator("#draft-save").click()
+    expect(page.locator("#draft-locked")).to_be_visible()
+    expect(page.locator("#tool-research")).to_be_hidden()
+    expect(launch).to_be_hidden()
+    expect(page.locator("#tool-research [data-research-content]")).to_be_empty()
+    desk.sign_in(context)
+    page.locator("#draft-unlock").click()
+    expect(page.locator("#draft-locked")).to_be_hidden()
+    expect(page.locator("#draft-state")).to_contain_text(re.compile("^Saved"), timeout=60_000)
+    assert "LOCKEDEDIT" in editor_text(page)
+    open_research(page)
+    expect(page.locator('[data-research-field="f:case_id"]')).to_have_value("")
+    expect(page.locator("#tool-research [data-research-insert]")).to_have_count(0)
+
+
+def shared_insertion(desk, package, action):
+    """Inserting a reviewed result is one editor change, including its provenance."""
+    _, page = create(desk)
+    text, link = 'Synthetic One v. "Two", 2099 ONSC 1 (CanLII)', "https://www.canlii.org/en/synthetic"
+    sources = page.locator("#draft-sources a")
+    open_research(page)
+    expected = lookup(page, package, action)
+    panel = page.locator("#tool-research")
+    insert = panel.get_by_role("button", name=f"Insert citation: {text}", exact=True)
+    expect(insert).to_have_attribute("data-url", link)
+    assert text not in inner_text(page)
+    panel_shot(desk, page, "review")
+    insert.click()
+    expect(panel.get_by_role("status")).to_contain_text("The citation cannot go here.")
+    assert text not in inner_text(page)
+    type_text(page, "MYWORDS")
+    insert.click()
+    until(page, lambda: "MYWORDS" + text in inner_text(page), "the approved citation did not land at the cursor", 20)
+    expect(panel).to_be_hidden()
+    save(page)
+    tool(page, "To finish")
+    expect(sources).to_have_attribute("href", link)
+    page.locator("#wordcraft_canvas").focus()
+    page.keyboard.press("Control+z")
+    until(page, lambda: text not in inner_text(page), "one undo should remove exactly the citation", 20)
+    assert "MYWORDS" in inner_text(page)
+    save(page)
+    expect(sources).to_have_count(0)
+    page.locator("#wordcraft_canvas").focus()
+    page.keyboard.press("Control+y")
+    until(page, lambda: text in inner_text(page), "one redo should restore the citation", 20)
+    save(page)
+    page.reload()
+    editor_ready(page)
+    until(page, lambda: "MYWORDS" + text in inner_text(page), "the saved citation is missing after reload")
+    expect(sources).to_have_attribute("href", link)
+    with page.expect_download() as word:
+        page.locator(".draft-menu > summary").click()
+        page.get_by_role("button", name="Download Word", exact=True).click()
+    with zipfile.ZipFile(word.value.path()) as exported:
+        assert link in exported.read("word/_rels/document.xml.rels").decode()
+    with urllib.request.urlopen(f"http://127.0.0.1:{desk.app_port}/browser-test/research", timeout=10) as response:
+        assert [json.loads(request) for request in json.load(response)["requests"]] == [expected]
 
 
 def restore(desk):
@@ -1227,14 +1392,24 @@ PARTS = {
 }
 
 
+SHARED_RESEARCH = {
+    "shared-research": shared_research,
+    "research-session": research_session,
+    "insert-canlii": lambda desk: shared_insertion(desk, "firm.canlii", "research_case"),
+    "insert-legalx": lambda desk: shared_insertion(desk, "firm.legalx", "case_brief"),
+}
+
+
 def run(part, args):
     """Runs one part with its own app and browser. Returns the reason if it fails."""
     started = time.monotonic()
     port, app_port = free_port(), free_port()
     with tempfile.TemporaryDirectory(prefix="draft-browser-") as folder:
-        app = subprocess.Popen([args.app_tests, "--ignored", "--exact", "draft::serve_the_browser_test"], stdout=subprocess.DEVNULL,
-                               env=dict(os.environ, DRAFT_BROWSER_EDITOR=str(args.editor_dir.resolve()),
-                                        DRAFT_BROWSER_PROGRAM=str(args.draft_service.resolve()), DRAFT_BROWSER_PORT=str(app_port)))
+        env = dict(os.environ, DRAFT_BROWSER_EDITOR=str(args.editor_dir.resolve()),
+                   DRAFT_BROWSER_PROGRAM=str(args.draft_service.resolve()), DRAFT_BROWSER_PORT=str(app_port))
+        if part in SHARED_RESEARCH:
+            env["DRAFT_BROWSER_LEGALX_MANIFEST"] = str(args.legalx_manifest.resolve())
+        app = subprocess.Popen([args.app_tests, "--ignored", "--exact", "draft::serve_the_browser_test"], stdout=subprocess.DEVNULL, env=env)
         try:
             for _ in range(100):
                 assert app.poll() is None, "the app stopped before it was ready"
@@ -1276,9 +1451,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for name in ("--app-tests", "--draft-service", "--editor-dir", "--chromium", "--evidence"):
         parser.add_argument(name, required=True, type=Path)
-    parser.add_argument("--only", nargs="+", choices=PARTS, default=list(PARTS))
+    parser.add_argument("--legalx-manifest", type=Path, help="Exact approved LegalX manifest for the shared Research checks")
+    parser.add_argument("--only", nargs="+", choices=PARTS | SHARED_RESEARCH)
     parser.add_argument("--jobs", type=int, default=3, help="parts at the same time (default: 3)")
     args = parser.parse_args()
+    if args.legalx_manifest:
+        PARTS.update(SHARED_RESEARCH)
+    args.only = args.only or list(PARTS)
+    if any(part not in PARTS for part in args.only):
+        parser.error("shared Research checks require --legalx-manifest")
     args.evidence.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(args.jobs) as pool:
         failed = [reason for reason in pool.map(lambda part: run(part, args), args.only) if reason]

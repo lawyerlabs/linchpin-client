@@ -9,7 +9,8 @@
 mod case;
 mod editor;
 mod form;
-mod research;
+pub(super) mod research;
+mod templates;
 
 use super::icons::counted_heading;
 use super::plugin_pages::Client;
@@ -24,9 +25,8 @@ use crate::share::{ForwardError, Method, Upstream};
 use axum::{
     Form, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
-    middleware::Next,
     response::Response,
     routing::{get, post},
 };
@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-const HOME: &str = "/app/draft";
+pub(super) const HOME: &str = "/app/draft";
 /// Forms with IDs only.
 const SMALL: usize = 4096;
 const RETENTION_DAYS: i64 = 30;
@@ -60,37 +60,30 @@ pub fn routes() -> Router<AppState> {
         .route("/app/draft/page.js", get(editor::script))
         .route("/app/draft/list.js", get(editor::list_script))
         .route("/app/draft/editor/{*path}", get(editor::file))
+        .route("/app/draft/templates", get(templates::list))
+        .route("/app/draft/templates/new", get(templates::conversion::new))
+        .route("/app/draft/templates/conversion/upload", post(templates::conversion::upload).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))
+        .route("/app/draft/templates/conversion/read", post(templates::conversion::read).layer(small()))
+        .route("/app/draft/templates/conversion/message", post(templates::conversion::message).layer(small()))
+        .route("/app/draft/templates/conversion/accept", post(templates::conversion::accept).layer(small()))
+        .route("/app/draft/templates/conversion/cancel", post(templates::conversion::cancel).layer(small()))
+        .route("/app/draft/templates/import", post(templates::import).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))
+        .route("/app/draft/templates/review", post(templates::review).layer(small()))
+        .route("/app/draft/templates/publish", post(templates::publish).layer(small()))
+        .route("/app/draft/templates/lifecycle", post(templates::lifecycle).layer(small()))
+        .route("/app/draft/templates/lifecycle/confirm", post(templates::lifecycle_confirm).layer(small()))
+        .route("/app/draft/templates/download", post(templates::download).layer(small()))
         .route("/app/draft/api/{call}", post(editor::api).layer(DefaultBodyLimit::max(MAX_DOCUMENT_REQUEST)))
 }
 
-// ── menu ─────────────────────────────────────────────────────────────────────
-
-tokio::task_local! {
-    /// Whether the menu of this page shows Draft.
-    static IN_MENU: bool;
-}
-
-/// Set by [`menu`] for each page. Without it, the menu does not show Draft.
-pub(super) fn in_menu() -> bool {
-    IN_MENU.try_with(|shown| *shown).unwrap_or(false)
-}
-
-/// Finds whether the person can use Draft, before a page draws the menu.
-pub(super) async fn menu(State(s): State<AppState>, request: Request, next: Next) -> Response {
-    let shown = shown_in_menu(&s, request.uri().path(), request.headers()).await;
-    IN_MENU.scope(shown, next.run(request)).await
-}
-
-async fn shown_in_menu(s: &AppState, path: &str, headers: &HeaderMap) -> bool {
+/// Whether the menu shows Draft to this person.
+pub(super) async fn shown_in_menu(s: &AppState, headers: &HeaderMap) -> bool {
     /// A slow Draft service must not hold the other pages.
     const WAIT: Duration = Duration::from_secs(2);
-    // Files, API answers and the Draft pages do not need the menu check. A dot marks a file, but not in the ID of a plugin.
-    let plugin = path.starts_with("/app/plugins/") || path.starts_with("/app/admin/plugins/");
-    let is_page = path.starts_with("/app") && (plugin || !path.contains('.')) && !path.contains("/api/") && !path.starts_with(HOME);
-    let Some(draft) = s.draft.as_ref().filter(|_| is_page && host_ok(headers, &s.expected_hostname)) else { return false };
+    let Some(draft) = s.draft.as_ref() else { return false };
     let Some(session) = session_cookie(headers) else { return false };
     let tag = session_tag(&session);
-    if let Some(shown) = draft.in_menu(&tag) {
+    if let Some(shown) = draft.menu.get(&tag) {
         return shown;
     }
     let check = async {
@@ -102,7 +95,7 @@ async fn shown_in_menu(s: &AppState, path: &str, headers: &HeaderMap) -> bool {
         }
     };
     let shown = tokio::time::timeout(WAIT, check).await.unwrap_or(None);
-    draft.set_menu(&tag, shown);
+    draft.menu.set(&tag, shown);
     shown.unwrap_or(false)
 }
 
@@ -110,7 +103,7 @@ async fn shown_in_menu(s: &AppState, path: &str, headers: &HeaderMap) -> bool {
 
 /// Why a call to the Draft service gave no result.
 #[derive(Debug)]
-enum Fail {
+pub(super) enum Fail {
     NotSent,
     /// It was sent, and the answer is not known.
     Unsure,
@@ -120,11 +113,13 @@ enum Fail {
         code: String,
         reason: String,
         at: String,
+        message: String,
+        hits: Vec<serde_json::Value>,
     },
 }
 
 /// The delegated token, and the Auth user ID.
-async fn delegate(draft: &Arc<DraftState>, session: String) -> Result<(String, String), AuthError> {
+pub(super) async fn delegate(draft: &Arc<DraftState>, session: String) -> Result<(String, String), AuthError> {
     let exchange = draft.exchange.clone();
     let done = tokio::task::spawn_blocking(move || exchange.delegate(Secret::from_string(session))).await;
     done.unwrap_or(Err(AuthError::Unavailable)).map(|(token, person)| (token.expose().to_owned(), person))
@@ -159,12 +154,23 @@ async fn call_raw(draft: &Arc<DraftState>, token: &str, path: &str, body: Bytes)
         reason: String,
         #[serde(default)]
         at: String,
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        hits: Vec<serde_json::Value>,
     }
     let wire: Wire = serde_json::from_slice(&reply.body).map_err(|_| Fail::Unexpected)?;
-    Err(Fail::Refused { status: reply.status, code: wire.error.code, reason: wire.error.reason, at: wire.error.at })
+    Err(Fail::Refused {
+        status: reply.status,
+        code: wire.error.code,
+        reason: wire.error.reason,
+        at: wire.error.at,
+        message: wire.error.message,
+        hits: wire.error.hits,
+    })
 }
 
-async fn call<T: DeserializeOwned>(draft: &Arc<DraftState>, token: &str, path: &str, body: &Value) -> Result<T, Fail> {
+pub(super) async fn call<T: DeserializeOwned>(draft: &Arc<DraftState>, token: &str, path: &str, body: &Value) -> Result<T, Fail> {
     let reply = call_raw(draft, token, path, body.to_string().into()).await?;
     serde_json::from_slice(&reply).map_err(|_| Fail::Unexpected)
 }
@@ -198,7 +204,7 @@ impl Fail {
         let (status, code, reason, at) = match self {
             Self::NotSent => return (StatusCode::SERVICE_UNAVAILABLE, DOWN.to_owned()),
             Self::Unsure | Self::Unexpected => return (StatusCode::BAD_GATEWAY, UNSURE.to_owned()),
-            Self::Refused { status, code, reason, at } => (*status, code.as_str(), reason.as_str(), at.as_str()),
+            Self::Refused { status, code, reason, at, .. } => (*status, code.as_str(), reason.as_str(), at.as_str()),
         };
         let words = match code {
             "not_authorized" => NO_ACCESS.to_owned(),
@@ -323,13 +329,14 @@ impl Staff {
         let access = match access(&draft, &token, &person).await {
             Ok(access) => access,
             Err(fail) => {
-                draft.set_menu(&tag, fail.is("not_authorized").then_some(false));
+                draft.menu.set(&tag, fail.is("not_authorized").then_some(false));
                 let (status, words) = fail.explain(&draft, None);
                 return Err(refuse(&shell, status, &words));
             }
         };
-        draft.set_menu(&tag, Some(true));
+        draft.menu.set(&tag, Some(true));
         shell.draft = true;
+        shell.tag = Some(tag);
         let plugins = Client::new(s, session.clone());
         Ok(Self {
             draft,
@@ -420,6 +427,9 @@ struct Draft {
     revision: u64,
     template: String,
     template_version: u32,
+    /// The name of a firm template.
+    #[serde(default)]
+    template_name: Option<String>,
     versions: Vec<u64>,
     saved: Vec<Option<String>>,
     incomplete: bool,
@@ -458,7 +468,8 @@ impl Draft {
     }
 
     fn kind(&self, draft: &DraftState) -> String {
-        self.document(draft).map_or_else(|| "Document".to_owned(), |d| d.template.name.clone())
+        let released = self.document(draft).map(|d| &d.template.name);
+        released.or(self.template_name.as_ref()).map_or_else(|| "Document".to_owned(), String::clone)
     }
 
     fn name(&self, draft: &DraftState) -> String {
@@ -530,8 +541,11 @@ async fn start_page(staff: &Staff, owner: &str, by: GroupBy, said: &str) -> Page
         unavailable: usize,
     }
     let body = json!({"owner": owner});
-    let (documents, cases) =
-        tokio::join!(staff.call::<Documents>("documents/list", body.clone()), staff.call::<Proceedings>("proceedings/list", body.clone()));
+    let (documents, cases, firm) = tokio::join!(
+        staff.call::<Documents>("documents/list", body.clone()),
+        staff.call::<Proceedings>("proceedings/list", body.clone()),
+        templates::listing(&staff.draft, &staff.token, &staff.person)
+    );
     let mut documents = documents.map_err(|e| staff.fail(&e))?;
     let mut cases = cases.map_err(|e| staff.fail(&e))?;
     documents.documents.sort_by(|a, b| b.updated.cmp(&a.updated));
@@ -547,6 +561,10 @@ async fn start_page(staff: &Staff, owner: &str, by: GroupBy, said: &str) -> Page
         "</div>".to_owned()
     };
     let mut main = counted_heading("Documents", &count.to_string(), &format!("Number of documents: {count}.")).replace("</div>", &new);
+    // Only a publisher works with the list of templates. Others choose one on the New document page.
+    if firm.is_ok_and(|firm| firm.publisher) {
+        main += "<p><a href=\"/app/draft/templates\">Firm templates</a></p>";
+    }
     main += said;
     if !staff.active {
         main += &alert(EXPIRED);
@@ -585,7 +603,7 @@ fn filter(staff: &Staff, owner: &str, by: GroupBy) -> String {
         let options: String = std::iter::once(option(&staff.person, "Your documents", staff.person == owner))
             .chain(staff.owners.iter().map(|o| option(&o.user_id, &o.display_name, o.user_id == owner)))
             .collect();
-        format!("<p><label for=\"draft-owner\">Whose documents</label><select id=\"draft-owner\" name=\"owner\">{options}</select></p>")
+        format!("<p><label for=\"draft-owner\">Whose documents</label><select data-combobox id=\"draft-owner\" name=\"owner\">{options}</select></p>")
     };
     let groups = option("case", "Case", by == GroupBy::Case) + &option("nothing", "Nothing", by == GroupBy::Nothing);
     format!(
@@ -740,9 +758,14 @@ async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(body):
         }
         None => None,
     };
-    let Some(slug) = body.template else { return choose(&staff, &owner, case.as_ref(), None, StatusCode::OK, "") };
+    let Some(slug) = body.template else { return choose(&staff, &owner, case.as_ref(), None, StatusCode::OK, "").await };
     let fits = |d: &&Document| d.template.slug == slug && case.as_ref().is_none_or(|case| case::fits(case, d));
-    let document = staff.draft.release.offered().find(fits).ok_or_else(|| staff.bad())?;
+    // A firm template has no case. The service checks that it is published.
+    let document = if slug.starts_with(templates::PREFIX) && case.is_none() {
+        None
+    } else {
+        Some(staff.draft.release.offered().find(fits).ok_or_else(|| staff.bad())?)
+    };
     let token = body.once.filter(|token| valid_id(token)).ok_or_else(|| staff.bad())?;
     // Each choice of the page is a different document. A person can go back and make a second choice.
     let of_choice: String = Sha256::digest(format!("{token} {slug}"))[..16].iter().map(|b| format!("{b:02x}")).collect();
@@ -761,7 +784,7 @@ async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(body):
         id: String,
     }
     let request = json!({
-        "owner": owner, "proceeding": case.as_ref().map(|case| &case.id), "template": slug, "details": {}, "kept": form::suggested(&document.template),
+        "owner": owner, "proceeding": case.as_ref().map(|case| &case.id), "template": slug, "details": {}, "kept": document.map(|d| form::suggested(&d.template)).unwrap_or_default(),
     });
     match staff.call::<Created>("documents/create", request).await {
         Ok(created) => {
@@ -772,14 +795,14 @@ async fn new_document(State(s): State<AppState>, headers: HeaderMap, Form(body):
             if !fail.unsure() {
                 once.give_back(&of_choice);
             }
-            let (status, words) = fail.explain(&staff.draft, Some(document));
-            choose(&staff, &owner, case.as_ref(), Some(&token), status, &alert(&words))
+            let (status, words) = fail.explain(&staff.draft, document);
+            choose(&staff, &owner, case.as_ref(), Some(&token), status, &alert(&words)).await
         }
     }
 }
 
 /// The documents that a person can start. One click makes the document and opens it.
-fn choose(staff: &Staff, owner: &str, case: Option<&Proceeding>, once: Option<&str>, status: StatusCode, said: &str) -> Page {
+async fn choose(staff: &Staff, owner: &str, case: Option<&Proceeding>, once: Option<&str>, status: StatusCode, said: &str) -> Page {
     let once = match once {
         Some(token) => token.to_owned(),
         None => staff.draft.once.issue().ok_or_else(|| staff.stop(StatusCode::SERVICE_UNAVAILABLE, "Linchpin cannot start this step. Try again."))?,
@@ -801,8 +824,9 @@ fn choose(staff: &Staff, owner: &str, case: Option<&Proceeding>, once: Option<&s
         Some(case) => format!("For <strong>{}</strong>. Choose a document. It opens at once.", html_escape(titled(&case.title))),
         None => "Choose a document. It opens at once. You can add the case now or later.".to_owned(),
     };
+    let firm = if case.is_none() { templates::choices(staff).await } else { String::new() };
     let main = format!(
-        "<h1>New document</h1><p class=\"muted\">{about}</p>{said}<form method=\"post\" action=\"/app/draft/new\">{}{}{}{}{}</form>\
+        "<h1>New document</h1><p class=\"muted\">{about}</p>{said}<form method=\"post\" action=\"/app/draft/new\">{}{}{}{}{}{firm}</form>\
          <p><a href=\"{HOME}\">Back to Documents</a></p>",
         hidden("owner", owner),
         case.map(|case| hidden("proceeding", &case.id)).unwrap_or_default(),

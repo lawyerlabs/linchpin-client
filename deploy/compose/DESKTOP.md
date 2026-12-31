@@ -12,7 +12,7 @@ link.
 
 You need:
 
-- Linux: Docker Engine. Windows: WSL, with Docker Engine in it or Docker Desktop.
+- Linux: Docker Engine 28.1 or later. Windows: WSL, with that Docker Engine in it or Docker Desktop.
   Mac: Docker Desktop. Mac is not tested.
 - Docker Compose 2.24.4 or newer.
 - Git.
@@ -86,7 +86,8 @@ Share sender**.
 Recipients open the link in a browser. They do not need Tailscale. A new public
 address can take up to 10 minutes to work.
 
-The Free plan permits 5 publications in each calendar month (UTC) for the firm.
+The Free plan has no monthly publication limit for files or notes. Share records
+monthly usage and still applies upload and recipient protections.
 
 ## Use a paid Share plan
 
@@ -179,6 +180,12 @@ administrator activates them.
 
 Setup puts the signed Draft package from the image in `data/draft-package/`.
 
+### Add Finance, Time or Assistant
+
+Finance, Time, Assistant and the Register are separate signed downloads. They are not in the release or in this setup.
+[Apps](RELEASE.md#apps) shows how to install them with a button in the staff app, or with commands. Setup makes their network, settings and folders,
+also if the firm never installs them. The service `app-gate` is the only way between Linchpin and an app.
+
 ### Use the CanLII plugin
 
 The CanLII backend is in the stack. It can reach only `api.canlii.org`.
@@ -199,60 +206,61 @@ Docker reports that a network range overlaps, see
 
 ### Use the LegalX plugin
 
-LegalX is optional. Its backend can reach only `mcp.legalx.ca`. The image is private,
-and a firm needs a paid LegalX plan. Linchpin gives you the image address, a registry
-account with read access, the plugin manifest and the LegalX key of the firm.
+LegalX requires a paid plan and a firm key. Guided setup enables the hosted
+destination. An administrator still has to approve it.
 
-Add the backend to the stack:
+1. [Activate External Plugins](#use-external-plugins-and-draft) and get your firm's
+   key from LegalX.
+2. In **Settings**, open **Manage plugins**, then **Available**. For LegalX,
+   select **Review and install**.
+3. Compare the destination with `https://plugins.linchpinpractice.com/legalx/v2/action`.
+   If it differs, stop and check the setup.
+4. Enter the key, choose who can use LegalX and select **Approve and install**.
 
-1. In `.env`, add `:compose.legalx.yaml` to the end of `COMPOSE_FILE`.
-2. In `.env`, set `LINCHPIN_LEGALX_IMAGE` to the image address. It must end with a
-   `sha256` digest.
-3. Download the image. Docker asks for the registry token. Do not write the token in
-   a command or in `.env`:
+**Warning:** A search sends the firm's key and the search words to the hosted
+LegalX service. Do not enter client information.
+
+### Move from the local LegalX backend
+
+An [update](#update-an-earlier-setup) keeps the local backend if
+`compose.legalx.yaml` is still in the stack. Setup leaves custom backend and
+key mount settings alone. These steps are for the original guided overlay only.
+
+1. Update the guided stack with the overlay still enabled and start it in its
+   usual folder. Back up the stack and plan a maintenance window. Keep the old
+   image for rollback. Do not uninstall LegalX or delete its key.
+2. In the stack folder, as its owner, run this command on the Docker host
+   with Python 3.11 or later. Use the local Docker context and a terminal
+   without Compose or Linchpin overrides. For a signed release, put
+   `linchpin-stack` on your command path.
 
    ```sh
-   docker login ghcr.io --username <registry account>
-   docker compose pull legalx
-   docker logout ghcr.io
+   python3 desktop-setup.py --migrate-legalx
    ```
 
-   **Warning:** Docker can keep the token as plain text in `~/.docker/config.json`
-   until you log out.
-4. Run setup, then start the stack:
+3. Check the project name, then type `MIGRATE` to continue. Any other answer
+   cancels. The command checks the overlay, backend settings, running services
+   and network membership. If any check fails, leave the local setup in place
+   and ask the operator to review it.
+4. The command saves `.env.before-legalx`, removes the overlay and image
+   setting from `.env`, stops plugins and the local backend and proxy, and runs
+   setup. Answer the usual setup questions. After setup switches to hosted
+   LegalX, the command removes the two local LegalX containers, starts the stack
+   and removes their three networks. It keeps the encrypted key and staff access.
+5. In **Manage plugins**, open LegalX and select **Review this version**.
+   Check the hosted destination above, approve it and verify staff access.
+   The old approval does not cover the new destination.
 
-   ```sh
-   docker compose run --rm init
-   docker compose up -d
-   docker compose restart plugins
-   ```
+If interrupted after the settings change, or to roll back, preserve any later
+changes to `.env`, then restore `.env.before-legalx` as `.env`. Run
+`docker compose run --rm init`, then `docker compose up -d` (for signed
+releases, `linchpin-stack start .`) and `docker compose restart plugins`.
+Review the local destination `https://legalx-proxy:8443/v2/action` again.
+The migration refuses to overwrite an existing rollback copy. Move it to a
+safe place before retrying.
 
-Then use the plugin:
-
-1. In **Settings**, open **Manage plugins** and upload the plugin manifest. The
-   review opens.
-2. Compare the destination with `https://legalx-proxy:8443/v2/action`.
-3. Enter the LegalX key, choose the staff who can use the plugin, and select
-   **Approve and install**.
-
-**Warning:** A search sends the words that staff type to LegalX. Do not type client
-information.
-
-To use a new image, set `LINCHPIN_LEGALX_IMAGE`, download the image, and run
-`docker compose up -d`.
-
-To remove the backend, uninstall the plugin in the app. Then remove
-`:compose.legalx.yaml` from `COMPOSE_FILE`, and run setup before you start the stack:
-
-```sh
-docker compose run --rm init
-docker compose up -d --remove-orphans
-docker compose restart plugins
-```
-
-**Warning:** The plugin service does not start if you remove the file and do not run
-setup. This also applies to a restore: add LegalX to the new stack before you start it,
-or run setup.
+After restoring a backup from a local installation, run setup with the
+intended stack files before restarting plugins.
 
 ## What setup does
 
@@ -398,7 +406,7 @@ docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.s
 docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
 ```
 
-The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `share-edge`,
+The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `app-gate`, `share-edge`,
 `share` and `share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
 with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 `/v1/shares/` and `/assets/`. The stack opens no ports on this computer.
@@ -441,10 +449,22 @@ docker compose up -d
 - Saved plugin keys are included, but they are encrypted. The key that opens them,
   `data/plugins-vault-key/plugin-vault.key`, is not included. After a restore on another computer,
   an administrator saves each plugin key again.
+- Assistant configuration and state in `data/apps/assistant/` are included in the encrypted backup
+  with their local keys and checkpoints. Stop Assistant as part of stopping the stack. After a
+  restore, reinstall the compatible signed Assistant package, configure the provider relay if
+  required, and verify staff access. A backup can restore a previously saved connection. Revoke
+  the key at the provider if it must stay disconnected after recovery.
+- **Warning:** Other apps in `data/apps/` are excluded, including Finance books, Time entries and Register records.
+  Before moving servers, save and check each app's snapshots separately and keep them off the server.
+  After a restore, run setup, install the release, and [reinstall the apps](RELEASE.md#apps).
+  Reinstallation restores the programs only. Recover the app records and verify account access
+  and links between records before letting staff resume work.
 - The file is an `age` file that holds a tar archive. The `age` tool can also open it.
 
 `docker compose run --rm restore` restores the newest file in `backups/` into an installation
 without data. It never replaces data. Use the same Linchpin version and the same `TS_HOSTNAME`.
+For a synthetic restore drill on a second Linux host, follow the
+[second-host backup drill](../../docs/operations/free-backup-second-host-drill.md).
 
 **Warning:** Stop the original stack first and never start it again. Both have the same Tailscale
 identity. Access that was removed after the backup is active again after a restore.
@@ -471,3 +491,34 @@ not start on half-restored data. If you ran `docker compose up -d`, run `docker 
   public address (Funnel), the hosted Sign services, real mail delivery
   and recovery after a restart are not tested on this path. Test them on a pilot
   before you rely on it.
+
+### Assistant provider relay
+
+Assistant can run on its isolated bridge with the relay disabled. To permit a
+provider, the operator places an `assistant-egress.json` file beside the stack's
+`.env`, with either or both of these entries.
+
+- `openrouter` is the public IPv4 address currently serving `openrouter.ai`.
+- `custom` is an object with `host` and `ipv4` fields. Use one lowercase DNS
+  hostname and its IPv4 address. A hostname ending in `.ts.net` may also use a
+  pinned Tailscale address in `100.64.0.0/10`. The Docker host needs a working
+  Tailscale route to that peer, and the peer must serve HTTPS on port 443 with a
+  certificate valid for the configured hostname.
+
+Use only addresses verified for the intended providers. Set the custom provider's
+Assistant base URL to the same hostname, with the provider's HTTPS API path.
+When the upstream IPv4 address changes, update the file. Apply changes with
+`linchpin-stack stop STACK_FOLDER` followed by `linchpin-stack start STACK_FOLDER`.
+To disable the relay, remove the file and run the same stop and start commands.
+Provider access still requires Assistant's own configuration, a valid licence
+and any provider credentials.
+
+TLS passes through the relay unchanged. Assistant checks the upstream
+certificate using the original hostname. The relay admits Assistant's isolated
+address and forwards only the configured TLS server names to their pinned
+addresses on port 443. It cannot inspect HTTP paths or headers inside TLS.
+The browser opens OpenRouter for sign-in. The relay does not follow redirects.
+The installer does not check provider availability. Saving a connection
+does not confirm a successful model call. With permission to use the account's
+credits, send a synthetic question in a new Assistant conversation to verify
+the selected model. Personal connections remain off until configured.

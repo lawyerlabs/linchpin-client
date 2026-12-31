@@ -23,12 +23,14 @@ pub enum ModuleId {
     Extraction,
     ExternalPlugins,
     Draft,
+    Finance,
+    Time,
 }
 
 impl ModuleId {
     /// Unmetered modules never carry a monthly limit or a usage row.
     pub fn is_unmetered(self) -> bool {
-        matches!(self, Self::ExternalPlugins | Self::Draft)
+        matches!(self, Self::ExternalPlugins | Self::Draft | Self::Finance | Self::Chat | Self::Time)
     }
 }
 
@@ -105,11 +107,12 @@ impl ModuleRow {
         match self.state {
             ModuleState::Included => usage == (None, None, None, None) && expiry.is_some_and(|e| e > observed_at),
             ModuleState::Expired => usage == (None, None, None, None) && expiry.is_some_and(|e| e > 0 && e <= observed_at),
+            ModuleState::Free if self.module == ModuleId::Share && usage == (None, None, None, None) => expiry.is_none(),
             ModuleState::Free | ModuleState::AllowanceUsed => {
                 let (Some(used), Some(limit), Some(remaining), Some(resets_at)) = usage else { return false };
                 limit > 0
-                    && used <= limit
-                    && remaining == limit - used
+                    && (used <= limit || self.module == ModuleId::Share)
+                    && remaining == limit.saturating_sub(used)
                     && resets_at > observed_at
                     && expiry.is_none()
                     && match self.state {
@@ -126,7 +129,7 @@ impl ModuleRow {
 /// Validate a module row list against `observed_at`: no duplicates, every row
 /// internally consistent.
 pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
-    let mut seen = [false; 9];
+    let mut seen = [false; 11];
     for row in rows {
         let index = match row.module {
             ModuleId::Sign => 0,
@@ -138,6 +141,8 @@ pub fn validate_modules(rows: &[ModuleRow], observed_at: i64) -> bool {
             ModuleId::Extraction => 6,
             ModuleId::ExternalPlugins => 7,
             ModuleId::Draft => 8,
+            ModuleId::Finance => 9,
+            ModuleId::Time => 10,
         };
         if seen[index] || !row.validate(observed_at) {
             return false;
@@ -397,6 +402,26 @@ mod tests {
         assert!(!metered_plugins.validate(observed));
     }
 
+    #[test]
+    fn chat_requires_a_current_included_grant_without_metering() {
+        let observed = 1_800_000_000;
+        let mut chat = row(ModuleId::Chat, ModuleState::Included);
+        chat.expires_at = Some(observed + 1);
+        assert!(chat.validate(observed));
+        chat.expires_at = Some(observed);
+        assert!(!chat.validate(observed));
+
+        for state in [ModuleState::Free, ModuleState::AllowanceUsed] {
+            let mut allowance = row(ModuleId::Chat, state);
+            let used = u64::from(state == ModuleState::AllowanceUsed);
+            allowance.used = Some(used);
+            allowance.limit = Some(1);
+            allowance.remaining = Some(1 - used);
+            allowance.resets_at = Some(observed + 1);
+            assert!(!allowance.validate(observed));
+        }
+    }
+
     fn lm1_unmetered_vectors(json: &str, module: ModuleId, wire_name: &str) {
         #[derive(Deserialize)]
         struct Fixture {
@@ -456,6 +481,16 @@ mod tests {
             ModuleId::ExternalPlugins,
             "external_plugins",
         );
+    }
+
+    #[test]
+    fn finance_lm1_vectors() {
+        lm1_unmetered_vectors(include_str!("../../../linchpin/contracts/firm-apps/fixtures/lm1-finance-vectors.json"), ModuleId::Finance, "finance");
+    }
+
+    #[test]
+    fn time_lm1_vectors() {
+        lm1_unmetered_vectors(include_str!("../../../linchpin/contracts/firm-apps/fixtures/lm1-time-vectors.json"), ModuleId::Time, "time");
     }
 
     #[test]

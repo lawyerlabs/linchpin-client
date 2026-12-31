@@ -3,8 +3,10 @@
 Status: Built, not released. Linux acceptance verified the CLI, including the
 scanned-PDF position fix after the pin update. MCP was not built.
 
-The staff app has Convert for typed PDF and Word files, with its screens. It is
-on in a stack that the guided setup makes. Elsewhere, a `convert` block in the app configuration turns it on (see
+The staff app has free, single-file Convert for typed PDF and Word files, with
+its screens. It needs no paid entitlement and has no per-file usage quota;
+the operational size, page, time and concurrency limits still apply. It is on
+in a stack that the guided setup makes. Elsewhere, a `convert` block in the app configuration turns it on (see
 [`deploy/app`](../../deploy/app/README.md)). It does not read scans. Its limits are in the
 [browser specification](../specs/staff-browser-conversion.md#first-part-typed-files-ocr-off).
 
