@@ -446,12 +446,14 @@ body > .message:not(:empty) { align-items: center; margin: 0; border-radius: 0; 
   min-height: var(--size-button);
   max-width: 100%;
   padding: 6px 12px;
-  border: 1px solid transparent;
+  border: 1px solid var(--line-control-edge);
   border-radius: var(--radius-field);
   color: var(--text-normal);
   background-color: var(--surface-field);
+  &:is(:disabled, [readonly]) { border-color: transparent; }
   &[readonly] { background-color: transparent; }
   &:where(td *, th *, .list-sort *, .property-row *) {
+    border-color: transparent;
     background-color: transparent;
     padding-inline: 8px;
   }
