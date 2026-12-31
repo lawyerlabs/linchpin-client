@@ -5,7 +5,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{get, post},
 };
 
 pub(super) fn routes(state: AppState) -> Router<AppState> {
@@ -17,6 +17,7 @@ pub(super) fn routes(state: AppState) -> Router<AppState> {
         .route("/app/capture/tool.js", get(tool_script))
         .route("/app/capture/notice", get(notice))
         .route("/app/admin/recording", get(admin_recording).post(save_notice).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)))
+        .route("/app/admin/recording/retry", post(retry_model))
         .nest("/app/capture/api", api)
 }
 
@@ -44,10 +45,17 @@ fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
         None => "Record is not set up on this server.",
         Some(Health::Ready) => "Record is set up on this server.",
         Some(Health::Loading) => "Record is set up on this server. Linchpin is checking the speech model.",
-        Some(Health::Unavailable(_)) => "Record is set up on this server, but it is not available. Linchpin checks again each minute.",
+        Some(Health::Unavailable(_)) => "Record is not available. Linchpin checks again each minute.",
     };
-    let problem = s.capture.as_ref().and_then(crate::capture::Capture::problem);
-    let problem = problem.map(|why| Message::warn(&html_escape(&why)).to_string()).unwrap_or_default();
+    let problem = s.capture.as_ref().filter(|capture| capture.problem().is_some()).map_or_else(String::new, |capture| {
+        let steps = if capture.can_open_recordings() {
+            "<p>Linchpin cannot use the speech model. On the server, open the Linchpin folder and run <code>docker compose run --rm init</code>. When setup ends, select Try again.</p>"
+        } else {
+            "<p>Linchpin cannot open the recording folder. Check that the drive is connected and Linchpin can write to it. If the recording key is missing, ask the person who installed Linchpin to recover it from a backup. Then select Try again.</p>"
+        };
+        let button = Button::soft("Try again").submit();
+        Message::warn(&format!("{steps}<form method=\"post\" action=\"/app/admin/recording/retry\">{button}</form>")).to_string()
+    });
     let form = if s.firm_settings.is_some() {
         format!(
             "<form method=\"post\" action=\"/app/admin/recording\" data-guard>\
@@ -85,6 +93,27 @@ async fn admin_recording(State(s): State<AppState>, headers: HeaderMap) -> Respo
         &headers,
         &session_tag(&token),
     )
+}
+
+async fn retry_model(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
+    if !exact_origin(&headers, &s.expected_hostname) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(capture) = &s.capture else { return StatusCode::NOT_FOUND.into_response() };
+    let message = if capture.retry_model() {
+        Message::info("Linchpin will check again now. Reload this page in a moment to see the result.")
+    } else if capture.problem().is_none() {
+        Message::good("Record is ready.")
+    } else {
+        Message::bad("Linchpin could not start the check. Restart Linchpin and try again.")
+    }.focused().to_string();
+    let notice = firm_notice(&s).await.ok().flatten().unwrap_or_default();
+    let main = admin_recording_body(&s, &notice, &message);
+    page(StatusCode::OK, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &main)
 }
 
 #[derive(serde::Deserialize)]

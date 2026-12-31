@@ -4805,6 +4805,7 @@ dependencies = [
  "chrono",
  "doc-convert",
  "flate2",
+ "futures-util",
  "getrandom 0.3.4",
  "linchpin-app-package",
  "linchpin-assistant",
@@ -4839,6 +4840,7 @@ dependencies = [
  "ureq",
  "url",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

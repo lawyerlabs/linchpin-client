@@ -13,8 +13,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::{self, Write},
     path::{Path as FsPath, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, Ordering}, mpsc},
     time::{Duration, Instant},
 };
 
@@ -33,6 +34,9 @@ const MISSING_PART: &str = "[Part of this recording could not be transcribed.]";
 const RECHECK: Duration = Duration::from_secs(60);
 /// The app dies this many times on the same work, and then stops trying it.
 const MAX_CRASHES: i64 = 3;
+
+/// Whether a part is WebM, and its original bytes. The bytes are cleared when dropped.
+type AudioPart = (bool, zeroize::Zeroizing<Vec<u8>>);
 
 /// Times, states and sizes are plain so that SQLite can select on them. Words and audio are sealed.
 const SCHEMA: &str = "
@@ -350,9 +354,9 @@ impl Store {
         Ok(queued > 0)
     }
 
-    /// One part as WAV, or `None` when it is absent, still being recorded, or expired. Expiry
-    /// is checked here, not only when audio is deleted, so an expired part stays unreadable.
-    fn read_chunk(&self, session_id: &str, seq: i64, now: &str) -> Result<Option<Vec<u8>>, String> {
+    /// One saved part in its original format. Expiry is checked on every read, not only when
+    /// audio is deleted. A live recording cannot be played or downloaded.
+    fn saved_part(&self, session_id: &str, seq: i64, now: &str) -> Result<Option<AudioPart>, String> {
         let found: Option<(bool, String, Option<String>)> = self
             .conn()
             .query_row(
@@ -366,10 +370,10 @@ impl Store {
         let Some((webm, status, stopped_at)) = found else { return Ok(None) };
         // Only a finished recording plays, also when its transcription failed. A finished
         // state without a valid stop time is corrupt, and is reported without its audio.
-        if matches!(status.as_str(), "recording" | "transcribing") {
+        if status == "recording" {
             return Ok(None);
         }
-        if !matches!(status.as_str(), "done" | "failed") {
+        if !matches!(status.as_str(), "transcribing" | "done" | "failed") {
             return Err("corrupt session state".into());
         }
         let Some(stopped_at) = stopped_at.as_deref() else { return Err("corrupt session state".into()) };
@@ -386,19 +390,23 @@ impl Store {
         {
             return Ok(None);
         }
-        let Some(audio) = self.audio(session_id, seq)? else { return Ok(None) };
+        Ok(self.audio(session_id, seq)?.map(|audio| (webm, audio)))
+    }
+
+    fn read_chunk(&self, session_id: &str, seq: i64, now: &str) -> Result<Option<Vec<u8>>, String> {
+        let Some((webm, audio)) = self.saved_part(session_id, seq, now)? else { return Ok(None) };
         let wav = if webm { decode_webm(&audio, MAX_WEBM_PART_SECONDS)?.into_iter().next() } else { Some(audio.to_vec()) };
         Ok(wav.filter(|bytes| wav_duration_ms(bytes).is_some()))
     }
 
-    /// Each part that plays, with its start time in the recording.
-    fn playback_segments(&self, id: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
+    /// Each saved part, with its start time if earlier parts have been decoded.
+    fn playback_segments(&self, id: &str) -> rusqlite::Result<Vec<(i64, Option<i64>)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT c.seq, COALESCE(SUM(c.duration_ms) OVER (ORDER BY c.seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)
+            "SELECT c.seq, CASE WHEN MIN(c.duration_ms) OVER earlier = 0 THEN NULL ELSE COALESCE(SUM(c.duration_ms) OVER earlier, 0) END
              FROM chunks c JOIN sessions s ON s.id = c.session_id
-             WHERE c.session_id = ?1 AND c.duration_ms > 0 AND s.status IN ('done', 'failed')
-             ORDER BY c.seq",
+             WHERE c.session_id = ?1 AND s.status IN ('transcribing', 'done', 'failed')
+             WINDOW earlier AS (ORDER BY c.seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) ORDER BY c.seq",
         )?;
         stmt.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
     }
@@ -464,6 +472,7 @@ impl Store {
                 parts: row.get(6)?,
                 parts_done: row.get(7)?,
                 transcript: row.get(8)?,
+                waiting_for_model: false,
             })
         })?
         .collect()
@@ -727,7 +736,13 @@ fn accepted(s: &CaptureSession, result: Result<bool, String>, refusal: &'static 
 
 async fn recordings(Extension(s): Extension<CaptureSession>) -> axum::response::Response {
     on_storage_thread(move || match s.store.recordings() {
-        Ok(recordings) => axum::Json(recordings).into_response(),
+        Ok(mut recordings) => {
+            let status = s.shared.status();
+            for item in &mut recordings {
+                item.waiting_for_model = item.status == "transcribing" && (status.health != Health::Ready || status.problem.is_some());
+            }
+            axum::Json(recordings).into_response()
+        }
         Err(_) => storage_error(),
     })
     .await
@@ -840,6 +855,80 @@ async fn playback(Extension(s): Extension<CaptureSession>, Path(id): Path<String
     .await
 }
 
+async fn download_transcript(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
+    on_storage_thread(move || match s.store.get_transcript(&id) {
+        Ok(Some(transcript)) => attachment("text/plain; charset=utf-8", "attachment; filename=recording-transcript.txt", transcript.into()),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => storage_error(),
+    })
+    .await
+}
+
+fn attachment(kind: &'static str, disposition: &'static str, body: axum::body::Body) -> axum::response::Response {
+    use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+    ([(CONTENT_TYPE, kind), (CONTENT_DISPOSITION, disposition)], body).into_response()
+}
+
+/// The ZIP writer runs on a blocking thread. Only a bounded number of writes can wait for the
+/// browser, and the archive never touches disk. A disconnected client stops the writer.
+struct AudioOutput(tokio::sync::mpsc::Sender<io::Result<axum::body::Bytes>>);
+
+impl Write for AudioOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.blocking_send(Ok(axum::body::Bytes::copy_from_slice(bytes))).map_err(|_| io::ErrorKind::BrokenPipe)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
+fn write_audio_zip(
+    store: &Store,
+    id: &str,
+    first: (i64, AudioPart),
+    remaining: impl Iterator<Item = (i64, Option<i64>)>,
+    output: AudioOutput,
+) -> Result<(), String> {
+    let mut zip = zip::ZipWriter::new_stream(output);
+    let mut write = |seq, (webm, audio): AudioPart| -> Result<(), String> {
+        let ext = if webm { "webm" } else { "wav" };
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(format!("part-{:04}.{ext}", seq + 1), options).map_err(text)?;
+        zip.write_all(&audio).map_err(text)
+    };
+    write(first.0, first.1)?;
+    for (seq, _) in remaining {
+        // If expiry or deletion happened after the download began, do not return a partial archive.
+        let part = store.saved_part(id, seq, &now())?.ok_or("the recording changed during download")?;
+        write(seq, part)?;
+    }
+    zip.finish().map(drop).map_err(text)
+}
+
+async fn download_audio(Extension(s): Extension<CaptureSession>, Path(id): Path<String>) -> axum::response::Response {
+    on_storage_thread(move || {
+        let mut parts = match s.store.playback_segments(&id) {
+            Ok(parts) => parts.into_iter(),
+            Err(_) => return storage_error(),
+        };
+        let Some((seq, _)) = parts.next() else { return StatusCode::NOT_FOUND.into_response() };
+        let first = match s.store.saved_part(&id, seq, &now()) {
+            Ok(Some(part)) => part,
+            Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+            Err(_) => return storage_error(),
+        };
+        let (send, mut receive) = tokio::sync::mpsc::channel(2);
+        tokio::task::spawn_blocking(move || {
+            if write_audio_zip(&s.store, &id, (seq, first), parts, AudioOutput(send.clone())).is_err() {
+                let _ = send.blocking_send(Err(io::Error::other("Recording download did not finish")));
+            }
+        });
+        let body = axum::body::Body::from_stream(futures_util::stream::poll_fn(move |cx| receive.poll_recv(cx)));
+        attachment("application/zip", "attachment; filename=recording-audio.zip", body)
+    })
+    .await
+}
+
 async fn search(
     Extension(s): Extension<CaptureSession>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -912,6 +1001,7 @@ struct Recording {
     parts: i64,
     parts_done: i64,
     transcript: bool,
+    waiting_for_model: bool,
 }
 
 /// One recording that a search found.
@@ -953,6 +1043,8 @@ pub(crate) fn api<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/recordings", get(recordings))
         .route("/sessions/{id}/audio", get(playback))
         .route("/sessions/{id}/transcript", get(transcript))
+        .route("/sessions/{id}/audio/download", get(download_audio))
+        .route("/sessions/{id}/transcript/download", get(download_transcript))
         .route("/sessions/{id}", delete(purge))
         .route("/settings/retention", get(get_retention).put(set_retention))
         .route("/search", get(search))
@@ -996,6 +1088,7 @@ pub(crate) struct Status {
 struct Shared {
     status: Mutex<Status>,
     crashes: Crashes,
+    retry_requested: AtomicBool,
 }
 
 impl Shared {
@@ -1161,8 +1254,11 @@ impl Capture {
 
     fn start(root: &FsPath, model_dir: Option<PathBuf>, stt: Arc<dyn Transcriber>, recheck: Duration) -> Result<Self, String> {
         let data_dir = root.join("staff");
-        let shared =
-            Arc::new(Shared { status: Mutex::new(Status { health: Health::Loading, problem: None, storage: None }), crashes: Crashes::default() });
+        let shared = Arc::new(Shared {
+            status: Mutex::new(Status { health: Health::Loading, problem: None, storage: None }),
+            crashes: Crashes::default(),
+            retry_requested: AtomicBool::new(false),
+        });
         let (wake, work) = mpsc::channel();
         let mut worker = Worker { root: root.to_path_buf(), model_dir, shared: shared.clone(), stt, recheck, lock: None };
         // Storage opens now, so that recordings can be listed while the model is checked.
@@ -1189,6 +1285,19 @@ impl Capture {
             Health::Unavailable(why) => Some(why.clone()),
             _ => status.problem.clone(),
         }
+    }
+
+    pub(crate) fn can_open_recordings(&self) -> bool {
+        self.shared.status().storage.as_ref().is_some_and(Option::is_some)
+    }
+
+    /// Schedule an immediate retry without doing model work on the request thread.
+    pub(crate) fn retry_model(&self) -> bool {
+        if self.shared.status().health == Health::Ready && self.problem().is_none() {
+            return false;
+        }
+        self.shared.retry_requested.store(true, Ordering::Release);
+        self.wake.send(()).is_ok()
     }
 
     /// Call when the process is asked to stop, so that the work it interrupts is not counted
@@ -1335,9 +1444,14 @@ impl Worker {
     fn run(mut self, work: &mpsc::Receiver<()>) {
         let mut checked: Option<Instant> = None;
         loop {
-            if self.shared.status().health != Health::Ready && checked.is_none_or(|at| at.elapsed() >= self.recheck) {
+            let retry = self.shared.retry_requested.swap(false, Ordering::AcqRel);
+            let ready = self.shared.status().health == Health::Ready;
+            if !ready && (retry || checked.is_none_or(|at| at.elapsed() >= self.recheck)) {
                 self.check();
                 checked = Some(Instant::now());
+            } else if ready && retry {
+                let result = self.check_guarded();
+                self.shared.status().problem = result.err();
             }
             self.pass();
             let waiting = {
