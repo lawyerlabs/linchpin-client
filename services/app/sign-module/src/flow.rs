@@ -133,6 +133,7 @@ impl Flow {
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
+                "sending_suspended" => "not_sent",
                 // The service accepted the request in each of these. The page unlocks nothing.
                 "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled" => "send_accepted",
                 "sequential_unavailable" | "plan_check_unavailable" => "draft",
@@ -161,7 +162,10 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
     let valid = if (200..300).contains(&http) {
         code == "send_accepted"
     } else {
-        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable" | "plan_check_unavailable")
+        matches!(
+            code,
+            "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable" | "plan_check_unavailable" | "sending_suspended"
+        )
     };
     valid.then_some(code)
 }
@@ -174,6 +178,12 @@ pub fn status_code(http: u16, value: &serde_json::Value) -> Option<&str> {
         matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown")
     };
     valid.then_some(code)
+}
+
+/// The message at the monthly limit. `renewal` is the service's renewal time, already in local time.
+pub fn allowance_message(renewal: Option<&str>) -> String {
+    let when = renewal.map_or_else(|| "on the first of next month".to_owned(), |at| format!("on {at}"));
+    format!("Your firm has used its monthly Sign allowance. It renews {when}. After that, save a fresh revision and review it before sending.")
 }
 
 /// Plain-text rendering of the `lifecycle` object from a status reply.

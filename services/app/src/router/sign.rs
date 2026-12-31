@@ -528,6 +528,8 @@ enum Known {
     Accepted,
     Rejected(&'static str),
     NotSent(&'static str),
+    /// Refused at the monthly limit, with the renewal time that the service gave.
+    Exhausted(Option<i64>),
     Unknown,
 }
 
@@ -539,11 +541,16 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
         status: Option<&'a str>,
         reason: Option<&'a str>,
         error: Option<&'a str>,
+        resets_at: Option<i64>,
     }
     let body = zeroize::Zeroizing::new(reply.body);
     let Ok(wire) = serde_json::from_slice::<Wire<'_>>(&body) else { return Known::Unknown };
     if post && reply.status == 503 && wire.status.is_none() && wire.error == Some("firm_mail_unavailable") {
         return Known::NotSent("firm_mail_unavailable");
+    }
+    // The service refuses a suspended firm before it records anything.
+    if post && reply.status == 403 && wire.status.is_none() && wire.error == Some("sending_suspended") {
+        return Known::NotSent("sending_suspended");
     }
     let hash: String = sub.body_hash.iter().map(|n| format!("{n:02x}")).collect();
     if wire.request_id != Some(&sub.request_id) || wire.snapshot_sha256 != Some(&hash) {
@@ -551,7 +558,7 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
     }
     match firm_sign::settled(reply.status, wire.status, wire.reason) {
         Some(Settled::Accepted) => Known::Accepted,
-        Some(Settled::AllowanceExhausted) => Known::Rejected("allowance_exhausted"),
+        Some(Settled::AllowanceExhausted) => Known::Exhausted(wire.resets_at),
         Some(Settled::Rejected) => Known::Rejected("rejected"),
         None => Known::Unknown,
     }
@@ -560,7 +567,7 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
 fn settle(a: &Access, draft_id: &str, owner: &str, sub: &Submission, outcome: Known) -> Known {
     let resolved = match outcome {
         Known::Accepted => SubmissionOutcome::Accepted { request_id: sub.request_id.clone(), body_hash: sub.body_hash },
-        Known::Rejected(_) => SubmissionOutcome::Rejected,
+        Known::Rejected(_) | Known::Exhausted(_) => SubmissionOutcome::Rejected,
         Known::NotSent(_) => SubmissionOutcome::NotSent,
         Known::Unknown => return outcome,
     };
@@ -1282,7 +1289,9 @@ fn delete_filed(a: &Access, id: &str) -> Result<(), Fault> {
 fn outcome_response(outcome: Known) -> Response {
     match outcome {
         Known::Accepted => fixed(StatusCode::OK, serde_json::json!({"status": "send_accepted"})),
-        Known::Rejected("allowance_exhausted") => api_error(StatusCode::TOO_MANY_REQUESTS, "allowance_exhausted"),
+        Known::Exhausted(resets_at) => {
+            fixed(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({"error": "allowance_exhausted", "resets_at": resets_at}))
+        }
         Known::Rejected(code) => api_error(StatusCode::UNPROCESSABLE_ENTITY, code),
         Known::NotSent(code) => api_error(StatusCode::SERVICE_UNAVAILABLE, code),
         Known::Unknown => api_error(StatusCode::CONFLICT, "outcome_unknown"),
