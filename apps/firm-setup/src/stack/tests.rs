@@ -68,9 +68,23 @@ impl Fixture {
 
     /// Release 1 is installed and runs.
     pub(super) fn installed() -> Self {
-        let fixture = Self::new();
+        let fixture = Self::with_backup();
         assert_eq!(fixture.install(1), Ok(()));
         fixture.write("fake.log", "");
+        fixture
+    }
+
+    fn with_backup() -> Self {
+        let fixture = Self::new();
+        let project = fixture.read("fake.project.json");
+        fixture.write(
+            "fake.project.json",
+            &project.replace(
+                r#"  "app-gate": {"#,
+                r#"  "backup": {"image": "@BACKUP@"}, "restore": {"image": "@BACKUP@"},
+  "app-gate": {"#,
+            ),
+        );
         fixture
     }
 
@@ -169,9 +183,28 @@ fn an_update_keeps_the_data_and_deletes_the_copy() {
     assert!(!fixture.copy_exists());
     let log = fixture.read("fake.log");
     let step = |name: &str| log.find(name).unwrap();
-    assert!(step(" stop\n") < step("copy save") && step("copy save") < step("\nup "));
+    assert!(step(" stop\n") < step("run --rm --name linchpin-stack-backup-") && step("run --rm --name linchpin-stack-backup-") < step("copy save"));
+    assert!(step("copy save") < step("\nup "));
     assert_eq!(fixture.update(2), Err(Error::Release));
     assert_eq!(fixture.update(1), Err(Error::Release));
+}
+
+#[test]
+fn an_update_requires_a_verified_encrypted_backup_before_changing_the_release() {
+    let fixture = Fixture::installed();
+    fixture.write("fake.fail", "backup\n");
+    assert_eq!(fixture.update(2), Err(Error::Backup));
+    fixture.assert_in_service(1);
+    assert_eq!(fixture.read("auth-state/users.db"), "users");
+    assert!(!fixture.copy_exists());
+
+    let project = fixture.read("fake.project.json");
+    fixture.write("fake.fail", "");
+    fixture.write("fake.log", "");
+    fixture.write("fake.project.json", &project.replace(r#"  "backup": {"image": "@BACKUP@"}, "#, ""));
+    assert_eq!(fixture.update(2), Err(Error::Stack("it has no signed encrypted backup service")));
+    assert!(!fixture.read("fake.log").contains(" stop\n"));
+    fixture.assert_in_service(1);
 }
 
 #[test]
@@ -543,7 +576,7 @@ fn draft_data_must_be_in_the_copied_folder() {
 
 #[test]
 fn a_rollback_restores_the_mail_setting() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_backup();
     let project = fixture.read("fake.project.json");
     let state = r#"{"type": "bind", "source": "@STACK@/auth-state", "target": "/instance/state"}"#;
     let mail = r#"{"type": "bind", "source": "@STACK@/mail-config", "target": "/instance/mail"}"#;
@@ -575,7 +608,7 @@ fn with_share(project: &str) -> String {
 
 #[test]
 fn share_is_installed_and_rolled_back_with_its_data() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_backup();
     fs::create_dir(fixture.path("share-config")).unwrap();
     fs::create_dir_all(fixture.path("share-state/blobs")).unwrap();
     fixture.write("share-state/share.sqlite", "shares");
@@ -734,7 +767,7 @@ fn a_start_gives_the_signed_images_to_compose_directly() {
 
 #[test]
 fn each_compose_command_gets_the_images_of_its_release() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_backup();
     assert_eq!(fixture.install(1), Ok(()));
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
     fixture.make_bad(3);

@@ -93,6 +93,8 @@ case "$*" in
       -e "s|@INIT@|${LINCHPIN_RELEASE_INIT_IMAGE-}|g" -e "s|@BACKUP@|${LINCHPIN_RELEASE_BACKUP_IMAGE-}|g" \
       -e "s|@SHARE@|${LINCHPIN_RELEASE_SHARE_IMAGE-}|g" -e "s|@DRAFT@|${LINCHPIN_RELEASE_DRAFT_IMAGE-}|g" \
       -e "s|@CANLII@|${LINCHPIN_RELEASE_CANLII_IMAGE-}|g" fake.project.json ;;
+  run\ --rm\ --name\ *\ backup)
+    if [ -e fake.fail ] && grep -qxF -- backup fake.fail; then exit 1; fi ;;
   "config --services") printf '%s\n' edge app auth plugins draft canlii
     if grep -q @SHARE@ fake.project.json; then echo share; fi ;;
   "--profile * stop") rm -f fake.running ;;

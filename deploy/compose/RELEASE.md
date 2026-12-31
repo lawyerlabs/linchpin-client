@@ -6,7 +6,7 @@
 
 ## What you need
 
-- Docker Engine 28.1 or later and Docker Compose on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
+- Docker Engine 29 or later and Docker Compose 2.24.4 or later on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
 - An x86-64 computer.
 - A stack folder of the [guided setup](DESKTOP.md) or of the [test stack](DEV.md).
 - A signed release file.
@@ -31,7 +31,11 @@ Do this in a new stack folder, before you run setup. Setup then runs from the si
    docker compose run --rm init
    ```
 
-   To restore a backup on a new computer, run `docker compose run --rm restore` in its place. If the data of an earlier setup is in Docker volumes, run the `move` command of [Move the data](DESKTOP.md#move-the-data-of-an-earlier-setup) before setup.
+   To restore a backup on a new computer, run `docker compose run --rm restore` in its place.
+   The Linux release bundle already contains the empty app working directories. In a guided
+   folder without them, run `install -d -m 0700 data/app-packages data/app-downloads data/app-status`
+   as the stack owner before restoring. If the data of an earlier setup is in Docker volumes,
+   run the `move` command of [Move the data](DESKTOP.md#move-the-data-of-an-earlier-setup) before setup.
 5. [Install](#install) the release.
 
 If the installation fails, the tool removes the `LINCHPIN_RELEASE_` lines from `.env`. To run setup again after that, first run `prepare` again.
@@ -64,15 +68,26 @@ The tool checks the signature, downloads each image and checks its digest. Then 
 
 > **Warning:** The services stop during an update. The time depends on the quantity of data.
 
+The installed stack must be healthy and have its signed backup service. Before the first
+update, [make and check a backup](DESKTOP.md#back-up-and-restore) to register the recipient and
+confirm you have the recovery key. Keep free space in `backups/` for the new encrypted archive
+and in the stack filesystem for the rollback copy. Keep the last verified backup and its key
+off this machine.
+
 ```sh
 linchpin-stack update <stack folder> release.json --approve <release name>
 ```
 
 1. The tool checks the release, the stack and the images. If a check fails, the services do not stop.
-2. It stops the services and copies their data to `.release/rollback` in the stack folder.
-3. It starts the new release and checks it.
-4. If the new release is not healthy, it restores the data and starts the previous release.
-5. It deletes the copy.
+2. It stops the services and uses the installed release's backup service to write and verify an
+   encrypted archive in `backups/`. If backup fails it attempts to restart the installed release.
+3. It copies the data to `.release/rollback`, starts the new release and checks it.
+4. If the new release is not healthy, it restores the copy and starts the previous release.
+5. It deletes the rollback copy after successful startup or recovery. The encrypted backup stays.
+
+Auth database upgrades require the data that belongs to the older release if you recover
+onto that version. Keep the pre-update archive. For recovery on a new host, restore it into
+the same release that created it, then check health and staff access before another update.
 
 The copy includes the Draft documents and their key, because a rollback needs both. Only the owner of the stack folder can read it. The copy also includes the encrypted plugin keys and, if the stack has Share, the shared files. It never includes the vault key or the plain-text CanLII key. The tool reads the plugin service configuration, and refuses a stack that keeps one of them in the copied data. The copy is on the same disk, so it is not a backup.
 
@@ -214,7 +229,6 @@ docker compose --project-name <project name>-finance --file compose.json ps
 - No data folder can be in another one, and no other mount can be inside a data folder. No service can use a file in `.release` or mount a folder that contains `.release`, for example the stack folder. Each file and folder that a service uses must exist.
 - Only `init`, `backup` and `restore` can have more rights (`cap_add`), and only the rights to change the owner of files.
 - `auth`, `app`, `plugins` and `draft` must have the same commands as in the test stack or the guided setup, and keep their data in their data folders. If the stack has a `share` service, it must have the start command of the guided setup and a health check. The data must not contain symbolic links.
-- It does not make the encrypted firm backup before an update.
 - It does not install WSL or Docker. It does not start WSL after a Windows restart.
 
 ## Rehearse

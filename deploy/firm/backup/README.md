@@ -1,17 +1,24 @@
-# Backup role: proposed fixture-only gate
+# Firm backup role and fixture library
 
 > **`stackbackup/` is not a fixture.** It is the `backup` and `restore` command of the staff pilot
 > in `deploy/compose`: a stopped-stack, streamed `age` archive with a key that only the firm holds.
 > It does not use the library below, which holds at most 16 MiB in memory. It has no schedule and
 > no off-site copy. See [DESKTOP.md](../../compose/DESKTOP.md#back-up-and-restore). The rest of
-> this document is about the library only.
+> this document is about the library only. `linchpin-stack update` runs the
+> existing `backup` service while the previous stack is stopped. The service
+> publishes only after reading the encrypted archive back and verifying its
+> contents; update refuses to start the candidate if that step fails. The
+> backup command checks the free space in `backups/` before writing and keeps
+> prior archives. The archive contains the stack's configuration and restore
+> data, except the plugin vault key, which must stay outside it.
 
-**Synthetic library experiment; production readiness is unavailable.** There is
-no backup image, command, probe or verified production backup. Do not wire this
-experiment into cutover. ADR 0015 §6 records the operator-approved prerequisites
-for the archive format (`filippo.io/age` v1.4.0 with X25519 recipients and a
-versioned, authenticated archive); this directory is a synthetic fixture, not
-that production implementation.
+**The library below is a synthetic experiment, not the stack backup implementation.**
+The production backup and restore command is `stackbackup/`, built into the
+backup image. Local tests do not establish a real power-loss recovery or pass
+the independent second-host drill in
+[`free-backup-second-host-drill.md`](../../../docs/operations/free-backup-second-host-drill.md).
+ADR 0015 §6 records the operator-approved archive format (`filippo.io/age`
+v1.4.0 with X25519 recipients and a versioned, authenticated archive).
 
 ## Implemented and tested vs fixture-only
 

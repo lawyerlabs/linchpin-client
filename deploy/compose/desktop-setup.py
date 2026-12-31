@@ -260,7 +260,7 @@ def ask_mail():
     """Ask for the mail server. Without one, the answer is an explicit email-off."""
     print("\nLinchpin emails sign-in codes and security notices. You can add email later.\n"
           "Until then, only a person with a passkey can sign in, new staff cannot sign in,\n"
-          "and a lost passkey cannot be replaced.")
+          "and email cannot be used to recover access.")
     if input("Set up email now? [y/N]: ").strip().lower() not in ("y", "yes"):
         return {"email": "disabled"}
     return ask_relay()

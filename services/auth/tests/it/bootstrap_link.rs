@@ -468,3 +468,76 @@ fn command_prints_a_working_link_only_while_first_sign_in_is_open() {
     let without = link_command(&config(root.path(), false));
     assert!(!without.status.success() && String::from_utf8_lossy(&without.stderr).contains("staff_bind_address"));
 }
+
+#[test]
+fn host_recovery_revokes_old_access_and_registers_once_without_email() {
+    let mut s = setup();
+    let old = s.store.create_bootstrap_link().unwrap();
+    let first = s.store.start_bootstrap(&webauthn(), &old, PEER).unwrap();
+    let session = finish(&mut s.store, &first, 1).unwrap();
+    let recovery = s.store.create_host_recovery_link().unwrap();
+    assert!(s.store.active_session(&session.token).unwrap().is_none());
+    assert_eq!(count(&s.data, "SELECT COUNT(*) FROM passkeys WHERE revoked = 0"), 0);
+    assert!(refused(s.store.start_bootstrap(&webauthn(), &"0".repeat(64), PEER)));
+    let started = s.store.start_bootstrap(&webauthn(), &recovery, PEER).unwrap();
+    let renewed = finish(&mut s.store, &started, 2).unwrap();
+    assert_eq!(renewed.user_id, s.admin);
+    assert!(s.store.active_session(&renewed.token).unwrap().is_some());
+    assert!(refused(s.store.start_bootstrap(&webauthn(), &recovery, PEER)));
+    assert_eq!(
+        count(
+            &s.data,
+            "SELECT COUNT(*) FROM audit_events WHERE event IN ('host_recovery_link_created', 'host_recovery_link_used') AND severity = 'high'"
+        ),
+        2
+    );
+    assert!(matches!(s.store.create_bootstrap_link(), Err(AuthError::BootstrapClosed)));
+}
+
+#[test]
+fn host_recovery_requires_one_active_admin_and_replacement_invalidates_old_link() {
+    let mut s = setup();
+    let first = s.store.create_host_recovery_link().unwrap();
+    let old_ceremony = s.store.start_bootstrap(&webauthn(), &first, PEER).unwrap();
+    let second = s.store.create_host_recovery_link().unwrap();
+    assert!(refused(s.store.start_bootstrap(&webauthn(), &first, PEER)));
+    assert!(refused(finish(&mut s.store, &old_ceremony, 1)));
+    rusqlite::Connection::open(s.data.join("auth.db")).unwrap().execute(
+        "INSERT INTO users (id, firm_id, email, display_name, active, is_admin, created_at) VALUES ('other', 'firm', 'other@example.invalid', 'Other', 1, 1, 0)", [],
+    ).unwrap();
+    assert!(matches!(s.store.create_host_recovery_link(), Err(AuthError::RecoveryNotReady)));
+    assert!(refused(s.store.start_bootstrap(&webauthn(), &second, PEER)));
+}
+
+#[test]
+fn host_recovery_audit_failure_rolls_back_revocation() {
+    let mut s = setup();
+    let token = s.store.create_bootstrap_link().unwrap();
+    let started = s.store.start_bootstrap(&webauthn(), &token, PEER).unwrap();
+    let session = finish(&mut s.store, &started, 1).unwrap();
+    rusqlite::Connection::open(s.data.join("auth.db")).unwrap().execute_batch(
+        "CREATE TRIGGER reject_host_recovery BEFORE INSERT ON audit_events WHEN NEW.event = 'host_recovery_link_created' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;",
+    ).unwrap();
+    assert!(s.store.create_host_recovery_link().is_err());
+    assert!(s.store.active_session(&session.token).unwrap().is_some());
+    assert_eq!(count(&s.data, "SELECT COUNT(*) FROM passkeys WHERE revoked = 0"), 1);
+}
+
+#[test]
+fn host_recovery_command_works_on_an_existing_signed_in_store() {
+    let root = temp_root();
+    let path = config(root.path(), true);
+    let mut store = Store::open(&root.path().join("data"), Arc::new(linchpin_auth_server::clock::SystemClock)).unwrap();
+    store.bootstrap("ada@example.invalid", "Ada").unwrap();
+    let first = store.create_bootstrap_link().unwrap();
+    let started = store.start_bootstrap(&webauthn(), &first, PEER).unwrap();
+    let old_session = finish(&mut store, &started, 1).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_auth-server")).args(["recover-admin", "--config"]).arg(path).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let link = String::from_utf8(output.stdout).unwrap();
+    let token = link.trim().strip_prefix("https://auth.example.invalid/bootstrap#").unwrap();
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(token));
+    assert!(store.active_session(&old_session.token).unwrap().is_none());
+    let started = store.start_bootstrap(&webauthn(), token, PEER).unwrap();
+    assert!(finish(&mut store, &started, 2).is_ok());
+}

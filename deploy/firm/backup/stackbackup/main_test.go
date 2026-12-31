@@ -83,6 +83,29 @@ func useStack(t *testing.T, s *stack) {
 	}
 }
 
+func TestBackupSpaceIncludesDataAndRefusesAnInsufficientDestination(t *testing.T) {
+	s, _ := newStack(t, t.TempDir())
+	put(t, s, "auth-state/auth.db", strings.Repeat("x", 4096), 0o600)
+	root, err := os.OpenRoot(s.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	needed, err := backupSpace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if needed <= 4096 {
+		t.Fatalf("space estimate %d did not include source bytes and archive overhead", needed)
+	}
+	if err = requireSpace(needed, needed); err != nil {
+		t.Fatalf("exactly sufficient space refused: %v", err)
+	}
+	if err = requireSpace(needed, needed-1); err == nil {
+		t.Fatal("insufficient destination space was accepted")
+	}
+}
+
 // tree gives each path with its mode and content.
 func tree(t *testing.T, directory string) map[string]string {
 	t.Helper()
@@ -494,6 +517,25 @@ func TestFailedBackupLeavesNoFile(t *testing.T) {
 	fails(t, source.run([]string{"create"}), "not a file or a folder")
 	if left := tree(t, source.backups); len(left) != 1 {
 		t.Errorf("the failed backup left a file: %d entries", len(left))
+	}
+}
+
+func TestCreateClearsAStalePartialAfterProcessInterruption(t *testing.T) {
+	source, _ := backedUp(t)
+	source.backups = t.TempDir()
+	created := source.now().UTC()
+	partial := filepath.Join(source.backups, prefix+created.Format("20060102-150405")+suffix+".partial")
+	if err := os.WriteFile(partial, []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.run([]string{"create"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(partial); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale partial remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(source.backups, prefix+created.Format("20060102-150405")+suffix)); err != nil {
+		t.Fatalf("verified archive was not published: %v", err)
 	}
 }
 

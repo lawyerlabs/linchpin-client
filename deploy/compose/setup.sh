@@ -82,6 +82,14 @@ save() {
 
 CDPATH= cd -- "$(dirname -- "$0")"
 
+release=
+case $# in
+    0) [ ! -e release.json ] || stop 'For a signed bundle, run: sh setup.sh --signed RELEASE_NAME' ;;
+    2) [ "$1" = --signed ] && [ -n "$2" ] || stop 'Usage: sh setup.sh [--signed RELEASE_NAME]'
+       release=$2 ;;
+    *) stop 'Usage: sh setup.sh [--signed RELEASE_NAME]' ;;
+esac
+
 uid=$(id -u)
 [ "$uid" != 0 ] || stop 'Do not run this script as root or with "sudo". Run it as your own user: sh setup.sh
 If Docker refuses your user, see "Docker asks for permission" in the instructions.'
@@ -102,12 +110,39 @@ printf '%s\n' "$compose" | awk -F '[^0-9]+' '
     { sub(/^[^0-9]*/, ""); if ($0 != "" && ($1 * 1000 + $2) * 1000 + $3 < 2024004) exit 1 }' ||
     stop "Docker Compose $compose is too old. Install version 2.24.4 or newer."
 
+if [ -n "$release" ]; then
+    [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || stop 'This bundle requires Linux x86-64.'
+    engine=$(docker version --format '{{.Server.Version}}') || stop 'Could not read the Docker Engine version.'
+    case ${engine%%.*} in
+        ''|*[!0-9]*) stop 'Could not read the Docker Engine version.' ;;
+    esac
+    [ "${engine%%.*}" -ge 29 ] || stop 'The signed bundle requires Docker Engine 29 or newer.'
+    driver=$(docker info --format '{{range .DriverStatus}}{{if eq (index . 0) "driver-type"}}{{index . 1}}{{end}}{{end}}')
+    [ "$driver" = io.containerd.snapshotter.v1 ] || stop 'Enable the Docker containerd image store before installing.'
+    if env | grep -qE '^(COMPOSE_[A-Z_]+|LINCHPIN_[A-Z_]+|AUTH_HOST_PORT|APP_HOST_PORT|TS_HOSTNAME)='; then
+        stop 'Run signed setup without shell overrides for Linchpin or Compose. Set firm options in .env.'
+    fi
+    ./linchpin-stack show release.json || stop 'The release could not be verified.'
+    retry="sh setup.sh --signed $release"
+else
+    retry='sh setup.sh'
+fi
+
 # A variable of the terminal would replace the value in .env.
 unset RUN_UID RUN_GID SHARE_NETWORK
 
-mkdir -p data backups
 project=${COMPOSE_PROJECT_NAME:-$(setting COMPOSE_PROJECT_NAME)}
 [ -n "$project" ] || stop 'COMPOSE_PROJECT_NAME is not in the file .env. Do the first step of the instructions again.'
+if [ -n "$release" ]; then
+    containers=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$project")
+    if [ -n "$containers" ]; then
+        # Docker emits one whitespace-free container ID per line.
+        # shellcheck disable=SC2086
+        owners=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' $containers | sort -u)
+        [ "$owners" = "$(pwd -P)" ] || stop "Compose project $project belongs to another folder. Choose a unique COMPOSE_PROJECT_NAME in .env."
+    fi
+fi
+mkdir -p data backups
 networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project")
 # A folder that this user cannot read has data of a service, so "find" must also succeed.
 if [ -z "$networks" ] && files=$(find data/ ! -type d 2>/dev/null) && [ -z "$files" ]; then
@@ -128,8 +163,16 @@ elif [ "$(setting RUN_UID)" != "$uid" ]; then
     save "RUN_UID=$uid" "RUN_GID=$(id -g)"
 fi
 
+if [ -n "$release" ]; then
+    ./linchpin-stack prepare . release.json --approve "$release"
+fi
 docker compose run --rm -e LINCHPIN_SETUP_SCRIPT=on init || stop 'Setup did not finish, and this script did not start Linchpin. Read the message above.
-Then run this script again: sh setup.sh'
+'"Then run this script again: $retry"
 echo
-docker compose up -d || stop 'Setup is complete, but Linchpin did not start. Read the message above. Then run: docker compose up -d'
+if [ -n "$release" ]; then
+    ./linchpin-stack install . release.json --approve "$release"
+    ./linchpin-stack check .
+else
+    docker compose up -d || stop 'Setup is complete, but Linchpin did not start. Read the message above. Then run: docker compose up -d'
+fi
 printf '\n%s\n' 'Linchpin is started. If setup printed a sign-in link above, open it now.'

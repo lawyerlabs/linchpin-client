@@ -61,6 +61,7 @@ const COPIED: &str = "copied-release.json";
 const COPIED_FROM: &str = "copied-from.json";
 const VARIABLE_PREFIX: &str = "LINCHPIN_RELEASE_";
 const START: Duration = Duration::from_secs(300);
+const BACKUP: Duration = Duration::from_secs(1800);
 const HEALTH: Duration = Duration::from_secs(10);
 /// The time that a killed command has to end.
 const END: Duration = Duration::from_secs(30);
@@ -175,6 +176,7 @@ for live in /live/*; do test -d \"/rollback/data/${live##*/}\"; done
 for live in /live/*; do copy=/rollback/data/${live##*/}; find \"$live/\" -mindepth 1 -delete; cp -a \"$copy/.\" \"$live/\"; diff -r --no-dereference \"$copy/\" \"$live/\" >/dev/null; done
 for live in /live/*; do sync -f \"$live/\"; done";
 const DISCARD: &str = "set -eu; rm -rf /rollback/data";
+const BACKUP_CONTAINER: &str = "linchpin-stack-backup";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -187,12 +189,14 @@ pub enum Error {
     AlreadyInstalled,
     NotInstalled,
     Busy,
-    /// Docker did not confirm that a copy step of an earlier command has ended.
+    /// Docker did not confirm that a backup or copy step of an earlier command has ended.
     CopyActive,
     /// An earlier change did not finish. A person must look at it.
     Interrupted,
     /// The images could not be downloaded and checked. The stack did not change.
     Images,
+    /// The encrypted pre-update backup could not be created and verified.
+    Backup,
     /// The installed release is not healthy, so a rollback would have no safe target.
     Unhealthy,
     /// The first start failed. The data from before the installation is back.
@@ -219,9 +223,10 @@ impl std::fmt::Display for Error {
             Self::AlreadyInstalled => "A release is already installed. Use update.",
             Self::NotInstalled => "No release is installed in this folder. Use install.",
             Self::Busy => "Another install or update is active in this folder.",
-            Self::CopyActive => "Docker could not confirm that an earlier copy step has ended. Make sure that Docker runs, then try again.",
+            Self::CopyActive => "Docker could not confirm that an earlier backup or copy step has ended. Make sure that Docker runs, then try again.",
             Self::Interrupted => "An earlier install or update did not finish. Run recover.",
             Self::Images => "The images could not be downloaded and checked. The running services did not change.",
+            Self::Backup => "The encrypted pre-update backup could not be created and verified. Check the saved backup key and free space in backups/. The previous release and its data are in service.",
             Self::Unhealthy => "The installed release is not healthy. Repair it before an update.",
             Self::Start => "The release did not start correctly. The services are stopped, and the data from before the installation is back.",
             Self::Copy => "The data could not be copied before the installation. The services are stopped. The data did not change.",
@@ -389,9 +394,13 @@ impl Stack {
         if self.healthy(&previous, Instant::now() + HEALTH) != Ok(true) {
             return Err(Error::Unhealthy);
         }
+        let previous_project = self.project(&previous)?;
         let project = self.project(&candidate)?;
+        if !previous_project.services.contains_key("backup") || !project.services.contains_key("backup") {
+            return Err(Error::Stack("it has no signed encrypted backup service"));
+        }
         // A rollback must stop the services that the candidate started, and find the same data folders.
-        if self.project(&previous)?.fixed != project.fixed {
+        if previous_project.fixed != project.fixed {
             return Err(Error::Stack("it changes more than the Linchpin images with the release"));
         }
         self.prepare(&envelope, &candidate, engine)?;
@@ -413,8 +422,23 @@ impl Stack {
             image: &image,
             applied: false,
         };
-        // Only a stopped service has data that is safe to copy.
-        let saved = self.stop_services(&previous).is_ok() && self.save(&previous_envelope, &live, &image).is_ok();
+        // Only a stopped service has data that is safe to copy. Keep an encrypted, independently
+        // recoverable snapshot before making the local rollback copy or changing the release.
+        if self.stop_services(&previous).is_err() {
+            return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                Ok(Updated::NotStarted)
+            } else {
+                Ok(Updated::ManualRecovery)
+            };
+        }
+        if self.create_verified_backup(&previous).is_err() {
+            return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                Err(Error::Backup)
+            } else {
+                Ok(Updated::ManualRecovery)
+            };
+        }
+        let saved = self.save(&previous_envelope, &live, &image).is_ok();
         let outcome = if saved {
             let verified = |reference: &str| VerifiedIdentity { binding: binding.clone(), reference: reference.to_owned(), verified: true };
             Driver::new(self.records(), project.name.clone()).apply(
@@ -500,6 +524,16 @@ impl Stack {
         let from = serde_json::to_vec(live).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED_FROM), &from).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED), release).map_err(|_| PullError)
+    }
+
+    /// Create an encrypted archive through the stack's existing backup service. The command
+    /// publishes only after its own read-back verification succeeds.
+    fn create_verified_backup(&self, release: &VerifiedRelease) -> Result<(), PullError> {
+        let result = self.compose(release, &["run", "--rm", "--name", &self.backup_container()?, "backup"], BACKUP).map(drop);
+        if result.is_err() {
+            self.remove_backup_container()?;
+        }
+        result
     }
 
     fn copy_is_complete(&self) -> Result<bool, Error> {
@@ -598,8 +632,9 @@ impl Stack {
             Locked::exclusive(file).map_err(|error| if matches!(error, fs::TryLockError::WouldBlock) { Error::Busy } else { Error::Storage })?;
         *self.fence.borrow_mut() = Some(lock.try_clone().map_err(|_| Error::Storage)?);
         let lock = Active { stack: self, lock: Some(lock) };
-        // A copy step continues in Docker if its tool was stopped. It must end before anything else.
+        // A backup or copy continues in Docker if its tool was stopped. It must end before anything else.
         self.remove_copy_container().map_err(|_| Error::CopyActive)?;
+        self.remove_backup_container().map_err(|_| Error::CopyActive)?;
         Ok(lock)
     }
 
@@ -767,6 +802,17 @@ impl Stack {
     fn remove_copy_container(&self) -> Result<(), PullError> {
         let mut command = Command::new(&self.docker);
         command.args(["rm", "--force", &self.copy_container()?]);
+        self.run(command, REMOVE).map(drop)
+    }
+
+    fn backup_container(&self) -> Result<String, PullError> {
+        let metadata = fs::metadata(self.records()).map_err(|_| PullError)?;
+        Ok(format!("{BACKUP_CONTAINER}-{}-{}", metadata.dev(), metadata.ino()))
+    }
+
+    fn remove_backup_container(&self) -> Result<(), PullError> {
+        let mut command = Command::new(&self.docker);
+        command.args(["rm", "--force", &self.backup_container()?]);
         self.run(command, REMOVE).map(drop)
     }
 

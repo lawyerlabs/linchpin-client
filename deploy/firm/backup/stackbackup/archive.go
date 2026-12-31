@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"slices"
@@ -18,6 +19,44 @@ import (
 
 	"filippo.io/age"
 )
+
+// backupSpace estimates an upper bound for the archive: source bytes, tar headers,
+// age framing, and a fixed margin for metadata. It is a preflight, not a reservation.
+func backupSpace(root *os.Root) (uint64, error) {
+	var bytes, headers uint64
+	err := walk(root, archiveVolumes, included, func(name string, info fs.FileInfo) error {
+		entryOverhead := uint64(1024 + 2*len(name))
+		if entryOverhead > math.MaxUint64-headers || (!info.IsDir() && uint64(info.Size()) > math.MaxUint64-bytes) {
+			return errors.New("backup size is too large to check")
+		}
+		headers += entryOverhead
+		if !info.IsDir() {
+			bytes += uint64(info.Size())
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	needed := bytes
+	for _, extra := range []uint64{bytes / 100, 1 << 20} {
+		if extra > math.MaxUint64-needed {
+			return 0, errors.New("backup size is too large to check")
+		}
+		needed += extra
+	}
+	if headers > math.MaxUint64-needed {
+		return 0, errors.New("backup size is too large to check")
+	}
+	return needed + headers, nil
+}
+
+func requireSpace(required, available uint64) error {
+	if available < required {
+		return fmt.Errorf("not enough free disk space for the verified backup: need at least %d bytes, have %d", required, available)
+	}
+	return nil
+}
 
 const (
 	manifestName = "linchpin-backup.json"

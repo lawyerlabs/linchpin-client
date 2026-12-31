@@ -118,7 +118,7 @@ Decision 1 makes the first sign-in depend on working mail. If the mail setting i
 
 - A person who can run commands as the Auth service user can sign in as the first administrator, but only before the first sign-in. That person can already read and change the Auth database.
 - With mail off, new staff cannot sign in.
-- If the only passkey is lost before mail works, there is no recovery. A recovery command is a separate decision.
+- If the sole administrator loses the passkey while mail is off, host recovery is available as described in `deploy/compose/README.md`; it revokes existing administrator sessions and passkeys and requires protected host access.
 - The notice for a new sign-in still goes into the queue. The sign-in does not wait for it.
 
 ### Not included

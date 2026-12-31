@@ -220,7 +220,7 @@ fn delegation_needs_installation_registered_audience_and_a_live_session() {
 /// Puts a current database back at version 11, with the tables that version 12 drops.
 fn downgrade_to_v11(data: &Path) {
     let conn = raw(data);
-    conn.execute_batch("DROP TABLE delegated_tokens;").unwrap();
+    conn.execute_batch("ALTER TABLE bootstrap_links DROP COLUMN host_recovery; DROP TABLE delegated_tokens;").unwrap();
     conn.execute_batch(include_str!("../../src/store/schema_v5.sql")).unwrap();
     conn.execute_batch(
         "CREATE TABLE delegated_tokens (hash TEXT, device_id TEXT, user_id TEXT, audience TEXT, expires_at INTEGER, created_at INTEGER);",
@@ -2016,7 +2016,7 @@ mod draft_links {
         let data = w.data.clone();
         drop(w.store);
         let store = Store::open(&data, clock).unwrap();
-        assert_eq!(raw(&data).query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0)).unwrap(), 12);
+        assert_eq!(raw(&data).query_row::<i64, _, _>("PRAGMA user_version", [], |r| r.get(0)).unwrap(), 13);
         let mut w2 = W { store, clock: Arc::new(ManualClock::new(T0)), _dir: temp_root(), data };
         let pair = signed_in(&mut w2.store, "carol@example.invalid");
         let token = delegated(&mut w2, &pair, SIGN_STAFF_AUDIENCE);

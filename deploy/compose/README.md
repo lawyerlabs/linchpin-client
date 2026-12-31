@@ -118,8 +118,7 @@ With email off:
 
 - Auth sends no sign-in codes and no notices.
 - Only a person who has a passkey can sign in. New staff cannot sign in.
-- If the first administrator loses their passkey, there is no recovery until
-  email works.
+- If the sole administrator loses their passkey, use the host recovery procedure below.
 
 To turn email on later, replace `"disabled"` with the SMTP block and restart
 Auth. Queued sign-in notices are then sent.
@@ -200,3 +199,37 @@ only the approved Tailscale Serve mounts, with Auth staff at `/` and the
 app at `/app/` using [the existing helper](../app/tailscale-serve.sh) and
 the selected host ports. Check the final routes and ask the admin to verify
 mail delivery and authenticated `/app/` from a staff device.
+
+### Recover the sole administrator on the host
+
+A person with access to the host's Auth state can issue a recovery link. Protect
+that access as administrator authority. Run this in a private terminal on the
+firm host, from the Compose directory, with the same project and environment as
+the running stack. Do not record terminal output or paste the link into logs.
+
+```sh
+docker compose -p "$PROJECT" --profile setup run --rm --no-deps --interactive=false \
+  --entrypoint /opt/linchpin/bin/auth-server admin-link recover-admin --config /instance/config/auth.json
+```
+
+Issuing the link immediately revokes the sole active administrator's sessions
+and passkeys, cancels pending sign-in ceremonies and recovery grants, and records
+a high-severity host recovery event. It refuses if there is not exactly one active
+administrator. The link expires in 15 minutes, works once, and registers a new
+passkey before creating a session. Reissue it if it expires or output fails;
+only the latest link works. Use the link on a staff browser with access to the
+firm's tailnet. A successful recovery does not establish tailnet membership or
+repair email. This host authority cannot recover a lost host or backup key.
+
+### Offboarding boundaries
+
+Disable the member in People. Auth revokes their browser sessions and pending
+sign-in state, and refuses admission for the inactive member; the last active
+administrator cannot be disabled. Separately disable the linked Share sender
+using Share administration: Share blocks disabled senders and retires their old
+devices and unused enrolment codes before re-enabling them. Existing recipient
+links and shares are not automatically revoked by disabling a staff member;
+review and revoke those separately where required. Remove the person and their
+devices from the tailnet in Tailscale administration; Linchpin does not do that.
+Tailnet membership and a real network denial require verification in the firm's
+Tailscale environment.

@@ -113,7 +113,9 @@ jobs:
       - name: Build
         run: |
           build() {
-            docker build --platform linux/amd64 --target "$2" -f "$1" -t "$REGISTRY/$2:$TAG" \
+            # The release verifier accepts one platform manifest. BuildKit's
+            # embedded attestations wrap it in an image index.
+            docker build --platform linux/amd64 --provenance=false --sbom=false --target "$2" -f "$1" -t "$REGISTRY/$2:$TAG" \
               --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --label "org.opencontainers.image.version=$TAG" .
@@ -155,8 +157,11 @@ jobs:
             push "$REGISTRY/$role:$TAG"
             reference="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$REGISTRY/$role:$TAG" |
               grep "^$REGISTRY/$role@")"
-            # The registry must have exactly this digest.
-            docker buildx imagetools inspect "$reference" > /dev/null
+            # The registry must have exactly this single-platform manifest.
+            docker buildx imagetools inspect --raw "$reference" | jq -e '
+              .mediaType == "application/vnd.oci.image.manifest.v1+json" or
+              .mediaType == "application/vnd.docker.distribution.manifest.v2+json"
+            ' > /dev/null
             echo "$role ${reference#*@}" >> digests
           done
           python3 .github/scripts/release_manifest.py "$TAG" "$TYPE" < digests > out/manifest.json
