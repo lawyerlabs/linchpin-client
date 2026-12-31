@@ -7,8 +7,7 @@ images, and to Tailscale to enrol the staff and Share devices.
 ## Verify before extraction
 
 Get the archive, its `SHA256SUMS` and `SHA256SUMS.sig` from the release operator. Obtain
-`bundle-public.pem` through a trusted channel independently of the download. Buyers of a
-production release should use the operator's distribution key for that release. A rehearsal key
+`bundle-public.pem` through a trusted channel independently of the download. A rehearsal key
 is valid only for the corresponding local test.
 
 From a folder containing the download and separately trusted key, run these commands with
@@ -45,9 +44,21 @@ written under `backups/`. The installation state and any interrupted update are 
 If the tool reports an interrupted install or update, run `./linchpin-stack recover .` before
 letting staff use the stack.
 
-For update, use the separately verified candidate's `release.json` and follow the matching
-operator's update instructions for encrypted backup and available space. Keep the installed
-stack files and settings in place. Extract each candidate to a separate staging folder.
+Before updating, make and check a backup with the installed release to register the recipient
+and verify the recovery key. The update needs space in `backups/` for a verified encrypted
+archive and in the stack filesystem for a rollback copy. Keep the recovery key independently
+of the server. Extract the verified candidate to a separate staging folder and keep the
+installed stack files and settings in place.
+
+From the installed stack folder, use the new candidate's tool and envelope. Approve the name
+reported by its `show` command.
+
+```sh
+/path/to/candidate/linchpin-stack update . /path/to/candidate/release.json --approve RELEASE_NAME
+```
+
+Keep the pre-update archive for its original release. If the Auth schema changes, an older
+release needs its matching database from a compatible backup or rollback copy.
 
 The signed release pins every Linchpin role. The signed bundle also authenticates the Compose
 files that pin the Docker Hub Tailscale and NGINX dependencies by digest. The Linchpin Tailscale
