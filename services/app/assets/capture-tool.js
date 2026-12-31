@@ -297,7 +297,6 @@ export function mountTranscripts(page, wanted) {
   const lifecycle = new AbortController();
   let openRequest = 0;
   let closePreview;
-  let openId;
   let openTrigger;
   let detail;
   let known = [];
@@ -445,6 +444,7 @@ export function mountTranscripts(page, wanted) {
     let items;
     try { items = await json('/recordings'); } catch (_) {
       listStatus.textContent = 'The list of recordings is unavailable. Reload the page to try again.';
+      if (waiting()) later();
       return;
     }
     if (lifecycle.signal.aborted) return;
@@ -459,10 +459,10 @@ export function mountTranscripts(page, wanted) {
       // Try again and Save remove their own button: fall back to the row's Open control.
       else if (focusedRow) list.querySelector(`[data-open="${focusedRow}"]`)?.focus();
       shown = next;
-      // An open detail must not keep showing a stale wait after the list moves on.
-      if (!preview.hidden && openId) refreshDetail(openId);
     }
     known = items;
+    // A failed refresh leaves the detail behind the list, so ask again until it matches.
+    if (behind()) refreshDetail(detail.id);
     list.parentElement.hidden = !items.length;
     const spoken = element('span', items.length + (items.length === 1 ? ' recording' : ' recordings'));
     const count = element('span', String(items.length));
@@ -470,18 +470,21 @@ export function mountTranscripts(page, wanted) {
     count.setAttribute('aria-hidden', 'true');
     read('[data-count]').replaceChildren(...(items.length ? [count, spoken] : []));
     listStatus.textContent = items.length ? '' : 'You have no recordings.';
-    if (items.some((item) => ['recording', 'transcribing'].includes(item.status))) later();
+    if (waiting()) later();
     return items;
+  }
+  function waiting() {
+    return behind() || known.some((item) => ['recording', 'transcribing'].includes(item.status));
   }
   function later() {
     poll = setTimeout(() => (list.querySelector('td > p') || document.hidden ? later() : showRecordings()), 5000);
   }
 
   async function showTranscript(id, trigger) {
-    openId = id;
     openTrigger = trigger;
     const request = ++openRequest;
     const session = '/sessions/' + encodeURIComponent(id);
+    const match = listed(id);
     try {
       const transcriptRequest = json(session + '/transcript').then(
         ({transcript}) => transcript,
@@ -532,15 +535,7 @@ export function mountTranscripts(page, wanted) {
           if (error.name !== 'AbortError') feedback.textContent = 'Could not play this audio. Try the playback control.';
         });
       };
-      segments.forEach(([, offset], index) => {
-        const item = element('li');
-        const label = offset == null ? 'Part ' + (index + 1) : timestamp(offset);
-        const cue = makeButton('cue-button', label);
-        cue.setAttribute('aria-label', offset == null ? 'Play part ' + (index + 1) : 'Play from ' + timestamp(offset));
-        cue.addEventListener('click', () => select(index, true));
-        item.append(cue);
-        offsets.append(item);
-      });
+      showCues(offsets, segments, select);
       audio.addEventListener('ended', () => {
         if (current + 1 < segments.length) select(current + 1, true);
       });
@@ -576,7 +571,7 @@ export function mountTranscripts(page, wanted) {
       preview.setAttribute('aria-label', transcript === null ? 'Recording' : 'Transcript');
       preview.hidden = false;
       listView.hidden = true;
-      detail = {id, session, audio, feedback, offsets, wordsBox, actions, audioBtn, transcriptBtn, select, segments, transcript, item, when, fillWords, key: JSON.stringify([transcript, segments, state(item), item?.waiting_for_model])};
+      detail = {id, session, audio, feedback, offsets, wordsBox, actions, audioBtn, transcriptBtn, select, segments, transcript, item, when, fillWords, listed: match, key: JSON.stringify([transcript, segments, state(item), item?.waiting_for_model])};
       closePreview = (focus) => {
         audio.pause();
         audio.removeAttribute('src');
@@ -584,7 +579,6 @@ export function mountTranscripts(page, wanted) {
         preview.replaceChildren();
         preview.hidden = true;
         listView.hidden = false;
-        openId = undefined;
         openTrigger = undefined;
         detail = undefined;
         // The list can be newer than the button that opened the transcript.
@@ -598,11 +592,36 @@ export function mountTranscripts(page, wanted) {
       if (request === openRequest) searchStatus.textContent = 'Could not open the transcript.';
     }
   }
+  // A cue keeps its button when its time becomes known, so keyboard focus stays on it.
+  function showCues(offsets, segments, select) {
+    segments.forEach(([, offset], index) => {
+      let cue = offsets.children[index]?.firstChild;
+      if (!cue) {
+        cue = makeButton('cue-button');
+        cue.addEventListener('click', () => select(index, true));
+        const entry = element('li');
+        entry.append(cue);
+        offsets.append(entry);
+      }
+      cue.textContent = offset == null ? 'Part ' + (index + 1) : timestamp(offset);
+      cue.setAttribute('aria-label', offset == null ? 'Play part ' + (index + 1) : 'Play from ' + timestamp(offset));
+    });
+    while (offsets.children.length > segments.length) offsets.lastChild.remove();
+  }
+
+  // What the list says about one recording. An open detail must match it.
+  const listed = (id) => {
+    const item = known.find((one) => one.id === id);
+    return item && JSON.stringify([state(item), item.transcript, item.duration_ms]);
+  };
+  const behind = () => !!detail && !!listed(detail.id) && listed(detail.id) !== detail.listed;
+
   // Updates an open detail in place: the audio element and focus stay put.
   async function refreshDetail(id) {
     if (!detail || detail.id !== id || preview.hidden) return;
     const current = detail;
     const session = '/sessions/' + encodeURIComponent(id);
+    const match = listed(id);
     let transcript, segments;
     try {
       transcript = await json(session + '/transcript').then(({transcript}) => transcript, (error) => {
@@ -614,6 +633,7 @@ export function mountTranscripts(page, wanted) {
     if (detail !== current || preview.hidden) return;
     const item = known.find((one) => one.id === id);
     const key = JSON.stringify([transcript, segments, item ? state(item) : '', item?.waiting_for_model]);
+    current.listed = match;
     if (key === current.key) return;
     if (transcript !== current.transcript || JSON.stringify([item?.status, item?.waiting_for_model]) !== JSON.stringify([current.item?.status, current.item?.waiting_for_model])) {
       current.fillWords(transcript, item);
@@ -622,16 +642,7 @@ export function mountTranscripts(page, wanted) {
       preview.setAttribute('aria-label', transcript === null ? 'Recording' : 'Transcript');
     }
     if (JSON.stringify(segments) !== JSON.stringify(current.segments)) {
-      current.offsets.replaceChildren();
-      segments.forEach(([, offset], index) => {
-        const entry = element('li');
-        const label = offset == null ? 'Part ' + (index + 1) : timestamp(offset);
-        const cue = makeButton('cue-button', label);
-        cue.setAttribute('aria-label', offset == null ? 'Play part ' + (index + 1) : 'Play from ' + timestamp(offset));
-        cue.addEventListener('click', () => current.select(index, true));
-        entry.append(cue);
-        current.offsets.append(entry);
-      });
+      showCues(current.offsets, segments, current.select);
       if (segments.length && !current.actions.contains(current.audioBtn)) current.actions.append(current.audioBtn);
       if (!segments.length) current.audioBtn.remove();
     }

@@ -1,7 +1,7 @@
 use super::*;
 use axum::{Router, body::to_bytes, http::Method};
 use linchpin_app::{
-    capture::{Capture, Health},
+    capture::{Capture, Health, Problem},
     config::CaptureConfig,
     firm_settings::FirmSettingsStore,
 };
@@ -259,7 +259,7 @@ async fn a_bad_model_leaves_the_app_up_and_says_why_without_404() {
     assert!(!app_page(&app, "/app/").await.contains("data-record"), "no new recordings");
     assert!(app_page(&app, "/app/capture").await.contains("Recordings are not available yet."));
     let admin = app_page(&app, "/app/admin/recording").await;
-    assert!(admin.contains("not available") && admin.contains("capture.model_dir is missing"));
+    assert!(admin.contains("not available") && admin.contains("cannot use the speech model"));
     assert!(
         admin.contains("docker compose run --rm init") && admin.contains("action=\"/app/admin/recording/retry\"") && admin.contains("Try again"),
         "the administrator sees how to fix the model and a retry"
@@ -284,7 +284,7 @@ async fn saved_recordings_stay_reachable_while_the_model_is_bad() {
     }
 
     let capture = Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().join("no-model") }).unwrap();
-    wait_until(&capture, |health| matches!(health, Health::Unavailable(why) if why.contains("model_dir")));
+    wait_until(&capture, |health| *health == Health::Unavailable(Problem::Model));
     let app = admin_app(capture);
     let part = format!("{SESSIONS}/{id}/chunks?seq=0&duration_ms=2");
     let upload = send(&app, Method::POST, &part, Some(SESSION), Some(&origin), None, synthetic_wav(64)).await;
@@ -292,6 +292,121 @@ async fn saved_recordings_stay_reachable_while_the_model_is_bad() {
     let page = app_page(&app, "/app/capture").await;
     let (main, _) = page.split_once("</main>").unwrap();
     assert!(main.contains("data-recordings") && !main.contains("data-open-tool=\"record\""));
+}
+
+/// Transcribes until a part holds the byte `!`, and then fails as a damaged backend does.
+#[derive(Default)]
+struct Breaks(std::sync::atomic::AtomicBool);
+
+const BACKEND_DETAIL: &str = "weights: /srv/private/model.safetensors: os error 5";
+const WORDS: &str = "words-of-the-meeting";
+
+impl linchpin_stt::Transcriber for Breaks {
+    fn transcribe(&self, chunks: &[Vec<u8>]) -> Result<String, linchpin_stt::TranscribeError> {
+        if chunks[0].last() == Some(&b'!') {
+            self.0.store(true, Ordering::SeqCst);
+        }
+        if self.0.load(Ordering::SeqCst) { Err(linchpin_stt::TranscribeError(BACKEND_DETAIL.into())) } else { Ok(WORDS.into()) }
+    }
+}
+
+/// The message of the administrator's page, without the rest of the page.
+async fn admin_message(capture: Capture) -> String {
+    let page = app_page(&admin_app(capture), "/app/admin/recording").await;
+    let (main, _) = page.split_once("</main>").unwrap();
+    main.split_once("<h1>Recording</h1>").unwrap().1.to_owned()
+}
+
+#[tokio::test]
+async fn the_admin_page_shows_plain_reasons_and_never_the_internal_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let unavailable = |root: &std::path::Path| {
+        let capture = Capture::open(CaptureConfig { data_dir: root.to_path_buf(), model_dir: root.join("no-model") }).unwrap();
+        wait_until(&capture, |health| matches!(health, Health::Unavailable(_)));
+        capture
+    };
+    let mut pages = Vec::new();
+
+    let crashed = dir.path().join("crashed");
+    linchpin_sealed_store::ensure_private_dir(&crashed).unwrap();
+    std::fs::write(crashed.join("model-check"), "99 -,-,-").unwrap();
+    pages.push((admin_message(unavailable(&crashed)).await, "stopped each time it checked the speech model"));
+
+    let trial = dir.path().join("trial");
+    std::fs::create_dir_all(trial.join("staff/another-person")).unwrap();
+    std::fs::write(trial.join("staff/another-person/capture.sqlite"), "").unwrap();
+    pages.push((admin_message(unavailable(&trial)).await, "trial recordings that are not encrypted"));
+
+    let file = dir.path().join("not-a-folder");
+    std::fs::write(&file, "").unwrap();
+    pages.push((admin_message(unavailable(&file)).await, "cannot use the recording folder"));
+
+    let keyless = dir.path().join("keyless");
+    std::fs::create_dir_all(keyless.join("staff/another-person/audio")).unwrap();
+    std::fs::write(keyless.join("staff/another-person/audio/sealed.bin"), "x").unwrap();
+    pages.push((admin_message(unavailable(&keyless)).await, "cannot use the recording key"));
+
+    // The model breaks after Record was ready.
+    let capture = Capture::with_transcriber(&dir.path().join("broken"), Arc::new(Breaks::default()), Duration::from_millis(20)).unwrap();
+    wait_until(&capture, |health| *health == Health::Ready);
+    let mut state = make_staff_state();
+    state.capture = Some(capture.clone());
+    state.bridge = Arc::new(StaffIdentities);
+    let mut wav = synthetic_wav(64);
+    *wav.last_mut().unwrap() = b'!';
+    store_part(&routes(state), SESSION, wav).await;
+    let mut message = String::new();
+    for _ in 0..3000 {
+        message = admin_message(capture.clone()).await;
+        if message.contains("Try again") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    pages.push((message, "cannot use the speech model"));
+
+    let root = dir.path().display().to_string();
+    for (page, reason) in pages {
+        assert!(page.contains(reason) && page.contains("Try again"), "{reason}: {page}");
+        for internal in [root.as_str(), "os error", "/srv/", "safetensors", "another-person", "capture.data_dir"] {
+            assert!(!page.contains(internal), "{reason} shows {internal}: {page}");
+        }
+    }
+}
+
+/// The server log is the only place for the internal error. It gets no recording content.
+#[tokio::test]
+async fn the_server_log_names_the_fault_without_recording_content() {
+    if let Some(root) = std::env::var_os("CAPTURE_LOG_FIXTURE") {
+        let capture = Capture::with_transcriber(std::path::Path::new(&root), Arc::new(Breaks::default()), Duration::from_millis(20)).unwrap();
+        wait_until(&capture, |health| *health == Health::Ready);
+        let mut state = make_staff_state();
+        state.capture = Some(capture.clone());
+        state.bridge = Arc::new(StaffIdentities);
+        let app = routes(state);
+        let good = store_part(&app, SESSION, synthetic_wav(64)).await;
+        assert_eq!(finished(&app, &good).await["transcript"], true);
+        let mut wav = synthetic_wav(64);
+        *wav.last_mut().unwrap() = b'!';
+        store_part(&app, SESSION, wav).await;
+        for _ in 0..3000 {
+            if admin_message(capture.clone()).await.contains("Try again") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "capture::the_server_log_names_the_fault_without_recording_content", "--nocapture"])
+        .env("CAPTURE_LOG_FIXTURE", dir.path().join("capture"))
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{log}");
+    assert!(log.contains(BACKEND_DETAIL), "{log}");
+    assert!(!log.contains(WORDS) && !log.contains("WAVEfmt"), "{log}");
 }
 
 async fn app_page(app: &Router, path: &str) -> String {
@@ -316,6 +431,10 @@ async fn finished(app: &Router, id: &str) -> serde_json::Value {
 
 /// Stores one complete WAV part and stops it, leaving the worker to transcribe it.
 async fn store_wav(app: &Router, token: &str, data_len: usize) -> String {
+    store_part(app, token, synthetic_wav(data_len)).await
+}
+
+async fn store_part(app: &Router, token: &str, wav: Vec<u8>) -> String {
     let origin = format!("https://{HOST}");
     let created = send(app, Method::POST, &format!("{SESSIONS}?require_complete_upload=true"), Some(token), Some(&origin), None, vec![]).await;
     assert_eq!(created.status(), StatusCode::CREATED);
@@ -324,8 +443,8 @@ async fn store_wav(app: &Router, token: &str, data_len: usize) -> String {
     let consent = format!("{SESSIONS}/{id}/consent");
     assert_eq!(send(app, Method::POST, &consent, Some(token), Some(&origin), None, vec![]).await.status(), StatusCode::OK);
     // Mono 16 kHz PCM16: one millisecond is 32 data bytes.
-    let part = format!("{SESSIONS}/{id}/chunks?seq=0&duration_ms={}", data_len / 32);
-    assert_eq!(send(app, Method::POST, &part, Some(token), Some(&origin), None, synthetic_wav(data_len)).await.status(), StatusCode::CREATED);
+    let part = format!("{SESSIONS}/{id}/chunks?seq=0&duration_ms={}", (wav.len() - 44) / 32);
+    assert_eq!(send(app, Method::POST, &part, Some(token), Some(&origin), None, wav).await.status(), StatusCode::CREATED);
     let complete = format!("{SESSIONS}/{id}/uploads/complete?chunk_count=1");
     assert_eq!(request(app, Method::POST, &complete, Some(token), Some(&origin)).await.status(), StatusCode::OK);
     let stop = format!("{SESSIONS}/{id}/stop");

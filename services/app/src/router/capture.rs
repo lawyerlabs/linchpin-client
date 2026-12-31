@@ -39,6 +39,37 @@ async fn notice(State(s): State<AppState>, headers: HeaderMap) -> Response {
     }
 }
 
+/// What the administrator sees for each problem: what is wrong, and what to do.
+fn advice(problem: crate::capture::Problem) -> (&'static str, &'static str) {
+    use crate::capture::Problem;
+    match problem {
+        Problem::Model => (
+            "Linchpin cannot use the speech model.",
+            "On the server, open the Linchpin folder and run <code>docker compose run --rm init</code>. When setup ends, select Try again.",
+        ),
+        Problem::ModelStops => (
+            "Linchpin stopped each time it checked the speech model.",
+            "The server may not have enough memory. Add memory or replace the model. Then delete the file <code>model-check</code> in the recording folder, and select Try again.",
+        ),
+        Problem::Folder => (
+            "Linchpin cannot use the recording folder.",
+            "Check that the drive is connected, has free space and lets Linchpin write to it. Check that no other copy of Linchpin uses the folder. Then select Try again.",
+        ),
+        Problem::Key => (
+            "Linchpin cannot use the recording key.",
+            "Saved recordings cannot be opened without it. Ask the person who installed Linchpin to restore <code>capture.key</code> from a backup. Then select Try again.",
+        ),
+        Problem::TrialRecordings => (
+            "The recording folder holds trial recordings that are not encrypted.",
+            "Move them out of the recording folder. The server log shows where they are. Then select Try again.",
+        ),
+        Problem::Service => (
+            "Linchpin could not start the recording service.",
+            "Restart Linchpin. If this message stays, ask the person who installed Linchpin to read the server log.",
+        ),
+    }
+}
+
 fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
     use crate::capture::Health;
     let state = match s.capture.as_ref().map(crate::capture::Capture::health) {
@@ -47,15 +78,10 @@ fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
         Some(Health::Loading) => "Record is set up on this server. Linchpin is checking the speech model.",
         Some(Health::Unavailable(_)) => "Record is not available. Linchpin checks again each minute.",
     };
-    let problem = s.capture.as_ref().filter(|capture| capture.problem().is_some()).map_or_else(String::new, |capture| {
-        let why = capture.problem().map(|why| format!("<p>{}</p>", html_escape(&why))).unwrap_or_default();
-        let steps = if capture.can_open_recordings() {
-            "<p>Linchpin cannot use the speech model. On the server, open the Linchpin folder and run <code>docker compose run --rm init</code>. When setup ends, select Try again.</p>"
-        } else {
-            "<p>Linchpin cannot open the recording folder. Check that the drive is connected and Linchpin can write to it. If the recording key is missing, ask the person who installed Linchpin to recover it from a backup. Then select Try again.</p>"
-        };
+    let problem = s.capture.as_ref().and_then(crate::capture::Capture::problem).map_or_else(String::new, |problem| {
+        let (wrong, steps) = advice(problem);
         let button = Button::soft("Try again").submit();
-        Message::warn(&format!("{why}{steps}<form method=\"post\" action=\"/app/admin/recording/retry\">{button}</form>")).to_string()
+        Message::warn(&format!("<p>{wrong}</p><p>{steps}</p><form method=\"post\" action=\"/app/admin/recording/retry\">{button}</form>")).to_string()
     });
     let form = if s.firm_settings.is_some() {
         format!(
@@ -111,7 +137,9 @@ async fn retry_model(State(s): State<AppState>, headers: HeaderMap) -> Response 
         Message::good("Record is ready.")
     } else {
         Message::bad("Linchpin could not start the check. Restart Linchpin and try again.")
-    }.focused().to_string();
+    }
+    .focused()
+    .to_string();
     let notice = firm_notice(&s).await.ok().flatten().unwrap_or_default();
     let main = admin_recording_body(&s, &notice, &message);
     let response = page(StatusCode::OK, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &main);

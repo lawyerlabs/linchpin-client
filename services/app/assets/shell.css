@@ -607,7 +607,7 @@ input[type="file"]::file-selector-button { min-height: 2.25rem; margin-inline-en
   /* A status below the model shares its leading edge regardless of the number of actions. */
   .list-table[aria-labelledby="saved-connections"] tbody .cell-state { text-align: start; }
   /* A question about the item needs the full width. */
-  .list-table tbody .cell-actions:has(> p) { grid-area: auto / 1 / auto / -1; }
+  .list-table tbody .cell-actions:has(> p) { grid-area: auto / 1 / auto / -1; white-space: normal; }
 
   .list-table .row-action:has(.action-label) { min-width: var(--size-button); justify-content: center; }
 }
