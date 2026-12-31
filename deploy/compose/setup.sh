@@ -112,11 +112,11 @@ printf '%s\n' "$compose" | awk -F '[^0-9]+' '
 
 if [ -n "$release" ]; then
     [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || stop 'This bundle requires Linux x86-64.'
-    engine=$(docker version --format '{{.Server.Version}}')
-    case $engine in
-        [0-9][0-9].*) [ "${engine%%.*}" -ge 29 ] || stop 'The signed bundle requires Docker Engine 29 or newer.' ;;
-        *) stop 'The signed bundle requires Docker Engine 29 or newer.' ;;
+    engine=$(docker version --format '{{.Server.Version}}') || stop 'Could not read the Docker Engine version.'
+    case ${engine%%.*} in
+        ''|*[!0-9]*) stop 'Could not read the Docker Engine version.' ;;
     esac
+    [ "${engine%%.*}" -ge 29 ] || stop 'The signed bundle requires Docker Engine 29 or newer.'
     driver=$(docker info --format '{{range .DriverStatus}}{{if eq (index . 0) "driver-type"}}{{index . 1}}{{end}}{{end}}')
     [ "$driver" = io.containerd.snapshotter.v1 ] || stop 'Enable the Docker containerd image store before installing.'
     if env | grep -qE '^(COMPOSE_[A-Z_]+|LINCHPIN_[A-Z_]+|AUTH_HOST_PORT|APP_HOST_PORT|TS_HOSTNAME)='; then
