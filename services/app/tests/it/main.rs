@@ -2518,7 +2518,7 @@ mod sign_relay {
                     "status": "rejected",
                     "reason": reason,
                 });
-                return Ok(Reply { status: 400, body: body.to_string().into_bytes() });
+                return Ok(Reply { status: if reason == "service_busy" { 503 } else { 400 }, body: body.to_string().into_bytes() });
             }
             if *self.accept.lock().unwrap() {
                 let hash = linchpin_app::firm_sign::sha256_hex(request.body);
@@ -3025,6 +3025,32 @@ mod sign_relay {
                 assert!(body.contains("outcome_unknown"));
             }
             assert_eq!(store.read(&id).unwrap().pdf.as_slice(), original.as_slice());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_signing_service_is_not_sent_only_for_the_matching_request() {
+        for matching in [true, false] {
+            let dir = sign_drafts::Dir::new();
+            let (app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+            let (id, confirm) = saved(&app).await;
+            *firm.pdf_refusal.lock().unwrap() = Some(("service_busy", matching));
+            let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
+            let posts = || {
+                let calls = firm.calls.lock().unwrap();
+                calls.iter().filter(|(method, ..)| *method == linchpin_app::firm_sign::Method::Post).count()
+            };
+            assert_eq!(posts(), 1);
+            if !matching {
+                assert_eq!(status, StatusCode::CONFLICT, "{body}");
+                assert!(body.contains("outcome_unknown"));
+                continue;
+            }
+            assert_eq!((status, body.as_str()), (StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"service_busy"}"#));
+            let (status, reopened) = send(app.clone(), draft_call("GET", &format!("/{id}"), serde_json::Value::Null)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&reopened).unwrap()["status"], "not_sent");
+            assert_eq!(posts(), 1, "nothing sends the request again by itself");
         }
     }
 

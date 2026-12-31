@@ -592,6 +592,10 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
     if wire.request_id != Some(&sub.request_id) || wire.snapshot_sha256 != Some(&hash) {
         return Known::Unknown;
     }
+    // The service was too busy to start this exact request, so it recorded and sent nothing.
+    if post && reply.status == 503 && wire.status == Some("rejected") && wire.reason == Some("service_busy") {
+        return Known::NotSent("service_busy");
+    }
     match firm_sign::settled(reply.status, wire.status, wire.reason) {
         Some(Settled::Accepted) => Known::Accepted,
         Some(Settled::AllowanceExhausted) => Known::Exhausted(wire.resets_at),
