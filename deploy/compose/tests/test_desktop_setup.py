@@ -1,3 +1,4 @@
+import hashlib
 import http.server
 import importlib.util
 import ipaddress
@@ -1006,7 +1007,8 @@ class StepTests(unittest.TestCase):
     def run_guide(self, *devices):
         shown = []
         with mock.patch.multiple(desktop_setup, confirm_new=mock.DEFAULT, configure=mock.DEFAULT, configure_plugins=mock.DEFAULT,
-                                 configure_share=mock.DEFAULT, configure_hosted=mock.DEFAULT) as work, \
+                                 configure_share=mock.DEFAULT, configure_hosted=mock.DEFAULT,
+                                 configure_capture=mock.DEFAULT, fetch_model=mock.DEFAULT) as work, \
              mock.patch.object(desktop_setup, "wait_for_tailnet", side_effect=devices), \
              mock.patch("builtins.input", side_effect=lambda question: "" if "[y/N]" in question else "synthetic"), \
              mock.patch("builtins.print", side_effect=lambda text="", **_: shown.extend(str(text).splitlines())), \
@@ -1032,6 +1034,142 @@ class StepTests(unittest.TestCase):
         shown, _ = self.run_guide("node.example.ts.net", self.HOST)
         self.assertNotIn("Step ", "\n".join(shown))
         self.assertNotIn("dministrator", "\n".join(shown))
+
+
+class ModelServer(http.server.BaseHTTPRequestHandler):
+    """A local server in place of Hugging Face, with small synthetic files."""
+
+    def do_GET(self):
+        server = self.server
+        name = self.path.rsplit("/", 1)[1]
+        start = int(self.headers.get("Range", "bytes=0-")[6:-1])
+        server.requests.append((name, start))
+        body = server.files[name][start:]
+        self.send_response(206 if start else 200)
+        if start:
+            self.send_header("Content-Range", f"bytes {start}-{len(server.files[name]) - 1}/{len(server.files[name])}")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if server.cuts.get(name):
+            server.cuts[name] -= 1
+            body = body[:len(body) // 2]
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+class CaptureTests(unittest.TestCase):
+    FILES = {"config.json": b"synthetic config", "tokenizer.json": b"synthetic tokens " * 50,
+             "model.safetensors": bytes(range(256)) * 400}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        app = Path(directory.name)
+        self.settings = app / "app.json"
+        self.settings.write_text(json.dumps({"listen": "x"}))
+        self.folder = app / "models" / "whisper-tiny"
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ModelServer)
+        self.server.files, self.server.requests, self.server.cuts = dict(self.FILES), [], {}
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        pins = {name: (len(body), hashlib.sha256(body).hexdigest()) for name, body in self.FILES.items()}
+        self.enterContext(mock.patch.multiple(desktop_setup, APP=app, MODEL_FILES=pins, DISK_MARGIN=0,
+                                              MODEL_ORIGIN=f"http://127.0.0.1:{self.server.server_port}"))
+        self.enterContext(mock.patch.object(desktop_setup.time, "sleep"))
+        # No proxy of this computer takes the requests to the local server.
+        self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
+
+    def run_capture(self):
+        with mock.patch("builtins.print") as shown:
+            if desktop_setup.configure_capture():
+                desktop_setup.fetch_model()
+        return str(shown.mock_calls)
+
+    def installed(self):
+        return {path.name: path.read_bytes() for path in self.folder.iterdir()} if self.folder.is_dir() else {}
+
+    def test_a_fresh_setup_turns_record_on_and_a_second_run_downloads_nothing(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.assertIn("ready", self.run_capture())
+        self.assertEqual(self.installed(), self.FILES)
+        written = json.loads(self.settings.read_text())
+        self.assertEqual(written, {"listen": "x", "capture": desktop_setup.CAPTURE})
+        self.assertTrue(all(path.stat().st_mode & 0o400 for path in (self.settings, *self.folder.iterdir())))
+        self.server.requests.clear()
+        self.run_capture()
+        self.assertEqual(self.server.requests, [])
+
+    def test_a_second_run_repairs_only_the_damaged_and_absent_files(self):
+        self.run_capture()
+        (self.folder / "config.json").unlink()
+        (self.folder / "model.safetensors").write_bytes(b"x" * len(self.FILES["model.safetensors"]))
+        self.server.requests.clear()
+        self.run_capture()
+        self.assertEqual(self.installed(), self.FILES)
+        self.assertEqual({name for name, _ in self.server.requests}, {"config.json", "model.safetensors"})
+
+    def test_an_interrupted_download_continues_where_it_stopped(self):
+        self.server.cuts = {"model.safetensors": 1}
+        self.run_capture()
+        self.assertEqual(self.installed(), self.FILES)
+        first, second = [start for name, start in self.server.requests if name == "model.safetensors"]
+        self.assertGreater(second, first)
+
+    def test_a_partial_file_stays_for_the_next_run(self):
+        self.server.cuts = {"model.safetensors": 10}
+        self.assertIn("docker compose run --rm init", self.run_capture())
+        self.assertNotIn("model.safetensors", self.installed())
+        kept = len(self.installed()["model.safetensors.part"])
+        self.server.cuts, self.server.requests = {}, []
+        self.run_capture()
+        self.assertEqual((self.server.requests, self.installed()), ([("model.safetensors", kept)], self.FILES))
+
+    def test_a_wrong_file_is_never_installed(self):
+        self.server.files["model.safetensors"] = b"x" * len(self.FILES["model.safetensors"])
+        shown = self.run_capture()
+        self.assertIn("not the expected one", shown)
+        self.assertEqual(set(self.installed()), {"config.json", "tokenizer.json"})
+        self.assertEqual(len([name for name, _ in self.server.requests if name == "model.safetensors"]), desktop_setup.ATTEMPTS)
+
+    def test_low_disk_downloads_nothing_and_setup_continues(self):
+        with mock.patch.object(desktop_setup.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            self.assertIn("too little free space", self.run_capture())
+        self.assertEqual(self.server.requests, [])
+        self.assertIn("capture", json.loads(self.settings.read_text()))
+
+    def test_offline_setup_continues_and_takes_files_put_in_place_by_hand(self):
+        with mock.patch.object(desktop_setup, "MODEL_ORIGIN", "http://127.0.0.1:1"):
+            self.assertIn("no connection", self.run_capture())
+            self.assertIn("capture", json.loads(self.settings.read_text()))
+            for name, body in self.FILES.items():
+                (self.folder / name).write_bytes(body)
+            self.assertIn("ready", self.run_capture())
+
+    def test_a_folder_that_setup_cannot_use_or_a_stop_by_the_person_does_not_stop_setup(self):
+        self.folder.parent.write_text("not a folder")
+        self.assertIn("could not use the model folder", self.run_capture())
+        with mock.patch.object(desktop_setup, "download_model", side_effect=KeyboardInterrupt):
+            self.assertIn("You stopped the download", self.run_capture())
+
+    def test_a_setting_of_the_administrator_stays(self):
+        for chosen in (None, {"data_dir": "/d", "model_dir": "/m"}):
+            self.settings.write_text(json.dumps({"capture": chosen}))
+            self.run_capture()
+            self.assertEqual(json.loads(self.settings.read_text()), {"capture": chosen})
+        self.assertEqual(self.server.requests, [])
+        # Other data folder, our model folder: setup still repairs the model.
+        chosen = {**desktop_setup.CAPTURE, "data_dir": "/d"}
+        self.settings.write_text(json.dumps({"capture": chosen}))
+        self.run_capture()
+        self.assertEqual((json.loads(self.settings.read_text()), self.installed()), ({"capture": chosen}, self.FILES))
+
+    def test_the_download_can_be_off(self):
+        with mock.patch.dict(os.environ, {"LINCHPIN_MODEL_DOWNLOAD": "off"}):
+            self.assertIn("download is off", self.run_capture())
+        self.assertEqual(self.server.requests, [])
 
 
 class StartHereTests(unittest.TestCase):

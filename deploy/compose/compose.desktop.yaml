@@ -311,7 +311,7 @@ services:
     logging: {driver: none}
     user: "0:0"
     cap_add: [CHOWN, SETUID, SETGID]
-    # Only the enrolment at the licensing service uses the network, and only when .env has its address.
+    # The download of the speech model and the enrolment at the licensing service use the network.
     network_mode: !reset null
     networks: [setup]
     environment:
@@ -321,6 +321,16 @@ services:
       LINCHPIN_SIGN_ORIGIN: ${LINCHPIN_SIGN_ORIGIN:-}
       LINCHPIN_LICENCE_KEYS: ${LINCHPIN_LICENCE_KEYS:-}
       LINCHPIN_CATALOGUE_KEYS: ${LINCHPIN_CATALOGUE_KEYS:-}
+      # The proxy of the firm, for the licensing service and the speech model. A name without a value
+      # takes the value of the terminal or of .env, and is not set if they have none.
+      HTTP_PROXY:
+      HTTPS_PROXY:
+      NO_PROXY:
+      http_proxy:
+      https_proxy:
+      no_proxy:
+      # "off" skips the download of the speech model. The rehearsals use it.
+      LINCHPIN_MODEL_DOWNLOAD:
     entrypoint: [/usr/bin/python3, /instance/desktop-setup.py]
     volumes: !override
       - ./bootstrap.sh:/instance/bootstrap.sh:ro
