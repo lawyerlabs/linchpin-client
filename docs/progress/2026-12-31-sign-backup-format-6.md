@@ -34,16 +34,16 @@ While paused, Sign can check requests, collect and file completed documents, and
 confirm filing. Invitations, completion copies and terminal notices stay pending.
 Auth and other firm mail continue to use their existing settings.
 
-1. Use the filename, timestamp and SHA-256 printed by the restore. The resume
-   command repeats those values even after newer backups have been made. If the
-   restored backup was made while mail was paused, the command also shows the
-   earlier unresolved backup. Reconcile from that earlier time. You can confirm
-   an archive hash with `docker compose run --rm backup check FILE`. Backups made
-   during the pause require a helper that supports the format 6 mail-lineage
+1. Read the restored filename, time and SHA-256 printed by `restore` or
+   `backup resume-sign-mail`. If the command shows an earlier unresolved backup,
+   its time is the reconciliation cutoff. Otherwise use the restored backup time.
+   `docker compose run --rm backup check FILE` confirms an archive hash. A backup
+   made during a pause requires a helper that supports the format 6 mail-lineage
    identifier. Earlier helpers refuse those archives.
-2. Check the firm mail server for Sign deliveries after the restored backup time.
-   If any were sent, use a newer backup that has their send results. If those
-   results are unavailable, keep Sign mail paused to avoid sending them again.
+2. Compare the firm mail server's Sign deliveries since that cutoff with the
+   restored send history. If deliveries are missing from the history, recover
+   a backup that has their results. Leave Sign mail paused if the results are
+   unavailable.
 3. After reconciling deliveries, run `docker compose stop` and
    `docker compose run --rm backup resume-sign-mail`. Type `reconciled`, then run
    `docker compose up -d`. This removes the pause, so deferred mail can continue.
@@ -55,7 +55,9 @@ networkless helper checks for incomplete legacy recovery and rotates a readiness
 token. Each service needs to observe a newly issued token before starting. The
 services share a guard lock. Offline backup, restore, move and Sign mail resume
 take it exclusively and fail immediately if a service is running. The key check
-remains available, and issuing a new recovery key works while the services run if
-another backup or recovery is idle. Restore still uses an independent network
-holder that can start during recovery. Outstanding Sign lifecycle work remains accessible after
+remains available. A new recovery key can be issued while services run
+provided no backup or recovery is running. Restore still uses an independent network
+holder that can start during recovery. Stop current services before using any
+legacy backup, restore or move helper against the same installation. Legacy
+writers do not hold the current guard lock. Outstanding Sign lifecycle work remains accessible after
 the editable draft age limit.

@@ -106,6 +106,7 @@ services:
     <<: *backup
     profiles: []
     network_mode: none
+    cap_add: [DAC_OVERRIDE]
     logging: {driver: local}
     restart: unless-stopped
     command: [watch-guard]
