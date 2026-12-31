@@ -232,10 +232,10 @@ impl Registrar {
             Err(error) => {
                 if error == CallError::CodeSpent {
                     let mut asked = self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if let Some((_, Ok(answer))) = asked.as_mut() {
-                        if answer.state == OpsState::Pending {
-                            answer.state = OpsState::Expired;
-                        }
+                    if let Some((_, Ok(answer))) = asked.as_mut()
+                        && answer.state == OpsState::Pending
+                    {
+                        answer.state = OpsState::Expired;
                     }
                 }
                 Err(error)
@@ -298,10 +298,10 @@ impl Registrar {
     fn ask(&self) -> Result<Registration, CallError> {
         // Keep the lock for the request so concurrent page loads cannot exceed the rate limit.
         let mut asked = self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((at, answer)) = &*asked {
-            if at.elapsed() < ASK_AGAIN {
-                return answer.clone();
-            }
+        if let Some((at, answer)) = &*asked
+            && at.elapsed() < ASK_AGAIN
+        {
+            return answer.clone();
         }
         let answer = self.hosted.registration();
         *asked = Some((Instant::now(), answer.clone()));

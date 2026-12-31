@@ -15,7 +15,11 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path as FsPath, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::{AtomicBool, Ordering}, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -879,7 +883,9 @@ impl Write for AudioOutput {
         Ok(bytes.len())
     }
 
-    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn write_audio_zip(
@@ -1293,8 +1299,11 @@ impl Capture {
 
     /// Schedule an immediate retry without doing model work on the request thread.
     pub(crate) fn retry_model(&self) -> bool {
-        if self.shared.status().health == Health::Ready && self.problem().is_none() {
-            return false;
+        {
+            let status = self.shared.status();
+            if status.health == Health::Ready && status.problem.is_none() {
+                return false;
+            }
         }
         self.shared.retry_requested.store(true, Ordering::Release);
         self.wake.send(()).is_ok()
@@ -1321,7 +1330,8 @@ impl Capture {
 
     /// Whether this person has anything in storage that the Recordings page can list.
     pub(crate) fn has_recordings(&self, user_id: &str) -> Result<bool, String> {
-        Ok(self.person_dir(user_id).join(DATABASE).try_exists().map_err(text)? && !self.session(user_id)?.store.recordings().map_err(text)?.is_empty())
+        Ok(self.person_dir(user_id).join(DATABASE).try_exists().map_err(text)?
+            && !self.session(user_id)?.store.recordings().map_err(text)?.is_empty())
     }
 }
 
@@ -1819,9 +1829,9 @@ mod tests {
         assert!(stop_and_transcribe(&store, "s1", "2026-12-21T00:01:00Z").is_some());
         assert_eq!(status(&store, "s1"), "done");
         let segments = store.playback_segments("s1").unwrap();
-        assert!(segments.len() == 2 && segments[1].1 > 900, "{segments:?}");
+        assert!(segments.len() == 2 && segments[1].1.is_some_and(|start| start > 900), "{segments:?}");
         let wav = store.read_chunk("s1", 1, "2026-12-21T00:01:01Z").unwrap().unwrap();
-        assert_eq!(wav_duration_ms(&wav), Some(segments[1].1));
+        assert_eq!(wav_duration_ms(&wav), segments[1].1);
     }
 
     #[test]
@@ -1980,6 +1990,22 @@ mod tests {
         assert_eq!((capture.health(), status(&store, "s2")), (Health::Ready, "transcribing".into()));
         model.0.store(true, std::sync::atomic::Ordering::SeqCst);
         wait_for(|| store.get_transcript("s2").unwrap());
+    }
+
+    #[test]
+    fn retry_rechecks_the_model_and_returns_when_already_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = Arc::new(Repairable::default());
+        let capture = Capture::with_transcriber(&dir.path().join("capture"), model.clone(), Duration::from_secs(3600)).unwrap();
+        why_unavailable(&capture);
+        model.0.store(true, Ordering::SeqCst);
+        assert!(capture.retry_model());
+        ready(&capture);
+
+        let (sent, reply) = mpsc::channel();
+        let retry = std::thread::spawn(move || sent.send(capture.retry_model()).unwrap());
+        assert!(!reply.recv_timeout(Duration::from_secs(10)).unwrap());
+        retry.join().unwrap();
     }
 
     #[test]

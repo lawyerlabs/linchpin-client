@@ -110,7 +110,9 @@ async fn retry_model(State(s): State<AppState>, headers: HeaderMap) -> Response 
         Message::good("Record is ready.")
     } else {
         Message::bad("Linchpin could not start the check. Restart Linchpin and try again.")
-    }.focused().to_string();
+    }
+    .focused()
+    .to_string();
     let notice = firm_notice(&s).await.ok().flatten().unwrap_or_default();
     let main = admin_recording_body(&s, &notice, &message);
     page(StatusCode::OK, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &main)

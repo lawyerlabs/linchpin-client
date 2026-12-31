@@ -215,7 +215,10 @@ async fn a_bad_model_leaves_the_app_up_and_says_why_without_404() {
     assert!(!app_page(&app, "/app/").await.contains("data-record"), "no new recordings");
     assert!(app_page(&app, "/app/capture").await.contains("Recordings are not available yet."));
     let admin = app_page(&app, "/app/admin/recording").await;
-    assert!(admin.contains("not available") && admin.contains("capture.model_dir is missing"));
+    assert!(admin.contains("Record is not available."));
+    assert!(admin.contains("Linchpin cannot use the speech model."));
+    assert!(admin.contains("docker compose run --rm init"));
+    assert!(admin.contains("action=\"/app/admin/recording/retry\""));
 }
 
 #[tokio::test]
