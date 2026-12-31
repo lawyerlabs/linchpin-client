@@ -947,6 +947,9 @@ fn status_message(code: &str) -> &'static str {
         }
         "sending_suspended" => "Nothing was sent. Sign is not ready. Ask your administrator.",
         "owner_required" => "Nothing was sent. Only the draft owner can send this request.",
+        "signed_pdf" => {
+            "Nothing was sent. This PDF already contains a digital signature. Keep the signed copy and choose the unsigned original for a new request."
+        }
         "seal_acknowledgment_required" => "Nothing was sent. Review the request and acknowledge the seal notice before sending.",
         "rejected" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
         "sequential_unavailable" => "Sequential sending for multiple recipients is unavailable. Edit the request and save before review.",

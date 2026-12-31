@@ -6,8 +6,9 @@
   <div class="product-grid sign-product-grid" data-workspace-name="Sign">
   <section class="product-panel product-workspace" data-panel-name="Request setup" data-short-name="Setup" aria-label="Workspace">
   <h2>Workspace</h2>
-  <fieldset id="sign-editor" data-product-tabs="sign-workspace" aria-label="Sign workspace views">
+  <div data-product-tabs="sign-workspace">
     <details open data-product-tab><summary>Request</summary>
+    <fieldset id="sign-editor"><legend class="visually-hidden">Request details</legend>
     <section>
       <div class="field">
         <label for="sign-pkg-title">Title</label>
@@ -39,6 +40,7 @@
         <select id="sign-pkg-order"><option value="parallel">All at once (parallel)</option><option value="sequential">One at a time (sequential)</option></select>
       </div>
     </section>
+    </fieldset>
     </details>
     <details data-product-tab><summary>Document</summary>
     <nav id="sign-thumbnails" class="preview-navigator" aria-label="Page navigator" hidden>
@@ -48,7 +50,7 @@
     </nav>
     <p>Save draft keeps this request on your firm's server. It is not stored on this device. Find it again in Drafts.</p>
     </details>
-  </fieldset>
+  </div>
   <p id="sign-destination">Loading destination…</p>
   <p class="product-signed-in">Signed in</p>
   </section>

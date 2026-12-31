@@ -103,6 +103,9 @@ pub enum CallError {
     },
     /// No code can be confirmed any more: send a new one.
     CodeSpent,
+    CodeExpired,
+    AttemptsUsed,
+    InvalidCode,
     /// The new address has another account.
     EmailInUse,
     Unavailable,
@@ -245,7 +248,7 @@ impl Registrar {
         // People copy a code with the spaces around it.
         let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
         if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(CallError::WrongState);
+            return Err(CallError::InvalidCode);
         }
         let code = zeroize::Zeroizing::new(code);
         match self.hosted.confirm(&code) {
@@ -254,7 +257,7 @@ impl Registrar {
                 Ok(())
             }
             Err(error) => {
-                if error == CallError::CodeSpent {
+                if matches!(error, CallError::CodeSpent | CallError::CodeExpired | CallError::AttemptsUsed) {
                     let mut asked = self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if let Some((_, Ok(answer))) = asked.as_mut() {
                         match answer.state {
@@ -527,7 +530,9 @@ fn answer(reply: Reply) -> Result<Registration, CallError> {
         (404, _) | (503, "registration_closed") => CallError::NotAvailable,
         (409, "deployment_conflict") => CallError::Conflict,
         (409, "wrong_code") => CallError::WrongCode { attempts_left },
-        (409, "code_expired" | "too_many_attempts" | "no_code") => CallError::CodeSpent,
+        (409, "code_expired") => CallError::CodeExpired,
+        (409, "too_many_attempts") => CallError::AttemptsUsed,
+        (409, "no_code") => CallError::CodeSpent,
         (409, "email_in_use") => CallError::EmailInUse,
         (409, _) => CallError::WrongState,
         (429, "move_limit") => CallError::MoveLimit,
@@ -629,7 +634,7 @@ mod tests {
     fn a_typed_code_is_sent_without_its_spaces_and_an_accepted_one_shows_the_account() {
         let (registrar, seen, _dir) = registrar(vec![(200, PENDING), (200, ACTIVE), (200, THREE_USED)], true);
         registrar.register("admin@example.test").unwrap();
-        assert_eq!(registrar.confirm("12345"), Err(CallError::WrongState));
+        assert_eq!(registrar.confirm("12345"), Err(CallError::InvalidCode));
         registrar.confirm(" 482 913 ").unwrap();
         assert!(matches!(registrar.state(USER, true), SignState::Ready { .. }));
         let requests = seen.lock().unwrap();
@@ -644,7 +649,7 @@ mod tests {
         let refusal = r#"{"error":"too_many_attempts"}"#;
         let (registrar, seen, _dir) = registrar(vec![(200, PENDING), (409, refusal)], true);
         registrar.register("admin@example.test").unwrap();
-        assert_eq!(registrar.confirm("000000"), Err(CallError::CodeSpent));
+        assert_eq!(registrar.confirm("000000"), Err(CallError::AttemptsUsed));
         assert_eq!(registrar.state(USER, true), SignState::CodeExpired { email: "admin@example.test".into() });
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
@@ -735,7 +740,7 @@ mod tests {
         for (status, body, expected) in [
             (400, r#"{"error":"invalid_email"}"#, CallError::InvalidEmail),
             (409, r#"{"error":"wrong_code","attempts_left":3}"#, CallError::WrongCode { attempts_left: 3 }),
-            (409, r#"{"error":"code_expired"}"#, CallError::CodeSpent),
+            (409, r#"{"error":"code_expired"}"#, CallError::CodeExpired),
             (409, r#"{"error":"no_code"}"#, CallError::CodeSpent),
             (409, r#"{"error":"email_in_use"}"#, CallError::EmailInUse),
             (409, r#"{"error":"deployment_conflict"}"#, CallError::Conflict),

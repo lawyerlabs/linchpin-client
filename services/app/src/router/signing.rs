@@ -66,6 +66,29 @@ fn pending_email(state: &SignState) -> Option<&str> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ErrorField {
+    Email,
+    Code,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Feedback<'a> {
+    message: Option<&'a str>,
+    field: Option<ErrorField>,
+    email: Option<&'a str>,
+}
+
+impl Feedback<'_> {
+    fn message(message: &str) -> Feedback<'_> {
+        Feedback { message: Some(message), ..Feedback::default() }
+    }
+
+    fn alert(self) -> String {
+        self.message.map_or_else(String::new, |message| Message::bad(&html_escape(message)).id("sign-registration-error").to_string())
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct RegistrationForm {
     action: Action,
@@ -89,18 +112,27 @@ pub(super) async fn submit(State(s): State<AppState>, headers: HeaderMap, Form(f
     let state = registration_state(&s, &user).await;
     let action = form.action;
     if !action.permitted(&state) {
-        return signing_page(&s, &headers, &token, &user, Some("Signing status changed. Check the current status."), false).await;
+        return signing_page(&s, &headers, &token, &user, Feedback::message("Signing status changed. Check the current status."), false).await;
     }
     if matches!(action, Action::Change) {
-        return signing_page(&s, &headers, &token, &user, None, true).await;
+        return signing_page(&s, &headers, &token, &user, Feedback::default(), true).await;
     }
+    let typed_email = form.email.as_deref().filter(|email| email.len() <= 254 && !email.chars().any(char::is_control)).map(str::to_owned);
     if matches!(action, Action::Register) && (Policies::configured().is_none_or(|policy| form.terms.as_deref() != Some(policy.version.as_str()))) {
-        return signing_page(&s, &headers, &token, &user, Some("Accept the terms and privacy statement to register."), false).await;
+        return signing_page(
+            &s,
+            &headers,
+            &token,
+            &user,
+            Feedback { email: typed_email.as_deref(), ..Feedback::message("Accept the terms and privacy statement to register.") },
+            false,
+        )
+        .await;
     }
     if matches!(action, Action::Move | Action::TurnOff)
         && !form.confirm.as_deref().is_some_and(|key| spend_confirm(key, action.key(), &user, PATH, &session_tag(&token)))
     {
-        return signing_page(&s, &headers, &token, &user, Some("Open the confirmation again and try once more."), false).await;
+        return signing_page(&s, &headers, &token, &user, Feedback::message("Open the confirmation again and try once more."), false).await;
     }
     let result = tokio::task::spawn_blocking(move || match action {
         Action::Register | Action::UpdateEmail => registrar.register(form.email.as_deref().ok_or(CallError::InvalidEmail)?),
@@ -117,7 +149,18 @@ pub(super) async fn submit(State(s): State<AppState>, headers: HeaderMap, Form(f
     .unwrap_or(Err(CallError::Unavailable));
     match result {
         Ok(()) => Redirect::to(PATH).into_response(),
-        Err(error) => signing_page(&s, &headers, &token, &user, Some(&error_text(error)), matches!(action, Action::UpdateEmail)).await,
+        Err(error) => {
+            let message = error_text(error);
+            let field = match error {
+                CallError::InvalidEmail | CallError::EmailInUse if matches!(action, Action::Register | Action::UpdateEmail) => {
+                    Some(ErrorField::Email)
+                }
+                CallError::WrongCode { .. } | CallError::InvalidCode => Some(ErrorField::Code),
+                _ => None,
+            };
+            let feedback = Feedback { message: Some(&message), field, email: typed_email.as_deref() };
+            signing_page(&s, &headers, &token, &user, feedback, matches!(action, Action::UpdateEmail)).await
+        }
     }
 }
 
@@ -132,6 +175,9 @@ fn error_text(error: CallError) -> String {
         CallError::Denied => "This installation cannot complete that action.",
         CallError::WrongCode { attempts_left } => return format!("That code is incorrect. Tries left: {attempts_left}."),
         CallError::CodeSpent => "Send a new code to continue.",
+        CallError::CodeExpired => "That code has expired. Send a new code to continue.",
+        CallError::AttemptsUsed => "You have used all attempts for this code. Send a new code to continue.",
+        CallError::InvalidCode => "Enter the six-digit code from the email.",
         CallError::EmailInUse => "That address already has a Sign account. Use a different address.",
         CallError::Unavailable => "Signing setup is unavailable. Try again later. Other tools still work.",
     }
@@ -189,17 +235,24 @@ fn submit_button(button: Button, action: &str) -> Button {
     button.sends("action", action)
 }
 
-fn email_field(label: &str) -> String {
+fn email_field(label: &str, feedback: Feedback<'_>) -> String {
+    let (invalid, note) = if feedback.field == Some(ErrorField::Email) {
+        (r#" aria-invalid="true" aria-describedby="sign-email-help sign-registration-error""#, feedback.alert())
+    } else {
+        (r#" aria-describedby="sign-email-help""#, String::new())
+    };
+    let email = html_escape(feedback.email.unwrap_or_default());
     field(
         "sign-email",
         label,
-        "<input id=\"sign-email\" name=\"email\" type=\"email\" autocomplete=\"email\" maxlength=\"254\" aria-describedby=\"sign-email-help\" required>",
-        "<p id=\"sign-email-help\" class=\"muted\">We email a code to this address.</p>",
+        &format!(r#"<input id="sign-email" name="email" type="email" autocomplete="email" maxlength="254" value="{email}"{invalid} required>"#),
+        &format!(r#"<p id="sign-email-help" class="muted">We email a code to this address.</p>{note}"#),
     )
 }
 
-fn code_form(email: &str, invalid: bool) -> String {
+fn code_form(email: &str, feedback: Feedback<'_>) -> String {
     let email = html_escape(email);
+    let invalid = feedback.field == Some(ErrorField::Code);
     let validation = if invalid {
         r#" aria-invalid="true" aria-describedby="sign-code-help sign-registration-error""#
     } else {
@@ -211,7 +264,7 @@ fn code_form(email: &str, invalid: bool) -> String {
         &format!(
             r#"<input id="sign-code" name="code" inputmode="numeric" autocomplete="one-time-code" minlength="6" maxlength="6"{validation} required>"#
         ),
-        "",
+        &if invalid { feedback.alert() } else { String::new() },
     );
     format!(
         r#"<p id="sign-code-help">We emailed a six-digit code to {email}. It works once, for 15 minutes.</p>
@@ -251,7 +304,7 @@ fn account_actions() -> String {
     )
 }
 
-pub(super) fn section(state: &SignState, error: Option<&str>, change: bool) -> String {
+pub(super) fn section(state: &SignState, feedback: Feedback<'_>, change: bool) -> String {
     let (label, icon, tone, body) = match state {
         SignState::NotRegistered => {
             let registration = Policies::configured().map_or_else(
@@ -260,7 +313,7 @@ pub(super) fn section(state: &SignState, error: Option<&str>, change: bool) -> S
                     "{}<p id=\"sign-policies\"><a href=\"{}\">Terms</a> and <a href=\"{}\">Privacy statement</a></p>\
                      <p><label><input name=\"terms\" type=\"checkbox\" value=\"{}\" aria-describedby=\"sign-policies\" required> I accept the terms and privacy statement</label></p>\
                      <div class=\"product-actions\">{}{}</div>",
-                    email_field("Administrator email"), html_escape(&policies.terms), html_escape(&policies.privacy), html_escape(&policies.version),
+                    email_field("Administrator email", feedback), html_escape(&policies.terms), html_escape(&policies.privacy), html_escape(&policies.version),
                     submit_button(Button::main("Register for free Sign"), "register"), quiet_link("/app/admin/onboarding", "Skip for now")
                 )),
             );
@@ -274,7 +327,7 @@ pub(super) fn section(state: &SignState, error: Option<&str>, change: bool) -> S
             )
         }
         SignState::CheckEmail { email } | SignState::ConfirmChange { email, expired: false } => {
-            ("Check your email", Icon::Info, Tone::Info, code_form(email, error.is_some()))
+            ("Check your email", Icon::Info, Tone::Info, code_form(email, feedback))
         }
         SignState::CodeExpired { .. } | SignState::ConfirmChange { expired: true, .. } => (
             "Needs attention",
@@ -282,7 +335,11 @@ pub(super) fn section(state: &SignState, error: Option<&str>, change: bool) -> S
             Tone::Warn,
             format!(
                 "{}{}",
-                Message::warn("That code has expired. Send a new code to continue."),
+                if feedback.message.is_none() {
+                    Message::warn("This code no longer works. Send a new code to continue.").to_string()
+                } else {
+                    String::new()
+                },
                 form(&format!(
                     "<div class=\"product-actions\">{}{}</div>",
                     submit_button(Button::main("Send a new code"), "resend"),
@@ -319,7 +376,10 @@ pub(super) fn section(state: &SignState, error: Option<&str>, change: bool) -> S
             Tone::Warn,
             format!(
                 "{}{}{}",
-                Message::warn("Your firm used its 10 signature requests this month. Requests already sent still work."),
+                Message::warn(&format!(
+                    "Your firm used its 10 signature requests this month. You can send again on {}. Requests already sent still work.",
+                    time_html(allowance.resets_at)
+                )),
                 facts(email.as_deref(), Some(*allowance)),
                 if email.is_some() { account_actions() } else { String::new() }
             ),
@@ -354,7 +414,12 @@ pub(super) fn section(state: &SignState, error: Option<&str>, change: bool) -> S
         ),
     };
     let status = state_html(label, icon, tone);
-    let error = error.map_or_else(String::new, |error| Message::bad(&html_escape(error)).id("sign-registration-error").to_string());
+    let inline = match feedback.field {
+        Some(ErrorField::Email) => change || matches!(state, SignState::NotRegistered),
+        Some(ErrorField::Code) => !change && matches!(state, SignState::CheckEmail { .. } | SignState::ConfirmChange { expired: false, .. }),
+        None => false,
+    };
+    let error = if inline { String::new() } else { feedback.alert() };
     let body = if change {
         let description = if matches!(state, SignState::CheckEmail { .. } | SignState::CodeExpired { .. }) {
             ""
@@ -363,7 +428,7 @@ pub(super) fn section(state: &SignState, error: Option<&str>, change: bool) -> S
         };
         form(&format!(
             "{description}{}<div class=\"product-actions\">{}{}</div>",
-            email_field("New administrator email"),
+            email_field("New administrator email", feedback),
             submit_button(Button::main("Send code"), "update_email"),
             quiet_link(PATH, "Cancel")
         ))

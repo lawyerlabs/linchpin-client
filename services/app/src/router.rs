@@ -1380,16 +1380,16 @@ async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Respons
         Ok(t) => t,
         Err(r) => return *r,
     };
-    signing_page(&s, &headers, &token, &user, None, false).await
+    signing_page(&s, &headers, &token, &user, signing::Feedback::default(), false).await
 }
 
-async fn signing_page(s: &AppState, headers: &HeaderMap, token: &str, user: &str, error: Option<&str>, change: bool) -> Response {
+async fn signing_page(s: &AppState, headers: &HeaderMap, token: &str, user: &str, feedback: signing::Feedback<'_>, change: bool) -> Response {
     let (shell, registration) = tokio::join!(Shell::read(s), registration_state(s, user));
     let shell = shell.signed_in(token);
     let (destination, destination_checked_at) = read_destination(s, headers).await;
     let invite = read_firm_settings(s).await;
     let registration = if s.sign.as_ref().and_then(|sign| sign.registration.as_ref()).is_some() {
-        signing::section(&registration, error, change)
+        signing::section(&registration, feedback, change)
     } else {
         String::new()
     };
