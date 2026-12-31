@@ -3,7 +3,7 @@
 It connects the Tailscale devices, asks for the settings, prepares the
 data folders, reuses the offline Auth bootstrap, sets up Share and
 prints the first administrator's link. A repeated run continues, adds Share or
-Sign, or adds or changes the mail settings.
+Sign, adds or changes the mail settings, or downloads the speech model again.
 """
 
 import base64
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -57,6 +58,20 @@ SHARE_SERVER = "/opt/linchpin/bin/share-server"
 # Tailscale passes connections for any port of the staff device to 127.0.0.1. Nothing may
 # listen there, so that Tailscale Serve, which names the device, is the only way in.
 LOOPBACK = "127.0.0.2"
+# Record (Capture) turns speech into text on this computer. The app has no network for it, so setup downloads
+# the model, at a fixed revision. Each file has its size in bytes and its SHA-256.
+MODEL_ORIGIN = "https://huggingface.co"
+MODEL_PATH = "/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af"
+MODEL_FILES = {
+    "config.json": (1983, "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98"),
+    "tokenizer.json": (2480466, "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
+    "model.safetensors": (151061672, "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395"),
+}
+# The setting that setup writes. The paths are the ones that the app sees.
+CAPTURE = {"data_dir": "/instance/app-state/capture", "model_dir": "/instance/config/models/whisper-tiny"}
+# Free space that must remain on the disk after the download.
+DISK_MARGIN = 256 * 1024 * 1024
+ATTEMPTS, TIMEOUT = 3, 60
 # Seconds between two "Still waiting" messages.
 WAIT_NOTICE = 30
 AUTH_ORIGIN = f"https://{LOOPBACK}:8443"
@@ -324,8 +339,11 @@ def guide():
     if share_host:
         configure_share(share_host)
     configure_hosted(sign=bool(share_host))
+    wants_model = configure_capture()
     publish_app_settings()
     done()
+    if wants_model:
+        fetch_model()
 
     # setup.sh starts Linchpin after this program ends.
     script = os.environ.get("LINCHPIN_SETUP_SCRIPT") == "on"
@@ -985,6 +1003,126 @@ def configure_hosted(sign=True):
           f"deployment ID. It is not a secret:\n  {ids['deployment_id']}")
     if mail_setting() == "disabled":
         print("Sign cannot send invitations until you set up email. Run this command again to add it.")
+
+
+def configure_capture():
+    """Turn Record on, unless the settings already say something about it. Return whether it uses our model."""
+    path = app_settings()
+    current = json.loads(path.read_text())
+    if "capture" not in current:
+        current["capture"] = dict(CAPTURE)
+        write_json(path, current)
+    # An administrator can turn Record off with null, or use another model folder. Keep each choice.
+    chosen = current["capture"]
+    return isinstance(chosen, dict) and chosen.get("model_dir") == CAPTURE["model_dir"]
+
+
+def fetch_model():
+    """Put the speech model in the configuration folder. Nothing here stops setup: Record can get its model later."""
+    print("\nRecord needs a speech model to turn speech into text.", flush=True)
+    try:
+        problem = download_model(APP / "models" / "whisper-tiny")
+    except KeyboardInterrupt:
+        problem = "You stopped the download."
+    except Exception as error:
+        problem = f"Setup could not get the speech model ({error})."
+    if problem:
+        print(f"\n{problem}\nThe rest of Linchpin is not affected. Record cannot make text until it has the model.\n"
+              "To try again, run this command in the Linchpin folder:\n  docker compose run --rm init\n"
+              "Then restart Linchpin:\n  docker compose restart app")
+    else:
+        print("The speech model is ready.", flush=True)
+
+
+def matches(path, name):
+    """Whether this file is the pinned one."""
+    size, digest = MODEL_FILES[name]
+    if not path.is_file() or path.stat().st_size != size:
+        return False
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest() == digest
+
+
+def download_model(folder):
+    """Download each model file that is absent or damaged. Return what went wrong, or None."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        missing = [name for name in MODEL_FILES if not matches(folder / name, name)]
+        if not missing:
+            return None
+        if os.environ.get("LINCHPIN_MODEL_DOWNLOAD") == "off":
+            # For a test, or a computer on which a person puts the files in place.
+            return f"The download is off. The model files are not in {folder.name}."
+        parts = {name: folder / f"{name}.part" for name in missing}
+        needed = sum(max(MODEL_FILES[name][0] - (part.stat().st_size if part.is_file() else 0), 0)
+                     for name, part in parts.items()) + DISK_MARGIN
+        if (free := shutil.disk_usage(folder).free) < needed:
+            return (f"The disk has too little free space for the speech model: {free // 1_000_000} MB free, "
+                    f"{needed // 1_000_000} MB needed.")
+        for name, part in parts.items():
+            if problem := download_file(name, part):
+                return problem
+            part.replace(folder / name)
+    except OSError as error:
+        return (f"Setup could not use the model folder data/app-config/models ({error.strerror or error}). "
+                "Check the owner of the folder, and the free space.")
+    return None
+
+
+def download_file(name, part):
+    """Complete PART with the pinned file, and continue an earlier partial download. Return what went wrong, or None.
+
+    An OSError of the local disk goes to the caller."""
+    size = MODEL_FILES[name][0]
+    reason = None
+    for attempt in range(ATTEMPTS):
+        if attempt:
+            time.sleep(5 * attempt)
+        have = part.stat().st_size if part.is_file() else 0
+        if have >= size:
+            if matches(part, name):
+                return None
+            part.unlink()
+            have = 0
+        print(f"Downloading {name} ({max(size // 1_000_000, 1)} MB)...", flush=True)
+        request = urllib.request.Request(f"{MODEL_ORIGIN}{MODEL_PATH}/{name}",
+                                         headers={"User-Agent": "linchpin-setup", **({"Range": f"bytes={have}-"} if have else {})})
+        try:
+            response = urllib.request.urlopen(request, timeout=TIMEOUT)
+        except urllib.error.HTTPError as error:
+            reason = f"the server answered HTTP {error.code}"
+            if error.code == 416:
+                part.unlink(missing_ok=True)
+            continue
+        except (OSError, http.client.HTTPException, ValueError):
+            reason = "no connection"
+            continue
+        with response:
+            # A server that ignores the range sends the whole file.
+            if response.status != 206 or not response.headers.get("Content-Range", "").startswith(f"bytes {have}-"):
+                have = 0
+            shown = have * 10 // size
+            with part.open("ab" if have else "wb") as file:
+                while have <= size:
+                    try:
+                        block = response.read1(1 << 20)
+                    except (OSError, http.client.HTTPException):
+                        block = b""
+                    if not block:
+                        break
+                    file.write(block)
+                    have += len(block)
+                    if size > 10_000_000 and have * 10 // size > shown:
+                        shown = have * 10 // size
+                        print(f"  {min(shown * 10, 100)}%", flush=True)
+        if have < size:
+            reason = "the connection broke"
+        elif matches(part, name):
+            return None
+        else:
+            part.unlink()
+            reason = "the downloaded file is not the expected one"
+    return f"Setup could not download {name} from huggingface.co: {reason}."
 
 
 def migrate_legalx():

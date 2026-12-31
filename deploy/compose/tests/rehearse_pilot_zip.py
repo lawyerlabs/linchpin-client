@@ -455,7 +455,8 @@ def unpack(download, directory, project, overlay=OVERLAY):
     settings = re.sub(r"(?m)^RUN_UID=.*$", f"RUN_UID={os.getuid()}", settings)
     settings = re.sub(r"(?m)^RUN_GID=.*$", f"RUN_GID={os.getgid()}", settings)
     settings = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", settings)
-    settings = settings.rstrip() + f"\nSHARE_NETWORK={free_range()}\n"
+    # No rehearsal downloads the speech model.
+    settings = settings.rstrip() + f"\nSHARE_NETWORK={free_range()}\nLINCHPIN_MODEL_DOWNLOAD=off\n"
     (stack / ".env").write_text(settings)
     (stack / "rehearsal.yaml").write_text(overlay)
     (stack / "device.py").write_text(DEVICE)

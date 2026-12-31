@@ -224,3 +224,19 @@ Archived first-party study snapshots (HTML bytes unchanged; checksums and origin
 | --- | --- | --- |
 | Geist Sans Variable embedded in `linchpin/plans/prototypes/current/staff-web-workspace.html` | Vercel Geist 1.10.0 original release, unmodified WOFF2. See the [asset record](linchpin/plans/prototypes/current/staff-web-workspace-provenance.md) for the source, hash and licence notice. | OFL-1.1, offline design snapshot only. |
 | Inline SVG icons, synthetic document text and two embedded page thumbnails in the same HTML | Original Linchpin prototype work. See the [asset record](linchpin/plans/prototypes/current/staff-web-workspace-provenance.md) for generation details and hashes. | Repository licence, synthetic design evidence. |
+
+## Speech model for Record (not included)
+
+The guided setup (`deploy/compose/desktop-setup.py`) downloads these files onto the firm's own
+server from [`openai/whisper-tiny`](https://huggingface.co/openai/whisper-tiny) at revision
+`169d4a4341b33bc18d8881c4b69c2e104e1cc0af`. No Linchpin repository, image or bundle contains or
+mirrors them. The Hugging Face model card states `apache-2.0`. OpenAI's repository states that
+Whisper's code and model weights are released under the
+[MIT License](https://github.com/openai/whisper/blob/main/LICENSE), Copyright (c) 2022 OpenAI.
+Both statements were read on 2026-12-31.
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `config.json` | 1,983 | `ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98` |
+| `tokenizer.json` | 2,480,466 | `27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566` |
+| `model.safetensors` | 151,061,672 | `7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395` |

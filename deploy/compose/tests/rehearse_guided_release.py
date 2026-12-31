@@ -38,7 +38,8 @@ class Guided(rehearse_release.Rehearsal):
         for name, value in {"COMPOSE_PROJECT_NAME": self.project, "RUN_UID": user.st_uid, "RUN_GID": user.st_gid}.items():
             text = re.sub(rf"(?m)^{name}=.*$", f"{name}={value}", text)
         text = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", text)
-        settings.write_text(text + f"SHARE_NETWORK={self.args.share_network}\n")
+        # No rehearsal downloads the speech model.
+        settings.write_text(text + f"SHARE_NETWORK={self.args.share_network}\nLINCHPIN_MODEL_DOWNLOAD=off\n")
         (self.stack / "rehearsal.yaml").write_text(pilot.OVERLAY)
         (self.stack / "device.py").write_text(pilot.DEVICE)
         (self.stack / "canlii.py").write_text(pilot.CANLII)
