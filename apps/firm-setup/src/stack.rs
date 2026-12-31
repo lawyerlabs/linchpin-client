@@ -58,6 +58,7 @@ const APP_ROLLBACK: &str = "app-rollback";
 /// In the rollback folder: the signed release that the copied data belongs to. It exists only
 /// while the copy is complete.
 const COPIED: &str = "copied-release.json";
+const RESTORED: &str = "restored-release.json";
 const COPIED_FROM: &str = "copied-from.json";
 const VARIABLE_PREFIX: &str = "LINCHPIN_RELEASE_";
 const START: Duration = Duration::from_secs(300);
@@ -225,17 +226,29 @@ const COPY_GUARD_LOCK: &str = r#"set -eu
 guard=/restore-guard
 exec 9<"$guard"
 flock -xn 9
+legacy=/setup-data/.restore-incomplete
+test ! -e "$legacy" && test ! -L "$legacy" || exit 1
 marker="$guard/.restore-incomplete"
 "#;
-const COPY_GUARD_RESTORE: &str = r#"hashes=$(sha256sum /rollback/copied-release.json /rollback/copied-from.json)
-digest=$(printf '%s\n' "$hashes" | sha256sum)
+const COPY_GUARD_OWNER: &str = r#"release=/rollback/copied-release.json
+if [ -f /rollback/restored-release.json ]; then release=/rollback/restored-release.json; fi
+release_hash=$(sha256sum <"$release")
+binding_hash=$(sha256sum </rollback/copied-from.json)
+digest=$(printf '%s\n' "$release_hash" "$binding_hash" | sha256sum)
 operation="linchpin-stack-rollback ${digest%% *}"
-if [ -e "$marker" ] || [ -L "$marker" ]; then
+"#;
+const COPY_GUARD_RESTORE: &str = r#"if [ -e "$marker" ] || [ -L "$marker" ]; then
     test ! -L "$marker" && test -f "$marker" && test "$(cat -- "$marker")" = "$operation" || exit 1
 else
     temporary=$(mktemp "$guard/.rollback.XXXXXXXX")
     printf '%s\n' "$operation" >"$temporary"
     mv -T -- "$temporary" "$marker"
+fi
+sync -f "$guard"
+"#;
+const CLEAR_GUARD: &str = r#"if [ -e "$marker" ] || [ -L "$marker" ]; then
+    test ! -L "$marker" && test -f "$marker" && test "$(cat -- "$marker")" = "$operation" || exit 1
+    rm -- "$marker"
 fi
 sync -f "$guard"
 "#;
@@ -391,7 +404,7 @@ impl Stack {
         if self.installed()?.is_some() {
             return Err(Error::AlreadyInstalled);
         }
-        if self.copy_is_complete()? {
+        if self.copy_is_complete()? || self.rollback_ready()? {
             return Err(Error::Interrupted);
         }
         self.signed_project(&release)?;
@@ -409,7 +422,7 @@ impl Stack {
         if self.installed()?.is_some() {
             return Err(Error::AlreadyInstalled);
         }
-        if self.copy_is_complete()? {
+        if self.copy_is_complete()? || self.rollback_ready()? {
             return Err(Error::Interrupted);
         }
         self.project(&release)?;
@@ -444,8 +457,12 @@ impl Stack {
         }
         self.stop_services(release).map_err(|_| Error::Interrupted)?;
         self.copy(RESTORE, live, image, release_copy_place(release)).map_err(|_| Error::Interrupted)?;
-        self.forget_copy()?;
         self.unpin()?;
+        if release.manifest().recovery_guard {
+            self.commit_rollback()?;
+            self.finish_rollback(release, live)?;
+        }
+        self.forget_copy()?;
         let _ = self.copy(DISCARD, live, image, Place::Release);
         Ok(())
     }
@@ -467,7 +484,7 @@ impl Stack {
         }
         let previous_envelope = read_bounded(&self.records().join(INSTALLED))?;
         let generation = match journal::status(&self.records()).map_err(|_| Error::Interrupted)? {
-            _ if self.app_change_is_pending() => return Err(Error::Interrupted),
+            _ if self.app_change_is_pending() || self.rollback_ready()? => return Err(Error::Interrupted),
             Status::Empty => 1,
             Status::Terminal { outcome: journal::Terminal::Succeeded | journal::Terminal::VerifiedRollback, binding, .. } => binding.generation + 1,
             _ => return Err(Error::Interrupted),
@@ -556,6 +573,17 @@ impl Stack {
         let result = match outcome {
             Outcome::Succeeded => Updated::Succeeded,
             Outcome::RolledBack => Updated::RolledBack,
+            Outcome::RollbackReady => {
+                if self.open_rollback(&previous, &live).is_err()
+                    || self.start(&previous).is_err()
+                    || self.healthy(&previous, Instant::now() + HEALTH) != Ok(true)
+                    || journal::verify_rollback(&self.records()).is_err()
+                {
+                    return Ok(Updated::ManualRecovery);
+                }
+                self.drop_rollback_receipt()?;
+                Updated::RolledBack
+            }
             _ if effects.applied => return Ok(Updated::ManualRecovery),
             // The data and the pinned images did not change, so the previous release can start. Its
             // data then changes, so the copy must not replace it later.
@@ -575,6 +603,11 @@ impl Stack {
     pub fn recover(&self) -> Result<Recovered, Error> {
         let _lock = self.lock()?;
         outcome::clear(&self.records()).map_err(|_| Error::Storage)?;
+        if self.rollback_ready()? {
+            let release = published(&read_bounded(&self.records().join(ROLLBACK).join(RESTORED))?, self.verify)?;
+            let live = self.copied_data(&self.project(&release)?)?;
+            return self.recover_committed_rollback(&release, &live);
+        }
         let copied = self.copy_is_complete()?;
         let Some(installed) = self.installed()? else {
             if copied {
@@ -597,6 +630,9 @@ impl Stack {
         if restore {
             self.record(&envelope)?;
             self.restore(&release, &live, image).map_err(|_| Error::Unhealthy)?;
+            if release.manifest().recovery_guard {
+                return self.recover_committed_rollback(&release, &live);
+            }
         } else {
             // The update did not change the data.
             self.remove_stopped(&release).and_then(|()| self.start(&release)).map_err(|_| Error::Unhealthy)?;
@@ -609,6 +645,64 @@ impl Stack {
         let _ = self.copy(DISCARD, &live, image, Place::Release);
         self.recover_apps(&release)?;
         self.start_apps(&release)?;
+        Ok(Recovered::Installed)
+    }
+
+    fn rollback_ready(&self) -> Result<bool, Error> {
+        self.records().join(ROLLBACK).join(RESTORED).try_exists().map_err(|_| Error::Storage)
+    }
+
+    /// Persist that the old data and pins are back. Recovery must never replay the copy after this.
+    fn commit_rollback(&self) -> Result<(), Error> {
+        let rollback = self.records().join(ROLLBACK);
+        fs::rename(rollback.join(COPIED), rollback.join(RESTORED)).and_then(|()| File::open(&rollback)?.sync_all()).map_err(|_| Error::Storage)
+    }
+
+    fn drop_rollback_receipt(&self) -> Result<(), Error> {
+        let rollback = self.records().join(ROLLBACK);
+        fs::remove_file(rollback.join(RESTORED)).and_then(|()| File::open(&rollback)?.sync_all()).map_err(|_| Error::Storage)
+    }
+
+    fn open_rollback(&self, release: &VerifiedRelease, live: &Data) -> Result<(), Error> {
+        let guard = self.directory.join("data/restore-guard");
+        if !guard.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
+            return Err(Error::Interrupted);
+        }
+        match guard.join(".restore-incomplete").symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return File::open(&guard).and_then(|directory| directory.sync_all()).map_err(|_| Error::Interrupted);
+            }
+            Ok(metadata) if metadata.is_file() => (),
+            _ => return Err(Error::Interrupted),
+        }
+        self.copy(CLEAR_GUARD, live, image(release, "auth").ok_or(Error::Release)?, Place::GuardedRelease).map_err(|_| Error::Interrupted)
+    }
+
+    fn finish_rollback(&self, release: &VerifiedRelease, live: &Data) -> Result<(), Error> {
+        self.open_rollback(release, live)?;
+        self.drop_rollback_receipt()
+    }
+
+    fn recover_committed_rollback(&self, release: &VerifiedRelease, live: &Data) -> Result<Recovered, Error> {
+        let Some(installed) = self.installed()? else {
+            self.unpin()?;
+            self.finish_rollback(release, live)?;
+            return Ok(Recovered::NotInstalled);
+        };
+        if identity(&installed) != identity(release) {
+            return Err(Error::Interrupted);
+        }
+        self.pin(release)?;
+        journal::clear(&self.records()).map_err(|_| Error::Storage)?;
+        self.open_rollback(release, live)?;
+        self.start(release).map_err(|_| Error::Unhealthy)?;
+        if self.healthy(release, Instant::now() + HEALTH) != Ok(true) {
+            return Err(Error::Unhealthy);
+        }
+        self.drop_rollback_receipt()?;
+        let _ = self.copy(DISCARD, live, image(release, "auth").ok_or(Error::Release)?, Place::Release);
+        self.recover_apps(release)?;
+        self.start_apps(release)?;
         Ok(Recovered::Installed)
     }
 
@@ -671,7 +765,11 @@ impl Stack {
         self.stop_services(release)?;
         self.remove_stopped(release)?;
         self.copy(RESTORE, live, image, release_copy_place(release))?;
-        self.start(release)
+        if release.manifest().recovery_guard {
+            self.pin(release).and_then(|()| self.commit_rollback()).map_err(|_| PullError)
+        } else {
+            self.start(release)
+        }
     }
 
     /// Start the installed release and check it.
@@ -709,6 +807,9 @@ impl Stack {
 
     fn settled_release(&self) -> Result<VerifiedRelease, Error> {
         let release = self.installed()?.ok_or(Error::NotInstalled)?;
+        if self.rollback_ready()? {
+            return Err(Error::Interrupted);
+        }
         match journal::status(&self.records()) {
             Ok(Status::Empty | Status::Terminal { outcome: journal::Terminal::Succeeded | journal::Terminal::VerifiedRollback, .. }) => Ok(release),
             _ => Err(Error::Interrupted),
@@ -829,14 +930,22 @@ impl Stack {
                     return Err(Error::Stack("a desktop service does not wait for and read the shared recovery guard"));
                 }
             }
-            for (name, action) in [("backup", "create"), ("restore", "restore")] {
+            for name in ["backup", "restore"] {
                 let service = project.services.get(name).ok_or(Error::Stack("a guarded backup or restore service is absent"))?;
                 if service.network_mode.as_deref() != Some("service:net")
                     || !service.starts_after("net")
                     || service.depends_on.as_object().is_none_or(|dependencies| dependencies.len() != 1)
                     || !service.guard_bind(&guard, "/data/restore-guard", false)
-                    || service.entrypoint.as_deref().is_none_or(|entrypoint| entrypoint != ["/opt/linchpin/bin/linchpin-backup"])
-                    || service.command.as_deref().is_none_or(|command| command != [action])
+                    || match name {
+                        "backup" => {
+                            service.entrypoint.as_deref().is_none_or(|entrypoint| entrypoint != ["/opt/linchpin/bin/linchpin-backup"])
+                                || service.command.as_deref().is_none_or(|command| command != ["create"])
+                        }
+                        _ => {
+                            service.entrypoint.as_deref().is_none_or(|entrypoint| entrypoint != ["/opt/linchpin/bin/linchpin-backup", "restore"])
+                                || service.command.is_some()
+                        }
+                    }
                 {
                     return Err(Error::Stack("backup and restore must use the shared recovery guard without starting staff services"));
                 }
@@ -1029,8 +1138,16 @@ impl Stack {
                 }
                 let guard = guard.to_str().filter(|path| !path.contains(',')).ok_or(PullError)?;
                 command.arg("--mount").arg(format!("type=bind,source={guard},target=/restore-guard"));
+                let setup = self.directory.join("data/setup-data");
+                if !setup.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
+                    return Err(PullError);
+                }
+                let setup = setup.to_str().filter(|path| !path.contains(',')).ok_or(PullError)?;
+                command.arg("--mount").arg(format!("type=bind,source={setup},target=/setup-data,readonly"));
                 Some(if script == RESTORE {
-                    format!("{COPY_GUARD_LOCK}{COPY_GUARD_RESTORE}{script}\nrm -- \"$marker\"; sync -f \"$guard\"")
+                    format!("{COPY_GUARD_LOCK}{COPY_GUARD_OWNER}{COPY_GUARD_RESTORE}{script}")
+                } else if script == CLEAR_GUARD {
+                    format!("{COPY_GUARD_LOCK}{COPY_GUARD_OWNER}{script}")
                 } else {
                     format!("{COPY_GUARD_LOCK}test ! -e \"$marker\" && test ! -L \"$marker\" || exit 1\n{script}")
                 })
@@ -1166,6 +1283,10 @@ impl Effects for Cutover<'_> {
     fn rollback(&mut self, _: &Binding, _: &Intent) -> Result<(), PullError> {
         self.stack.record(self.previous_envelope).map_err(|_| PullError)?;
         self.stack.restore(self.previous, self.live, self.image)
+    }
+
+    fn rollback_needs_restart(&self) -> bool {
+        self.previous.manifest().recovery_guard
     }
 
     fn previous_health(&mut self, _: &Binding, _: &Intent, deadline: Instant) -> Result<bool, PullError> {

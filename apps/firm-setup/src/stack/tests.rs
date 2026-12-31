@@ -762,66 +762,55 @@ fn guided_restore_guard_matches_the_compose_entrypoint_and_command() {
     assert!(compose.contains(&format!("    command: [{GUARD_COMMAND}]\n")));
 }
 
+/// The packaged guided setup, as Docker Compose renders it. Only the image names are placeholders,
+/// which the fake Docker fills in for each release. These tests need the `docker compose` command.
 fn guarded_fixture() -> (Fixture, serde_json::Value) {
-    let (fixture, project) = guided_fixture();
-    fixture.write("compose.yaml", "");
-    fs::create_dir_all(fixture.path("data/setup-data")).unwrap();
-    fs::create_dir_all(fixture.path("data/restore-guard")).unwrap();
-    let mut project: serde_json::Value = serde_json::from_str(&project).unwrap();
-    let services = project["services"].as_object_mut().unwrap();
+    let fixture = Fixture::new();
+    let root = fixture.folder.path();
+    fixture.write("compose.yaml", include_str!("../../../../deploy/compose/compose.yaml"));
+    fixture.write("compose.desktop.yaml", include_str!("../../../../deploy/compose/compose.desktop.yaml"));
+    fixture.write(".env", &include_str!("../../../../deploy/compose/desktop.env").replace(":compose.build.yaml", ""));
+    let real = Stack::with(root, Path::new("docker"), verify_synthetic, apps::tests::verify).unwrap();
+    let render = |arguments: &[&str]| {
+        let mut command = real.compose_command();
+        for role in ["APP", "AUTH", "SHARE", "INIT", "BACKUP", "PLUGINS", "CANLII"] {
+            command.env(format!("{VARIABLE_PREFIX}{role}_IMAGE"), format!("@{role}@"));
+        }
+        let output = command.args(arguments).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let rendered = render(&["--profile", "*", "config", "--format", "json"]);
+    fixture.write("fake.project.json", &rendered);
+    fixture.write("fake.services", &render(&["config", "--services"]));
     fixture.write("fake.guarded", "");
     fixture.write("fake.optional", "");
-    services.remove("draft");
-    services.insert("net".into(), serde_json::json!({"image": "nginx@DIGEST@"}));
-    services.insert("share-edge".into(), serde_json::json!({"image": "nginx@DIGEST@"}));
-    services.insert("admin-link".into(), serde_json::json!({"image": "@AUTH@", "command": ADMIN_LINK, "profiles": ["setup"]}));
-    services.get_mut(INIT).unwrap()["command"] = serde_json::json!(["/usr/bin/python3", "/instance/desktop-setup.py"]);
-    for name in ["app", "auth", SHARE, "plugins", "edge", "share-edge", INIT, "admin-link"] {
-        let service = services.get_mut(name).unwrap();
-        let mut command: Vec<_> = service["entrypoint"].as_array().into_iter().flatten().cloned().collect();
-        command.extend(service["command"].as_array().into_iter().flatten().cloned());
-        service["command"] = command.into();
-        service["entrypoint"] = serde_json::json!(["/bin/sh", "-ec", RESTORE_GUARD.replace('$', "$$"), "restore-guard"]);
-        let mut mounts: Vec<_> = service["volumes"].as_array().into_iter().flatten().cloned().collect();
-        mounts.push(serde_json::json!({
-            "type": "bind", "source": "@STACK@/data/restore-guard", "target": "/instance/restore-guard", "read_only": true
-        }));
-        service["volumes"] = mounts.into();
-        service["depends_on"] = if name == INIT {
-            serde_json::json!({"edge": {"condition": "service_started"}, "share-edge": {"condition": "service_started"}})
+    let project: serde_json::Value = serde_json::from_str(&rendered).unwrap();
+    // The bundle and the guided setup make these before an install.
+    for volume in project["services"].as_object().unwrap().values().flat_map(|service| service["volumes"].as_array().into_iter().flatten()) {
+        let source = Path::new(volume["source"].as_str().unwrap());
+        if volume["type"] != "bind" || source.exists() {
+            continue;
+        }
+        assert!(source.starts_with(real.directory.as_path()), "{source:?}");
+        if source.extension().is_some() {
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(source, "").unwrap();
         } else {
-            serde_json::json!({"guard-init": {"condition": "service_started", "required": true}})
-        };
+            fs::create_dir_all(source).unwrap();
+        }
     }
-    for (name, action) in [("backup", "create"), ("restore", "restore")] {
-        let service = services.get_mut(name).unwrap();
-        service["entrypoint"] = serde_json::json!(["/opt/linchpin/bin/linchpin-backup"]);
-        service["command"] = serde_json::json!([action]);
-        service["network_mode"] = "service:net".into();
-        service["depends_on"] = serde_json::json!({"net": {"condition": "service_started", "required": true}});
-        service["volumes"].as_array_mut().unwrap().push(serde_json::json!({
-            "type": "bind", "source": "@STACK@/data/restore-guard", "target": "/data/restore-guard"
-        }));
+    fs::create_dir(fixture.path("data/plugins-state/receipt")).unwrap();
+    for (name, text) in [
+        ("auth-config/auth.json", r#"{"data_directory": "/instance/state"}"#),
+        ("app-config/app.json", "{}"),
+        ("plugins-config/plugins.json", KEYS),
+        ("auth-state/users.db", "users"),
+        ("plugins-state/receipt/module.lm1", "receipt"),
+        ("plugins-vault-key/plugin-vault.key", "vault key"),
+    ] {
+        fixture.write(&format!("data/{name}"), text);
     }
-    services.insert(
-        GUARD_INIT.into(),
-        serde_json::json!({
-            "image": "@BACKUP@",
-            "entrypoint": ["/opt/linchpin/bin/linchpin-backup"],
-            "command": [GUARD_COMMAND],
-            "cap_add": ["DAC_OVERRIDE"],
-            "cap_drop": ["ALL"],
-            "network_mode": "none",
-            "read_only": true,
-            "user": "0:0",
-            "volumes": [
-                {"type": "bind", "source": "@STACK@/compose.yaml", "target": "/stack.yaml", "read_only": true},
-                {"type": "bind", "source": "@STACK@/data/setup-data", "target": "/data/setup-data", "read_only": true},
-                {"type": "bind", "source": "@STACK@/data/restore-guard", "target": "/data/restore-guard"}
-            ]
-        }),
-    );
-    fixture.write("fake.project.json", &project.to_string());
     (fixture, project)
 }
 
@@ -857,7 +846,7 @@ fn guarded_rollback_with_an_incompatible_runtime_keeps_the_recovery_copy() {
         fixture.write("fake.guard-unaware", &format!("{image}\n"));
         fixture.make_bad(2);
         assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery), "{role}");
-        assert!(fixture.copy_exists());
+        assert!(fixture.path(".release/rollback/restored-release.json").exists());
         assert_eq!(fixture.read(".release/rollback/data/auth/users.db"), "users");
         assert_eq!(fixture.stack.start_installed(), Err(Error::Interrupted));
     }
@@ -915,7 +904,7 @@ fn guarded_rollback_interruption_blocks_restart_and_recovers_from_the_same_copy(
         fixture.make_bad(2);
         fixture.write("fake.guard-interrupt", step);
         assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery), "{step}");
-        assert!(fixture.copy_exists(), "{step}");
+        assert!(fixture.copy_exists() || fixture.path(".release/rollback/restored-release.json").exists(), "{step}");
         assert!(fixture.read("data/restore-guard/.restore-incomplete").starts_with("linchpin-stack-rollback "), "{step}");
         assert_eq!(fixture.read(".release/rollback/data/auth/users.db"), "users", "{step}");
         assert_eq!(fixture.stack.start_installed(), Err(Error::Interrupted));
@@ -924,10 +913,49 @@ fn guarded_rollback_interruption_blocks_restart_and_recovers_from_the_same_copy(
         fixture.write("fake.guard-interrupt", "");
         assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed), "{step}");
         fixture.assert_in_service(1);
-        assert_eq!(fixture.read("auth-state/users.db"), "users", "{step}");
+        assert_eq!(fixture.read("data/auth-state/users.db"), "users", "{step}");
         assert!(!fixture.path("data/restore-guard/.restore-incomplete").exists(), "{step}");
         assert!(!fixture.copy_exists(), "{step}");
     }
+}
+
+#[test]
+fn rollback_clear_refuses_foreign_markers() {
+    let (fixture, _) = guarded_fixture();
+    assert_eq!(fixture.install(1), Ok(()));
+    fixture.make_bad(2);
+    fixture.write("fake.guard-interrupt", "clear");
+    assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery));
+    fixture.write("fake.guard-interrupt", "");
+    let marker = "data/restore-guard/.restore-incomplete";
+    let owned = fixture.read(marker);
+    fixture.write(marker, "archive-restore\n");
+    assert_eq!(fixture.stack.recover(), Err(Error::Interrupted));
+    assert_eq!(fixture.read(marker), "archive-restore\n");
+    fixture.write(marker, &owned);
+    let legacy = "data/setup-data/.restore-incomplete";
+    fixture.write(legacy, "");
+    assert_eq!(fixture.stack.recover(), Err(Error::Interrupted));
+    assert_eq!(fixture.read(marker), owned);
+    assert!(fixture.path(legacy).exists());
+    fs::remove_file(fixture.path(legacy)).unwrap();
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+}
+
+#[test]
+fn recovery_does_not_replay_a_copy_after_marker_removal() {
+    let (fixture, _) = guarded_fixture();
+    assert_eq!(fixture.install(1), Ok(()));
+    fixture.make_bad(2);
+    fixture.write("fake.guard-interrupt", "after-clear");
+    assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery));
+    assert!(!fixture.path("data/restore-guard/.restore-incomplete").exists());
+    assert!(fixture.path(".release/rollback/restored-release.json").exists());
+    let direct = Command::new(&fixture.stack.docker).current_dir(fixture.folder.path()).args(["compose", "up", "--detach"]).status().unwrap();
+    assert!(direct.success());
+    fixture.write("data/auth-state/users.db", "new write");
+    assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed));
+    assert_eq!(fixture.read("data/auth-state/users.db"), "new write");
 }
 
 #[test]

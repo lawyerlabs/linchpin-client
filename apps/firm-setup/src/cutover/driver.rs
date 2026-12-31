@@ -49,6 +49,9 @@ pub trait Effects {
     fn apply(&mut self, binding: &Binding, intent: &Intent) -> Result<(), Self::Error>;
     fn new_health(&mut self, binding: &Binding, intent: &Intent, deadline: Instant) -> Result<bool, Self::Error>;
     fn rollback(&mut self, binding: &Binding, intent: &Intent) -> Result<(), Self::Error>;
+    fn rollback_needs_restart(&self) -> bool {
+        false
+    }
     fn previous_health(&mut self, binding: &Binding, intent: &Intent, deadline: Instant) -> Result<bool, Self::Error>;
 }
 
@@ -61,6 +64,7 @@ pub enum Outcome {
     Aborted,
     Succeeded,
     RolledBack,
+    RollbackReady,
     ManualRecovery,
     /// Journal failures may leave durable state uncertain and require investigation.
     JournalError(journal::Error),
@@ -125,11 +129,16 @@ impl Driver {
                 State::CheckNewHealth(ref intent) => state
                     .clone()
                     .transition(bounded_health(Instant::now() + HEALTH_BUDGET, |deadline| effects.new_health(&binding, intent, deadline))),
-                State::Rollback(ref intent) => state.clone().transition(if effects.rollback(&binding, intent).is_ok() {
-                    Event::RollbackSucceeded
-                } else {
-                    Event::RollbackFailed
-                }),
+                State::Rollback(ref intent) => {
+                    let restored = effects.rollback(&binding, intent).is_ok();
+                    if restored && effects.rollback_needs_restart() {
+                        return match attempt.finish(journal::Terminal::RollbackReady) {
+                            Ok(()) => Outcome::RollbackReady,
+                            Err(error) => Outcome::JournalError(error),
+                        };
+                    }
+                    state.clone().transition(if restored { Event::RollbackSucceeded } else { Event::RollbackFailed })
+                }
                 State::CheckPreviousHealth(ref intent) => state
                     .clone()
                     .transition(bounded_health(Instant::now() + HEALTH_BUDGET, |deadline| effects.previous_health(&binding, intent, deadline))),

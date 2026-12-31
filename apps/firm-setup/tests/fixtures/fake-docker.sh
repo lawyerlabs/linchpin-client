@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stands in for Docker in the tests of src/stack.rs. State is in files in the stack folder:
 #   fake.running  the release that runs            fake.log  the calls
+#   fake.services  the services of a rendered packaged project, which keeps its data in data/
 #   fake.variables  the last word of each Compose call, and the app image that it got
 #   fake.share-health, fake.canlii-health  the health of these services
 #   fake.guard-unaware  runtime images that refuse the guarded start argument
@@ -66,11 +67,13 @@ fi
 if [ "$1" = run ]; then
   rollback=
   guard=
+  setup=
   mounts=()
   while [ "$1" != --entrypoint ]; do
     case "$1" in
       type=bind,source=*,target=/rollback) rollback=${1#type=bind,source=}; rollback=${rollback%,target=/rollback} ;;
       type=bind,source=*,target=/restore-guard) guard=${1#type=bind,source=}; guard=${guard%,target=/restore-guard} ;;
+      type=bind,source=*,target=/setup-data,readonly) setup=${1#type=bind,source=}; setup=${setup%,target=/setup-data,readonly} ;;
       type=bind,source=*,target=/live/*) mounts+=("${1#type=bind,source=}") ;;
     esac
     shift
@@ -78,7 +81,7 @@ if [ "$1" = run ]; then
   step=
   stack=${rollback%/.release/*}
   script=${5}
-  case "$script" in *'df --output'*) step=space ;; *'rm -rf /rollback/data; mkdir'*) step=save ;; *-delete*) step=restore ;; *) step=discard ;; esac
+  case "$script" in *'df --output'*) step=space ;; *'rm -rf /rollback/data; mkdir'*) step=save ;; *-delete*) step=restore ;; *'rm -- "$marker"'*) step=clear ;; *) step=discard ;; esac
   echo "copy $step" >>"$stack/fake.log"
   if [ -e "$stack/fake.fail" ] && grep -qx "copy $step" "$stack/fake.fail"; then exit 1; fi
   live=$(mktemp -d)
@@ -88,14 +91,16 @@ if [ "$1" = run ]; then
   script=${script//\/rollback/$rollback}
   if [ -n "$guard" ]; then
     script=${script//\/restore-guard/$guard}
-    if [ "$step" = restore ] && [ -r "$stack/fake.guard-interrupt" ]; then
+    script=${script//\/setup-data/$setup}
+    if { [ "$step" = restore ] || [ "$step" = clear ]; } && [ -r "$stack/fake.guard-interrupt" ]; then
       case "$(cat "$stack/fake.guard-interrupt")" in
         mark) failure='sync() { command sync "$@"; exit 73; }' ;;
         delete) failure='find() { command find "$@"; exit 73; }' ;;
         copy) failure='cp() { command cp "$@"; exit 73; }' ;;
         verify) failure='diff() { command diff "$@"; exit 73; }' ;;
         sync) failure='sync() { command sync "$@"; case "$2" in */restore-guard) ;; *) exit 73 ;; esac; }' ;;
-        clear) failure='rm() { exit 73; }' ;;
+        clear) if [ "$step" = clear ]; then failure='rm() { exit 73; }'; else failure=; fi ;;
+        after-clear) if [ "$step" = clear ]; then failure='rm() { command rm "$@"; command sync -f "$guard"; exit 73; }'; else failure=; fi ;;
         *) failure= ;;
       esac
       script="$failure
@@ -126,7 +131,9 @@ case "$*" in
       -e "s|@CANLII@|${LINCHPIN_RELEASE_CANLII_IMAGE-}|g" fake.project.json ;;
   run\ --rm\ --name\ *\ backup)
     if [ -e fake.fail ] && grep -qxF -- backup fake.fail; then exit 1; fi ;;
-  "config --services") printf '%s\n' edge app auth plugins canlii
+  "config --services")
+    if [ -e fake.services ]; then cat fake.services; exit; fi
+    printf '%s\n' edge app auth plugins canlii
     if [ -e fake.guarded ]; then echo net; fi
     if [ ! -e fake.optional ]; then echo draft; fi
     if grep -q @SHARE@ fake.project.json; then echo share; fi
@@ -146,20 +153,37 @@ case "$*" in
         exit 1
       fi
     fi
-    echo "$app" >>auth-state/started
+    data=
+    if [ -e fake.services ]; then data=data/; fi
+    echo "$app" >>"$data"auth-state/started
     if [ -e fake.bad ] && grep -qxF "$app" fake.bad; then
-      echo broken >auth-state/users.db
-      echo broken >plugins-vault-key/written-by-new-release
-      rm -r plugins-state/receipt
-      echo broken >draft-state/key
-      if [ -e mail-config ]; then echo broken >mail-config/mail.json; fi
-      if [ -e share-state ]; then echo broken >share-state/share.sqlite; fi
+      echo broken >"$data"auth-state/users.db
+      echo broken >"$data"plugins-vault-key/written-by-new-release
+      rm -r "$data"plugins-state/receipt
+      echo broken >"$data"draft-state/key
+      if [ -e "$data"mail-config ]; then echo broken >"$data"mail-config/mail.json; fi
+      if [ -e "$data"share-state ]; then echo broken >"$data"share-state/share.sqlite; fi
       exit 1
     fi
     printf '%s\n' "$app" "$(value AUTH)" "$(value PLUGINS)" "$(value DRAFT)" "$(value CANLII)" "$(value BACKUP)" >fake.running ;;
   "ps --all --format json")
     if [ -e fake.running ]; then
       { read -r app; read -r auth; read -r plugins; read -r draft; read -r canlii; read -r backup; } <fake.running
+      if [ -e fake.services ]; then
+        while read -r service; do
+          image=nginx health=
+          case "$service" in
+            app) image=$app health=healthy ;;
+            auth) image=$auth health=healthy ;;
+            plugins) image=$plugins health=healthy ;;
+            canlii) image=$canlii health=healthy ;;
+            share) image=$(value SHARE) health=healthy ;;
+            guard-init) image=$backup ;;
+          esac
+          echo "{\"Service\":\"$service\",\"State\":\"$(device_state "$service")\",\"Health\":\"$health\",\"Image\":\"$image\"}"
+        done <fake.services
+        exit
+      fi
       echo "{\"Service\":\"edge\",\"State\":\"$(device_state edge)\",\"Health\":\"\",\"Image\":\"nginx\"}"
       if [ -e fake.guarded ]; then echo '{"Service":"net","State":"running","Health":"","Image":"nginx"}'; fi
       if grep -q '"share-edge"' fake.project.json; then
