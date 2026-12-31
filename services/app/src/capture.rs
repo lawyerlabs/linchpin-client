@@ -351,7 +351,8 @@ impl Store {
         // Same threshold as purge_expired_audio (julianday(now) - julianday
         // (stopped_at) >= days), computed in seconds with checked arithmetic
         // so a huge stored setting cannot overflow or panic.
-        if days > 0
+        if status == "done"
+            && days > 0
             && let Some(threshold) = days.checked_mul(86_400)
             && now.timestamp().saturating_sub(stopped.timestamp()) >= threshold
         {
@@ -469,11 +470,12 @@ impl Store {
         }
         let expired: Vec<String> = {
             let conn = self.conn();
-            // A part that waits for its transcript keeps its audio until the words are saved.
+            // Only audio with a finished transcript expires. A recording that waits or failed
+            // keeps its audio until it is transcribed or its owner deletes it.
             let mut stmt = conn
                 .prepare(
                     "SELECT DISTINCT s.id FROM sessions s JOIN chunks c ON c.session_id = s.id
-                     WHERE s.status IN ('done', 'failed') AND julianday(?1) - julianday(s.stopped_at) >= ?2",
+                     WHERE s.status = 'done' AND julianday(?1) - julianday(s.stopped_at) >= ?2",
                 )
                 .map_err(text)?;
             stmt.query_map(params![now, days], |row| row.get(0)).map_err(text)?.collect::<Result<_, _>>().map_err(text)?
@@ -1222,6 +1224,29 @@ mod tests {
         // Past retention, but no listing/purge has run: read is still refused.
         assert!(store.read_chunk("s1", 0, "2026-12-23T00:01:00Z").unwrap().is_none());
         assert_eq!(store.find("108").unwrap().len(), 1, "transcript stays searchable");
+    }
+
+    #[test]
+    fn audio_of_a_failed_transcription_outlives_retention() {
+        let (dir, store) = tmp_store();
+        let at = "2026-01-01T00:00:00Z";
+        let later = "2026-12-01T00:00:00Z";
+        let wav = synthetic_wav(&[b'x'; 64]);
+        recorded_at(&store, "s1", false, &[], at);
+        assert!(store.add_chunk("s1", 0, &wav, 2, at).unwrap());
+        store.complete_upload("s1", 1).unwrap();
+        store.stop("s1", at).unwrap();
+        transcribe(&store, &Fails(b"R"));
+        assert_eq!(status(&store, "s1"), "failed");
+        store.set_retention_days(1).unwrap();
+        store.purge_expired_audio(later).unwrap();
+        assert!(dir.path().join("audio/s1-0.bin").exists());
+        assert!(store.read_chunk("s1", 0, later).unwrap().is_some());
+        // Once it has a transcript, the audio expires as usual.
+        assert!(store.retry("s1").unwrap());
+        transcribe(&store, &TestTranscriber);
+        store.purge_expired_audio(later).unwrap();
+        assert!(!dir.path().join("audio/s1-0.bin").exists());
     }
 
     #[test]

@@ -133,6 +133,11 @@ decisions 4, 5, 7 and 8 for Linchpin Web.
 7. **Retention.** Each person chooses how long audio is kept. The default is 90
    days. Transcripts stay until the person deletes the recording (open question
    7).
+
+   **Amended (2026-12-31):** only audio with a finished transcript expires. A
+   recording whose transcription failed, in all or in part, keeps its audio
+   until it is transcribed or its owner deletes it, so that the period never
+   destroys the only copy of what was said.
 8. **Agents.** `capture-mcp` cannot read these encrypted recordings.
 9. **Trial data.** The app does not start if the recording folder holds the
    unencrypted database of the trial. It does not delete or convert it.

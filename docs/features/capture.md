@@ -10,7 +10,9 @@ Status: Built, not released. Last updated 2026-12-26.
   or text leaves the server.
 - **Keep or delete.** Staff can open, search, retry and delete their
   recordings. Each person chooses how long audio is kept; the default is 90
-  days.
+  days. The period applies only to audio that has a full transcript. Audio of a
+  recording whose transcription failed, in all or in part, is kept until it is
+  transcribed or its owner deletes it.
 
 ## Limits
 

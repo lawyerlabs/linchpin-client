@@ -342,8 +342,9 @@ the server. Without a `capture` block, staff do not see Record.
   with the value that the publisher shows. The app does not start if a file is missing.
 - Staff need HTTPS and a current Chrome or Edge.
 - **Backup:** the firm backup must not include `data_dir`. If its disk is lost, the recordings are lost.
-- **Space:** about 15 MB for each hour, until the audio expires. Transcripts stay until staff delete
-  them.
+- **Space:** about 15 MB for each hour, until the audio expires. Only audio with a finished transcript
+  expires: audio of a failed transcription is kept, and counts towards the person's storage, until it
+  is transcribed or its owner deletes it. Transcripts stay until staff delete them.
 - **Notice:** set the firm's own text in Settings, under Recording.
 - **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
   not encrypted. Move it to a safe place first.
