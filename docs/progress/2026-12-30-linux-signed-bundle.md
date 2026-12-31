@@ -23,3 +23,15 @@ The rehearsal used locally built client code, pinned Ubuntu for the host-built n
 binaries, and synthetic Tailscale and CanLII endpoints. It proves the local bundle path.
 The workflow-built image set, GitHub attestations and real tailnet access are separate
 production qualification gates.
+
+The integrated candidate includes Auth's host recovery, mandatory pre-update backup, and
+backup space checks. The signed update from the prior rehearsal upgraded Auth from schema
+12 to 13. The recovery key opened the archive created by that exact update. A failing
+candidate damaged synthetic state and rollback restored it. An interrupted candidate start
+recovered the previous release. An in-place downgrade was refused. A fresh installation
+of the compatible signed earlier release restored the encrypted pre-update archive and
+ran healthy on schema 12. Both installations used the same Docker host.
+
+The restore drill also caught missing bind directories for app packages and installer
+working state, which backups intentionally omit. The bundle now includes these empty private
+directories so signed install can validate the mount sources after restore.
