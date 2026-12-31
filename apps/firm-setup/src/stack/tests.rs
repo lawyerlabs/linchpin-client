@@ -748,6 +748,154 @@ fn the_guided_setup_is_prepared_installed_and_updated() {
 }
 
 #[test]
+fn guided_restore_guard_matches_the_compose_entrypoint_and_command() {
+    let compose = include_str!("../../../../deploy/compose/compose.desktop.yaml");
+    let script: String = RESTORE_GUARD.replace('$', "$$").lines().map(|line| format!("    {line}\n")).collect();
+    assert!(compose.contains(&format!("  - /bin/sh\n  - -ec\n  - |\n{script}  - restore-guard\n")));
+    assert!(compose.contains(&format!("    command: [{GUARD_COMMAND}]\n")));
+}
+
+fn guarded_fixture() -> (Fixture, serde_json::Value) {
+    let (fixture, project) = guided_fixture();
+    fixture.write("compose.yaml", "");
+    fs::create_dir_all(fixture.path("data/setup-data")).unwrap();
+    fs::create_dir_all(fixture.path("data/restore-guard")).unwrap();
+    let mut project: serde_json::Value = serde_json::from_str(&project).unwrap();
+    let services = project["services"].as_object_mut().unwrap();
+    for name in ["app", "auth", SHARE, "plugins"] {
+        let service = services.get_mut(name).unwrap();
+        let mut command = service["entrypoint"].as_array().unwrap().to_vec();
+        command.extend(service["command"].as_array().into_iter().flatten().cloned());
+        service["command"] = command.into();
+        service["entrypoint"] = serde_json::json!(["/bin/sh", "-ec", RESTORE_GUARD.replace('$', "$$"), "restore-guard"]);
+    }
+    let init = services.get_mut(INIT).unwrap();
+    init["entrypoint"] = serde_json::json!(["/bin/sh", "-ec", RESTORE_GUARD.replace('$', "$$"), "restore-guard"]);
+    init["command"] = serde_json::json!(["/usr/bin/python3", "/instance/desktop-setup.py"]);
+    services.insert("share-edge".into(), serde_json::json!({"image": "nginx@DIGEST@"}));
+    services.insert(
+        "admin-link".into(),
+        serde_json::json!({
+            "image": "@AUTH@",
+            "entrypoint": ["/bin/sh", "-ec", RESTORE_GUARD.replace('$', "$$"), "restore-guard"],
+            "command": ADMIN_LINK,
+            "profiles": ["setup"]
+        }),
+    );
+    services.insert(
+        GUARD_INIT.into(),
+        serde_json::json!({
+            "image": "@BACKUP@",
+            "entrypoint": ["/opt/linchpin/bin/linchpin-backup"],
+            "command": [GUARD_COMMAND],
+            "cap_add": ["DAC_OVERRIDE"],
+            "cap_drop": ["ALL"],
+            "network_mode": "none",
+            "read_only": true,
+            "user": "0:0",
+            "volumes": [
+                {"type": "bind", "source": "@STACK@/compose.yaml", "target": "/stack.yaml", "read_only": true},
+                {"type": "bind", "source": "@STACK@/data/setup-data", "target": "/data/setup-data", "read_only": true},
+                {"type": "bind", "source": "@STACK@/data/restore-guard", "target": "/data/restore-guard"}
+            ]
+        }),
+    );
+    fixture.write("fake.project.json", &project.to_string());
+    (fixture, project)
+}
+
+#[test]
+fn guarded_guided_setup_prepares_installs_and_updates_with_signed_guard_images() {
+    let (fixture, _) = guarded_fixture();
+    assert_eq!(fixture.stack.prepare_setup(&fixture.release(1), "release-1", &mut Images(true)), Ok(()));
+    assert_eq!(fixture.install(1), Ok(()));
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
+    fixture.assert_in_service(2);
+}
+
+#[test]
+fn guided_update_rolls_back_when_detached_start_succeeds_but_either_device_exits() {
+    let (fixture, _) = guarded_fixture();
+    assert_eq!(fixture.install(1), Ok(()));
+    for (revision, device) in [(2, "edge"), (3, "share-edge")] {
+        fixture.write("fake.device-failure", &format!("{} {device}", app(revision)));
+        fixture.write("fake.up-images", "");
+        assert_eq!(fixture.update(revision), Ok(Updated::RolledBack), "{device}");
+        assert_eq!(fixture.read("fake.up-images"), format!("{}\n{}\n", app(revision), app(1)));
+        fixture.assert_in_service(1);
+    }
+}
+
+#[test]
+fn guarded_rollback_with_an_incompatible_runtime_keeps_the_recovery_copy() {
+    for role in ["APP", "AUTH"] {
+        let (fixture, _) = guarded_fixture();
+        assert_eq!(fixture.install(1), Ok(()));
+        let environment = fixture.read(".env");
+        let image = environment.lines().find_map(|line| line.strip_prefix(&format!("LINCHPIN_RELEASE_{role}_IMAGE="))).unwrap();
+        fixture.write("fake.guard-unaware", &format!("{image}\n"));
+        fixture.make_bad(2);
+        assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery), "{role}");
+        assert!(fixture.copy_exists());
+        assert_eq!(fixture.read(".release/rollback/data/auth/users.db"), "users");
+        assert_eq!(fixture.stack.start_installed(), Err(Error::Interrupted));
+    }
+}
+
+#[test]
+fn guarded_guided_update_refuses_unchecked_commands_and_images_before_stopping() {
+    let (fixture, project) = guarded_fixture();
+    assert_eq!(fixture.install(1), Ok(()));
+    let permissions = "the restore guard does not have the restricted permissions of the guided setup";
+    for (path, value, reason) in [
+        ("/services/guard-init/image", serde_json::json!("@AUTH@"), "a Linchpin service does not use the signed image"),
+        ("/services/init/image", serde_json::json!("@AUTH@"), "a Linchpin service does not use the signed image"),
+        ("/services/app/image", serde_json::json!("@AUTH@"), "a Linchpin service does not use the signed image"),
+        ("/services/auth/image", serde_json::json!("@APP@"), "a Linchpin service does not use the signed image"),
+        ("/services/admin-link/image", serde_json::json!("@APP@"), "a Linchpin service does not use the signed image"),
+        ("/services/admin-link/command/1", serde_json::json!("serve"), "the admin link does not have the command of the guided setup"),
+        (
+            "/services/guard-init/command",
+            serde_json::json!([GUARD_COMMAND, "extra"]),
+            "the restore guard does not have the command of the guided setup",
+        ),
+        ("/services/guard-init/cap_add", serde_json::json!(["DAC_OVERRIDE", "FOWNER"]), permissions),
+        ("/services/guard-init/cap_drop", serde_json::json!([]), permissions),
+        ("/services/guard-init/network_mode", serde_json::json!("host"), permissions),
+        ("/services/guard-init/read_only", serde_json::json!(false), permissions),
+        ("/services/guard-init/volumes/1/read_only", serde_json::json!(false), permissions),
+        ("/services/guard-init/volumes/1/source", serde_json::json!("@STACK@/auth-state"), permissions),
+        ("/services/app/entrypoint/2", serde_json::json!("exec \"$@\""), "a Linchpin service does not use the restore guard of the guided setup"),
+        (
+            "/services/auth/entrypoint/2",
+            serde_json::json!(RESTORE_GUARD.replace("--recovery-guard /instance/restore-guard", "--recovery-guard /tmp/guard")),
+            "a Linchpin service does not use the restore guard of the guided setup",
+        ),
+        (
+            "/services/admin-link/entrypoint/2",
+            serde_json::json!(
+                RESTORE_GUARD.replace("--recovery-guard /instance/restore-guard \"$@\"", "\"$@\" --recovery-guard /instance/restore-guard")
+            ),
+            "a Linchpin service does not use the restore guard of the guided setup",
+        ),
+        ("/services/init/command/1", serde_json::json!("/tmp/other.py"), "the installer does not have the command of the guided setup"),
+        ("/services/auth/command/0", serde_json::json!("/bin/true"), "the auth service configuration cannot be read"),
+        ("/services/app/command/0", serde_json::json!("/bin/true"), "the app service configuration cannot be read"),
+        ("/services/share/command/2", serde_json::json!("exec /bin/true"), "the share service does not have the start command of the guided setup"),
+        ("/services/plugins/command/0", serde_json::json!("/bin/true"), "the plugin service configuration cannot be read"),
+    ] {
+        let mut changed = project.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        fixture.write("fake.project.json", &changed.to_string());
+        fixture.write("fake.log", "");
+        assert_eq!(fixture.update(2), Err(Error::Stack(reason)), "{path}");
+        assert!(!fixture.read("fake.log").contains("stop"), "{path}");
+    }
+    fixture.write("fake.project.json", &project.to_string());
+    fixture.assert_in_service(1);
+}
+
+#[test]
 fn the_guided_setup_gets_no_other_rights_images_or_volumes() {
     let (fixture, project) = guided_fixture();
     let rights = "a service has rights that the tool does not support";

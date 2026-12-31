@@ -3,6 +3,8 @@
 #   fake.running  the release that runs            fake.log  the calls
 #   fake.variables  the last word of each Compose call, and the app image that it got
 #   fake.share-health, fake.canlii-health  the health of these services
+#   fake.guard-unaware  runtime images that refuse the guarded start argument
+#   fake.device-failure  the app image and device name that report an exited device
 #   fake.leftover  a container that an interrupted Compose left; a start fails until it is removed
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
 #   fake.free     the free space that the copy steps see
@@ -93,6 +95,9 @@ echo "$*" >>fake.log
 echo "${*: -1} ${LINCHPIN_RELEASE_APP_IMAGE-none}" >>fake.variables
 if [ -e fake.fail ] && grep -qxF -- "$*" fake.fail; then exit 1; fi
 value() { sed -n "s/^LINCHPIN_RELEASE_$1_IMAGE=//p" .env; }
+device_state() {
+  if [ -e fake.device-failure ] && grep -qxF -- "$app $1" fake.device-failure; then echo exited; else echo running; fi
+}
 case "$*" in
   "--profile * config --format json")
     sed -e "s|@STACK@|$PWD|g" -e "s|@APP@|${LINCHPIN_RELEASE_APP_IMAGE-}|g" -e "s|@AUTH@|${LINCHPIN_RELEASE_AUTH_IMAGE-}|g" \
@@ -104,13 +109,20 @@ case "$*" in
     if [ -e fake.fail ] && grep -qxF -- backup fake.fail; then exit 1; fi ;;
   "config --services") printf '%s\n' edge app auth plugins canlii
     if [ ! -e fake.optional ]; then echo draft; fi
-    if grep -q @SHARE@ fake.project.json; then echo share; fi ;;
+    if grep -q @SHARE@ fake.project.json; then echo share; fi
+    if grep -q '"guard-init"' fake.project.json; then echo guard-init; fi
+    if grep -q '"share-edge"' fake.project.json; then echo share-edge; fi ;;
   "--profile * stop") rm -f fake.running ;;
   "--profile * rm --force") rm -f fake.leftover ;;
   up\ *)
     if [ -e fake.leftover ]; then exit 1; fi
     app=$(value APP)
     echo "${LINCHPIN_RELEASE_APP_IMAGE-}" >>fake.up-images
+    if grep -q '"guard-init"' fake.project.json && [ -e fake.guard-unaware ]; then
+      if grep -qxF -- "$app" fake.guard-unaware || grep -qxF -- "$(value AUTH)" fake.guard-unaware; then
+        exit 1
+      fi
+    fi
     echo "$app" >>auth-state/started
     if [ -e fake.bad ] && grep -qxF "$app" fake.bad; then
       echo broken >auth-state/users.db
@@ -121,17 +133,23 @@ case "$*" in
       if [ -e share-state ]; then echo broken >share-state/share.sqlite; fi
       exit 1
     fi
-    printf '%s\n' "$app" "$(value AUTH)" "$(value PLUGINS)" "$(value DRAFT)" "$(value CANLII)" >fake.running ;;
+    printf '%s\n' "$app" "$(value AUTH)" "$(value PLUGINS)" "$(value DRAFT)" "$(value CANLII)" "$(value BACKUP)" >fake.running ;;
   "ps --all --format json")
     if [ -e fake.running ]; then
-      { read -r app; read -r auth; read -r plugins; read -r draft; read -r canlii; } <fake.running
-      echo '{"Service":"edge","State":"running","Health":"","Image":"nginx"}'
+      { read -r app; read -r auth; read -r plugins; read -r draft; read -r canlii; read -r backup; } <fake.running
+      echo "{\"Service\":\"edge\",\"State\":\"$(device_state edge)\",\"Health\":\"\",\"Image\":\"nginx\"}"
+      if grep -q '"share-edge"' fake.project.json; then
+        echo "{\"Service\":\"share-edge\",\"State\":\"$(device_state share-edge)\",\"Health\":\"\",\"Image\":\"nginx\"}"
+      fi
       echo "{\"Service\":\"app\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$app\"}"
       echo "{\"Service\":\"auth\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$auth\"}"
       echo "{\"Service\":\"plugins\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$plugins\"}"
       echo "{\"Service\":\"draft\",\"State\":\"running\",\"Health\":\"healthy\",\"Image\":\"$draft\"}"
       echo "{\"Service\":\"canlii\",\"State\":\"running\",\"Health\":\"$(cat fake.canlii-health 2>/dev/null || echo healthy)\",\"Image\":\"$canlii\"}"
       echo "{\"Service\":\"share\",\"State\":\"running\",\"Health\":\"$(cat fake.share-health 2>/dev/null || echo healthy)\",\"Image\":\"$(value SHARE)\"}"
+      if grep -q '"guard-init"' fake.project.json; then
+        echo "{\"Service\":\"guard-init\",\"State\":\"running\",\"Health\":\"\",\"Image\":\"$backup\"}"
+      fi
     fi ;;
   *) echo "unexpected call: $*" >&2; exit 64 ;;
 esac

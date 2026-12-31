@@ -74,13 +74,15 @@ const SERVICES: [(&str, &[&str]); 8] = [
     ("auth", &["auth", "admin-link"]),
     ("share", &["share"]),
     (INIT, &[INIT]),
-    ("backup", &["backup", "restore"]),
+    ("backup", &["backup", "restore", GUARD_INIT]),
     ("plugins", &["plugins"]),
     ("draft", &["draft"]),
     ("canlii", &["canlii"]),
 ];
 /// The guided setup has its own image. In the test stack, this service uses the image of `auth`.
 const INIT: &str = "init";
+const GUARD_INIT: &str = "guard-init";
+const GUARD_COMMAND: &str = "watch-guard";
 /// These must be in the stack, and Compose must report them as healthy.
 const REQUIRED: [&str; 5] = ["app", "auth", "plugins", "draft", "canlii"];
 /// A firm can have a stack without Share. If the service is in the stack, it must also be healthy.
@@ -99,6 +101,7 @@ const DATA: [(&str, &str); 6] = [
 ];
 /// The arguments of `auth` and `app` in the stack files. `CONFIG` is the path of the configuration.
 const CONFIG: &str = "CONFIG";
+const ADMIN_LINK: [&str; 4] = ["/opt/linchpin/bin/auth-server", "bootstrap-link", "--config", "/instance/config/auth.json"];
 const AUTH: [&str; 5] = ["/opt/linchpin/bin/auth-server", "serve", "--config", CONFIG, "--admission"];
 const APP: [&str; 3] = ["/opt/linchpin/bin/linchpin-app", "--config", CONFIG];
 /// The start commands of `plugins` and `draft`. The program can also come from the signed image.
@@ -115,6 +118,45 @@ exec /opt/linchpin/bin/share-server serve \
   --plan-management-config /instance/config/plan-management.json \
   --sender-management-config /instance/config/senders.json \
   --staff-config /instance/config/staff.json
+"#;
+/// Only this wrapper from the guided setup may precede a checked service command.
+const RESTORE_GUARD: &str = r#"if [ ! -x /instance/restore-guard ]; then
+  echo "Cannot read the Linchpin restore status." >&2
+  exit 1
+fi
+exec 9</instance/restore-guard
+if ! flock -sn 9; then
+  echo "Linchpin recovery or offline backup is running. Wait for it to finish." >&2
+  exit 1
+fi
+if [ -e /instance/restore-guard/.restore-incomplete ] || [ -L /instance/restore-guard/.restore-incomplete ]; then
+  echo "A restore or a move of data did not finish. Run that command again." >&2
+  exit 1
+fi
+previous=
+if [ -r /instance/restore-guard/ready ]; then
+  read -r previous </instance/restore-guard/ready || previous=
+fi
+for attempt in 1 2 3 4 5 6 7 8; do
+  if [ -e /instance/restore-guard/.restore-incomplete ] || [ -L /instance/restore-guard/.restore-incomplete ]; then
+    break
+  fi
+  if [ -r /instance/restore-guard/ready ] &&
+     read -r current </instance/restore-guard/ready &&
+     [ -n "$current" ] && [ "$current" != "$previous" ]; then
+    case "$1" in
+      /opt/linchpin/bin/linchpin-app|/opt/linchpin/bin/auth-server)
+        executable=$1
+        shift
+        exec "$executable" --recovery-guard /instance/restore-guard "$@" 9<&-
+        ;;
+    esac
+    exec "$@"
+  fi
+  sleep 1
+done
+echo "Linchpin could not verify that recovery is complete. Check docker compose logs guard-init." >&2
+exit 1
 "#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
 /// other folders each hold the plain-text key of one plugin in memory.
@@ -137,8 +179,7 @@ enum Place {
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
-const HARMLESS: [&str; 20] = [
-    "cap_drop",
+const HARMLESS: [&str; 16] = [
     "cpus",
     "depends_on",
     "environment",
@@ -148,16 +189,13 @@ const HARMLESS: [&str; 20] = [
     "init",
     "logging",
     "mem_limit",
-    "network_mode",
     "networks",
     "pids_limit",
     "ports",
     "profiles",
     "pull_policy",
-    "read_only",
     "restart",
     "security_opt",
-    "user",
 ];
 
 /// The rights that `init`, `backup` and `restore` of the guided setup need, because the files of the
@@ -695,7 +733,10 @@ impl Stack {
             for name in services {
                 match (project.services.get(*name), image(release, role)) {
                     (Some(service), Some(image)) if service.image.as_deref() == Some(image) => (),
-                    (Some(service), Some(_)) if *name == INIT && service.image.as_deref() == self::image(release, "auth") => (),
+                    (Some(service), Some(_))
+                        if *name == INIT
+                            && !project.services.contains_key(GUARD_INIT)
+                            && service.image.as_deref() == self::image(release, "auth") => {}
                     (Some(_), _) => return Err(Error::Stack("a Linchpin service does not use the signed image")),
                     (None, image) if REQUIRED.contains(name) && (*name != "draft" || image.is_some()) => {
                         return Err(Error::Stack("a Linchpin service is absent"));
@@ -703,6 +744,39 @@ impl Stack {
                     (None, _) => (),
                 }
             }
+        }
+        match project.services.get(GUARD_INIT) {
+            Some(guard)
+                if guard.entrypoint.as_deref().is_none_or(|entrypoint| entrypoint != ["/opt/linchpin/bin/linchpin-backup"])
+                    || guard.command.as_deref().is_none_or(|command| command != [GUARD_COMMAND]) =>
+            {
+                return Err(Error::Stack("the restore guard does not have the command of the guided setup"));
+            }
+            Some(guard) if !guard.has_guard_permissions(&self.directory) => {
+                return Err(Error::Stack("the restore guard does not have the restricted permissions of the guided setup"));
+            }
+            None if project.services.values().any(Service::has_restore_guard) => {
+                return Err(Error::Stack("the restore guard service is absent"));
+            }
+            Some(_)
+                if ["app", "auth", "admin-link", SHARE, "plugins", INIT]
+                    .iter()
+                    .filter_map(|name| project.services.get(*name))
+                    .any(|service| !service.has_restore_guard()) =>
+            {
+                return Err(Error::Stack("a Linchpin service does not use the restore guard of the guided setup"));
+            }
+            Some(_)
+                if project.services.get(INIT).is_some_and(|init| {
+                    init.command.as_deref().is_none_or(|command| command != ["/usr/bin/python3", "/instance/desktop-setup.py"])
+                }) =>
+            {
+                return Err(Error::Stack("the installer does not have the command of the guided setup"));
+            }
+            Some(_) if project.services.get("admin-link").is_some_and(|link| link.command.as_deref().is_none_or(|command| command != ADMIN_LINK)) => {
+                return Err(Error::Stack("the admin link does not have the command of the guided setup"));
+            }
+            _ => (),
         }
         // The signature does not cover the other services, for example the edge. The stack files must pin them.
         if project.services.values().any(|service| service.image.as_deref().is_none_or(|image| !image.contains("@sha256:"))) {
@@ -1054,6 +1128,12 @@ struct Service {
     tmpfs: Vec<String>,
     #[serde(default)]
     cap_add: Vec<String>,
+    #[serde(default)]
+    cap_drop: Vec<String>,
+    #[serde(default)]
+    read_only: bool,
+    network_mode: Option<String>,
+    user: Option<String>,
     #[serde(flatten)]
     other: BTreeMap<String, IgnoredAny>,
 }
@@ -1189,7 +1269,8 @@ impl Project {
         if !self.secrets.is_empty() || !self.configs.is_empty() {
             return Err(Error::Stack("services can use only folders, tmpfs and Docker volumes in memory"));
         }
-        if self.services.iter().any(|(name, service)| {
+        // The restore guard's narrower permissions were checked in signed_project.
+        if self.services.iter().filter(|(name, _)| name.as_str() != GUARD_INIT).any(|(name, service)| {
             !service.cap_add.iter().all(|right| [INIT, "backup", "restore"].contains(&name.as_str()) && OWNER_RIGHTS.contains(&right.as_str()))
         }) {
             return Err(Error::Stack("a service has rights that the tool does not support"));
@@ -1333,10 +1414,42 @@ impl NamedVolume {
 }
 
 impl Service {
+    fn has_guard_permissions(&self, directory: &Path) -> bool {
+        self.cap_add == ["DAC_OVERRIDE"]
+            && self.cap_drop == ["ALL"]
+            && self.read_only
+            && self.network_mode.as_deref() == Some("none")
+            && self.user.as_deref() == Some("0:0")
+            && self.tmpfs.is_empty()
+            && self.volumes.len() == 3
+            && [
+                ("compose.yaml", "/stack.yaml", true),
+                ("data/setup-data", "/data/setup-data", true),
+                ("data/restore-guard", "/data/restore-guard", false),
+            ]
+            .iter()
+            .all(|(source, target, read_only)| {
+                let source = directory.join(source);
+                self.volumes.iter().any(|volume| {
+                    volume.kind == "bind" && Path::new(&volume.source) == source && volume.target == *target && volume.read_only == *read_only
+                })
+            })
+    }
+
+    fn has_restore_guard(&self) -> bool {
+        matches!(self.entrypoint.as_deref(), Some([shell, option, script, name])
+            if shell == "/bin/sh" && option == "-ec" && name == "restore-guard" && script.replace("$$", "$") == RESTORE_GUARD)
+    }
+
+    /// A guided restore guard runs the command unchanged after checking recovery.
+    fn startup_command(&self) -> Vec<&String> {
+        self.entrypoint.iter().filter(|_| !self.has_restore_guard()).chain(&self.command).flatten().collect()
+    }
+
     /// Read the configuration that the service uses. The command must be exactly `expected`, so that
     /// there is no doubt which file that is.
     fn configuration<T: DeserializeOwned>(&self, expected: &[&str]) -> Option<T> {
-        let command: Vec<&String> = self.entrypoint.iter().chain(&self.command).flatten().collect();
+        let command = self.startup_command();
         if command.len() != expected.len() || !command.iter().zip(expected).all(|(part, expected)| *expected == CONFIG || part == expected) {
             return None;
         }
@@ -1345,7 +1458,7 @@ impl Service {
     }
 
     fn starts_share(&self) -> bool {
-        let command: Vec<&String> = self.entrypoint.iter().chain(&self.command).flatten().collect();
+        let command = self.startup_command();
         // Compose writes each `$` of the text as `$$`.
         matches!(command.as_slice(), [shell, option, text] if *shell == "/bin/sh" && *option == "-c" && text.replace("$$", "$") == SHARE_START)
     }
