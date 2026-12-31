@@ -133,7 +133,35 @@ pub(super) async fn next(s: &AppState, token: &str) -> String {
 async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<&str>) -> Response {
     use crate::sign_registration::StepStatus;
     let (progress, signing) = tokio::join!(progress(s, token), super::registration_state(s, user));
-    let link = |href: &str, label: &str, words: &str| format!("<p>{words}</p><p><a href=\"{href}\">{label}</a></p>");
+    let signing = Step {
+        id: "signing",
+        title: "Signing",
+        status: match signing.step() {
+            StepStatus::NotSetUp => Status::NotSetUp,
+            StepStatus::CheckStatus => Status::Review,
+            StepStatus::NeedsAttention => Status::Attention,
+            StepStatus::Done => Status::Done,
+            StepStatus::Unavailable => Status::Unknown,
+        },
+        body: link("/app/admin/signing", "Open Signing", "Clients sign documents online. You can change the text of the invitation."),
+    };
+    let main = checklist(progress, user, (s.share_management.is_some(), s.plugins.is_some(), s.capture.is_some()), signing, note, open);
+    let shell = Shell::new(s, read_firm_name(s).await).signed_in(token);
+    page(StatusCode::OK, "Get started", "/app/admin/onboarding", &shell, &main)
+}
+
+fn link(href: &str, label: &str, words: &str) -> String {
+    format!("<p>{words}</p><p><a href=\"{href}\">{label}</a></p>")
+}
+
+fn checklist(
+    progress: Progress,
+    user: &str,
+    (sharing, plugins, recording): (bool, bool, bool),
+    signing: Step,
+    note: &str,
+    open: Option<&str>,
+) -> String {
     let steps = [
         Step {
             id: "firm",
@@ -183,7 +211,7 @@ async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<
             id: "sharing",
             title: "Sharing",
             status: progress.sharing,
-            body: if s.share_management.is_some() {
+            body: if sharing {
                 format!(
                     "<p>At least one active person needs an enabled Share sender. Each person who shares files needs their own sender.</p>\
                      <p><a href=\"/app/admin/people/{user}?from=onboarding#h-share\">Open your Share access</a></p>"
@@ -194,28 +222,17 @@ async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<
         },
     ];
     let optional = [
-        Step {
-            id: "signing",
-            title: "Signing",
-            status: match signing.step() {
-                StepStatus::NotSetUp => Status::NotSetUp,
-                StepStatus::CheckStatus => Status::Review,
-                StepStatus::NeedsAttention => Status::Attention,
-                StepStatus::Done => Status::Done,
-                StepStatus::Unavailable => Status::Unknown,
-            },
-            body: link("/app/admin/signing", "Open Signing", "Clients sign documents online. You can change the text of the invitation."),
-        },
+        signing,
         Step {
             id: "plugins",
             title: "Plugins",
-            status: if s.plugins.is_some() { Status::Review } else { Status::NotSetUp },
+            status: if plugins { Status::Review } else { Status::NotSetUp },
             body: link("/app/admin/plugins", "Manage plugins", "Plugins add tools from other services. Each plugin needs its own access."),
         },
         Step {
             id: "recording",
             title: "Recording",
-            status: Status::set(s.capture.is_some()),
+            status: Status::set(recording),
             body: link("/app/admin/recording", "Open Recording", "Staff record meetings, and this server makes the transcripts."),
         },
     ];
@@ -223,7 +240,7 @@ async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<
     // One step is open: the one that the person used, or the first one with work to do.
     let open = open.or_else(|| steps.iter().find(|step| !step.status.complete()).map(|step| step.id));
     let list = |steps: &[Step]| -> String { steps.iter().map(|step| step.html(open == Some(step.id))).collect() };
-    let main = format!(
+    format!(
         "<h1>Get started with Linchpin</h1>{note}\
          <p role=\"status\">{done} of {} steps done</p>\
          <p class=\"muted\">Set up email before you add people, because each new person signs in with an emailed code. \
@@ -233,9 +250,18 @@ async fn render(s: &AppState, token: &str, user: &str, note: &str, open: Option<
         steps.len(),
         list(&steps),
         list(&optional)
-    );
-    let shell = Shell::new(s, read_firm_name(s).await).signed_in(token);
-    page(StatusCode::OK, "Get started", "/app/admin/onboarding", &shell, &main)
+    )
+}
+
+pub(super) fn sign_mockup(code_pending: bool, text: &str, target: &str) -> String {
+    let progress = Progress { firm: Status::Done, email: Status::Done, people: Status::Done, sharing: Status::Done };
+    let signing = Step {
+        id: "signing",
+        title: "Signing",
+        status: if code_pending { Status::Review } else { Status::NotSetUp },
+        body: link(target, "Open Signing", text),
+    };
+    checklist(progress, "sample-admin", (true, false, false), signing, "", Some("signing"))
 }
 
 #[derive(serde::Deserialize)]

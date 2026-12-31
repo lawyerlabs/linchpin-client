@@ -1980,6 +1980,15 @@ fn sign_section_html(
 /// Invitation form with a synthetic preview of the saved text. After a refusal,
 /// `typed` is what the admin typed and `error` is the reason; the preview still shows the saved text.
 fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
+    invitation_editor(read, typed, error, Button::main("Save invitation text"))
+}
+
+fn invitation_editor(
+    read: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
+    typed: Option<(&str, &str)>,
+    error: Option<&str>,
+    save: Button,
+) -> String {
     use crate::invite_template::{DEFAULT_MESSAGE, DEFAULT_SUBJECT, Fields, MESSAGE_MAX_CHARS, SUBJECT_MAX_CHARS, fill};
     let error_html = error.map_or(String::new(), |why| Message::bad(&html_escape(why)).id("invite-error").to_string());
     let aria = if error.is_some() { " aria-describedby=\"invite-error invite-fields\"" } else { " aria-describedby=\"invite-fields\"" };
@@ -2066,7 +2075,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
             ),
             ""
         ),
-        save_invitation_text = Button::main("Save invitation text").submit(),
+        save_invitation_text = save.submit(),
         reset_to_default = Button::quiet("Reset to default").submit()
     )
 }
