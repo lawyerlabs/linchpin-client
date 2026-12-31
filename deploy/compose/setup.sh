@@ -82,6 +82,14 @@ save() {
 
 CDPATH= cd -- "$(dirname -- "$0")"
 
+release=
+case $# in
+    0) [ ! -e release.json ] || stop 'For a signed bundle, run: sh setup.sh --signed RELEASE_NAME' ;;
+    2) [ "$1" = --signed ] && [ -n "$2" ] || stop 'Usage: sh setup.sh [--signed RELEASE_NAME]'
+       release=$2 ;;
+    *) stop 'Usage: sh setup.sh [--signed RELEASE_NAME]' ;;
+esac
+
 uid=$(id -u)
 [ "$uid" != 0 ] || stop 'Do not run this script as root or with "sudo". Run it as your own user: sh setup.sh
 If Docker refuses your user, see "Docker asks for permission" in the instructions.'
@@ -101,6 +109,21 @@ compose=$(docker compose version --short 2>/dev/null) || stop 'Docker Compose is
 printf '%s\n' "$compose" | awk -F '[^0-9]+' '
     { sub(/^[^0-9]*/, ""); if ($0 != "" && ($1 * 1000 + $2) * 1000 + $3 < 2024004) exit 1 }' ||
     stop "Docker Compose $compose is too old. Install version 2.24.4 or newer."
+
+if [ -n "$release" ]; then
+    [ "$(uname -s):$(uname -m)" = Linux:x86_64 ] || stop 'This bundle requires Linux x86-64.'
+    engine=$(docker version --format '{{.Server.Version}}')
+    case $engine in
+        [0-9][0-9].*) [ "${engine%%.*}" -ge 29 ] || stop 'The signed bundle requires Docker Engine 29 or newer.' ;;
+        *) stop 'The signed bundle requires Docker Engine 29 or newer.' ;;
+    esac
+    driver=$(docker info --format '{{range .DriverStatus}}{{if eq (index . 0) "driver-type"}}{{index . 1}}{{end}}{{end}}')
+    [ "$driver" = io.containerd.snapshotter.v1 ] || stop 'Enable the Docker containerd image store before installing.'
+    if env | grep -qE '^(COMPOSE_[A-Z_]+|LINCHPIN_[A-Z_]+|AUTH_HOST_PORT|APP_HOST_PORT|TS_HOSTNAME)='; then
+        stop 'Run signed setup without shell overrides for Linchpin or Compose. Set firm options in .env.'
+    fi
+    ./linchpin-stack show release.json || stop 'The release could not be verified.'
+fi
 
 # A variable of the terminal would replace the value in .env.
 unset RUN_UID RUN_GID SHARE_NETWORK
@@ -128,8 +151,16 @@ elif [ "$(setting RUN_UID)" != "$uid" ]; then
     save "RUN_UID=$uid" "RUN_GID=$(id -g)"
 fi
 
+if [ -n "$release" ]; then
+    ./linchpin-stack prepare . release.json --approve "$release"
+fi
 docker compose run --rm -e LINCHPIN_SETUP_SCRIPT=on init || stop 'Setup did not finish, and this script did not start Linchpin. Read the message above.
 Then run this script again: sh setup.sh'
 echo
-docker compose up -d || stop 'Setup is complete, but Linchpin did not start. Read the message above. Then run: docker compose up -d'
+if [ -n "$release" ]; then
+    ./linchpin-stack install . release.json --approve "$release"
+    ./linchpin-stack check .
+else
+    docker compose up -d || stop 'Setup is complete, but Linchpin did not start. Read the message above. Then run: docker compose up -d'
+fi
 printf '\n%s\n' 'Linchpin is started. If setup printed a sign-in link above, open it now.'
