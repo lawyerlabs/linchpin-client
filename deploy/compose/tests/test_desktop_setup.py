@@ -447,7 +447,7 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "APPS"):
+        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "DRAFT_STATE", "APPS"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
@@ -652,6 +652,35 @@ class ShareAndSignTests(unittest.TestCase):
         config["draft"]["manifest_file"] = "/instance/draft-package/manifest.json"
         (desktop_setup.PLUGINS / "plugins.json").write_text(json.dumps(config))
         self.assertEqual(self.plugins()["draft"]["manifest_file"], "/instance/app-packages/draft/manifest.json")
+
+    def test_draft_migration_keeps_credentials_and_refuses_incomplete_or_busy_state(self):
+        import fcntl
+        config = self.plugins()
+        config["draft"].update(manifest_file="/instance/draft-package/manifest.json",
+                               signature_file="/instance/draft-package/manifest.sig")
+        path = desktop_setup.PLUGINS / "plugins.json"
+        path.write_text(json.dumps(config))
+        state = desktop_setup.DRAFT_STATE
+        desktop_setup.check_draft_transition()
+        for name in ("drafts", "contents", "proceedings", "audit", "state"):
+            (state / name).mkdir()
+        (state / "lock").touch()
+        with self.assertRaises(SystemExit):
+            desktop_setup.check_draft_transition()
+        (state / "key").write_bytes(b"z" * 32)
+        (state / "key").chmod(0o600)
+        with (state / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(SystemExit, "Stop"):
+                desktop_setup.check_draft_transition()
+        self.assertEqual(json.loads(path.read_text()), config)
+        before = {f.name: f.read_bytes() for f in desktop_setup.DRAFT.iterdir()}
+        desktop_setup.check_draft_transition()
+        first = self.plugins()
+        desktop_setup.check_draft_transition()
+        self.assertEqual(first, self.plugins())
+        self.assertEqual(before, {f.name: f.read_bytes() for f in desktop_setup.DRAFT.iterdir()})
+        self.assertEqual((state / "key").read_bytes(), b"z" * 32)
 
     def test_the_vault_key_is_apart_from_the_plugin_data(self):
         self.assertTrue(self.plugins()["vault_key_file"].startswith("/instance/vault-key/"))
@@ -989,7 +1018,7 @@ class StepTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        for name in ("AUTH", "MAIL", "APP"):
+        for name in ("AUTH", "MAIL", "APP", "PLUGINS", "DRAFT_STATE"):
             folder = Path(directory.name) / name
             folder.mkdir()
             patch = mock.patch.object(desktop_setup, name, folder)

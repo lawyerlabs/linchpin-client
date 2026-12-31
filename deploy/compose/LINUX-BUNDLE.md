@@ -44,6 +44,19 @@ written under `backups/`. The installation state and any interrupted update are 
 If the tool reports an interrupted install or update, run `./linchpin-stack recover .` before
 letting staff use the stack.
 
+## Migrating a bundled Draft installation
+
+Use verified restore into a separate, clean schema 5 stack. Ordinary image updates refuse this topology change. Never replace the running stack's Compose files in place. Rehearse with synthetic data before release.
+
+1. While the old host is available, inventory enabled and disabled apps, identities, staff permissions and template publishers. Retain the signed Draft package for recovery even for an expired firm. Verify it with the new tool using `linchpin-stack app-show DOWNLOAD_FOLDER draft`. Keep it outside the stack. Check free space for the archive, restored state, image and rollback copy. Keep the original host intact.
+2. Fence staff traffic and stop the old stack with its own `linchpin-stack stop .`. Run `docker compose run --rm backup` there and verify the archive with the recovery key. Preserve other app data, signing materials and separately managed secrets using their own procedures. A core archive alone cannot move Finance or Time.
+3. In the new verified bundle use the same host identity and a separate Compose project. Prepare the signed release with `./linchpin-stack prepare . release.json --approve RELEASE_NAME`. Copy the encrypted archive into backups. Run `docker compose run --rm restore` and supply the key interactively. Confirm only after the original is stopped. A failed restore must finish before setup. Never run two copies of a Tailscale identity.
+4. Run `sh setup.sh --signed RELEASE_NAME` on the restored stack. Setup checks the existing Draft key, identity, credentials and lock before redirecting manifest discovery. Custom connections or paths need review. Never reset a key to clear a refusal.
+5. For a previously installed Draft, use `./linchpin-stack app-install . DOWNLOAD_FOLDER --approve "linchpin.draft VERSION"` with the exact title reviewed in step 1. This installs the service without granting staff access. Keep uninstalled data dormant. Compare prior approvals and grants, including disabled status, against the restored database. Never auto-approve a changed manifest.
+6. Run `./linchpin-stack check .`. Confirm document histories, proceedings, templates, audit, Word export and recovery access before opening traffic. A failure before cutover leaves the original archive intact. Stop and fence the replacement before restoring the original release and matching backup. Once writes resume, preserve the newest state and repair forward. Never overwrite it with the pre-migration archive.
+
+## Updating within a compatible stack
+
 Before updating, make and check a backup with the installed release to register the recipient
 and verify the recovery key. The update needs space in `backups/` for a verified encrypted
 archive and in the stack filesystem for a rollback copy. Keep the recovery key independently

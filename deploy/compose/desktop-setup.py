@@ -36,6 +36,7 @@ SHARE_STATE = Path("/instance/share-state")
 PLUGINS = Path("/instance/plugins")
 PLUGINS_STATE = Path("/instance/plugins-state")
 DRAFT = Path("/instance/draft")
+DRAFT_STATE = Path("/instance/draft-state")
 # A plugin backend reads the folder with its name, and its proxy the folder with "-tls". Both are parts of the
 # plugin configuration, so a backup has them. LegalX is optional: compose.legalx.yaml adds it to the stack.
 CANLII, LEGALX = "canlii", "legalx"
@@ -293,7 +294,58 @@ def confirm_new():
         sys.exit("Nothing was changed.")
 
 
+def check_draft_transition():
+    """Check restored identities before setup could mint replacements or change manifest paths."""
+    path = PLUGINS / "plugins.json"
+    current = json.loads(path.read_text()).get("draft") if path.exists() else None
+    if not current:
+        if any(DRAFT_STATE.iterdir()):
+            sys.exit("Draft data exists without its plugin settings. Restore them together.")
+        return
+    if current.get("manifest_file") == "/instance/app-packages/draft/manifest.json":
+        return
+    if (current.get("manifest_file"), current.get("signature_file")) != (
+            "/instance/draft-package/manifest.json", "/instance/draft-package/manifest.sig"):
+        sys.exit("Draft has custom manifest paths. Preserve the installation and review its configuration before migration.")
+    try:
+        config = json.loads((DRAFT / "draft.json").read_text())
+        ids = json.loads((SETUP / "deployment.json").read_text())
+        auth = (APP / "auth-installation-id").read_text().strip()
+        if (ids["draft_installation_id"] != config["product_installation_id"] or auth != config["auth_installation_id"]
+                or config["state_dir"] != "/instance/state" or config["listen"] != f"{LOOPBACK}:8785"
+                or config["plugins_origin"] != f"http://{LOOPBACK}:8784"
+                or config["auth_origin"] != AUTH_ORIGIN or config.get("template_assistant")):
+            sys.exit("Draft has different identities, storage or connections. Keep the original stopped and review before migration.")
+        for key in (PLUGINS / "draft-access.credential", DRAFT / "staff.credential", APP / "draft-staff.credential"):
+            if key.is_symlink() or not re.fullmatch(rb"[0-9a-f]{64}", key.read_bytes()):
+                sys.exit("Restore the original Draft credentials before migration.")
+        if (DRAFT / "draft-access.credential").read_bytes() != (PLUGINS / "draft-access.credential").read_bytes():
+            sys.exit("The restored Draft and Plugins credentials disagree.")
+        if not any(DRAFT_STATE.iterdir()):
+            return
+        if (DRAFT_STATE / "lock").is_symlink():
+            sys.exit("Invalid Draft state lock.")
+        with (DRAFT_STATE / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            key = DRAFT_STATE / "key"
+            if not key.is_file() or key.is_symlink() or key.stat().st_mode & 0o077 or key.stat().st_size not in (32, 33):
+                sys.exit("Restore the original Draft key with owner-only permissions.")
+            if key.stat().st_size == 33:
+                with key.open("rb") as raw:
+                    if raw.read(1) != b"\x02":
+                        sys.exit("The backup needs a different Draft reader.")
+            for name in ("drafts", "contents", "proceedings", "audit", "state"):
+                folder = DRAFT_STATE / name
+                if folder.is_symlink() or not folder.is_dir():
+                    sys.exit("The Draft restore is incomplete. Keep the original backup.")
+    except BlockingIOError:
+        sys.exit("Stop the legacy Draft service before migration.")
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("Cannot verify the restored Draft state and identities. No settings have changed.")
+
+
 def guide():
+    check_draft_transition()
     licence_keys()  # A wrong value stops setup here, before anything changes.
     confirm_new()
     auth_config = AUTH / "auth.json"
