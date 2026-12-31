@@ -145,17 +145,26 @@ export function mountRecorder(tool, shell) {
   }
   function failed(error) {
     if (closed || !busy) return;
-    const message = error?.name === 'NotAllowedError'
-      ? 'Microphone access was denied. Allow access in your browser and try again.'
-      : error?.name === 'NotFoundError'
+    const name = error?.name;
+    const message = name === 'NotAllowedError' || name === 'SecurityError'
+      ? 'Microphone access was denied or blocked. Allow microphone access for this site in your browser, then try again.'
+      : name === 'NotFoundError' || name === 'DevicesNotFoundError'
       ? 'No microphone was found. Connect a microphone, then try again.'
+      : name === 'NotReadableError' || name === 'TrackStartError'
+      ? 'Linchpin cannot use the microphone. Another app may be using it. Close that app or choose another microphone, then try again.'
+      : name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError'
+      ? 'This microphone does not support the needed recording settings. Choose another microphone, then try again.'
+      : name === 'AbortError'
+      ? 'The microphone stopped before recording could start. Check that it is connected, then try again.'
       : error?.status === 507
       ? 'Your storage for recordings is full. Delete recordings that you do not need, then try again.'
       : recording
-        ? 'Recording stopped, because Linchpin could not save more of it. Your recordings has the part that was saved.'
+        ? 'Recording stopped, because Linchpin could not save more of it. The part that was saved is in Your recordings.'
         : 'Recording could not start. Check your microphone and connection, then try again.';
     finish(message);
     shell.problem(message);
+    // Consent is the first step to try again, so leave keyboard focus there.
+    if (!closed) consent.focus();
   }
   // The firm's own text comes before the confirmation, so the person cannot confirm without it.
   const firmNotice = read('[data-firm-notice]');
@@ -288,6 +297,9 @@ export function mountTranscripts(page, wanted) {
   const lifecycle = new AbortController();
   let openRequest = 0;
   let closePreview;
+  let openId;
+  let openTrigger;
+  let detail;
   let known = [];
   let poll;
 
@@ -311,11 +323,22 @@ export function mountTranscripts(page, wanted) {
     node.append(icon(glyph));
     return node;
   }
+  function download(label, url, name) {
+    return button('soft-button', label, name, () => {
+      const link = element('a');
+      link.href = url;
+      link.download = '';
+      document.body.append(link);
+      link.click();
+      link.remove();
+    });
+  }
   const date = (item) => new Date(item.started_at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'});
   // The words carry the meaning. The icon and the colour repeat it.
   function stateLabel(item) {
     const words = state(item);
     const tone = item.status === 'failed' ? (item.transcript ? 'warn' : 'bad')
+      : item.waiting_for_model ? 'warn'
       : words === 'Ready' ? 'good' : /interrupted/i.test(words) ? 'warn' : 'info';
     const label = element('span');
     label.className = 'state';
@@ -347,7 +370,12 @@ export function mountTranscripts(page, wanted) {
       // A part arrives each minute, so a recording that is silent for longer has a problem.
       return Date.now() - new Date(item.updated_at) < 300000 ? 'Recording' : 'Interrupted. Not all of it may be saved.';
     }
-    if (item.status === 'transcribing') return 'Transcribing, ' + item.parts_done + ' of ' + item.parts + ' parts done';
+    if (item.status === 'transcribing') {
+      const progress = item.parts_done + ' of ' + item.parts + ' parts done';
+      return item.waiting_for_model
+        ? 'Waiting for the speech model, ' + progress
+        : 'Transcribing, ' + progress;
+    }
     if (item.status === 'failed') return item.transcript ? 'Part of the transcript is missing' : 'Transcription failed';
     return item.interrupted ? 'Ready. The recording was interrupted, so its end may be missing.' : 'Ready';
   }
@@ -356,6 +384,8 @@ export function mountTranscripts(page, wanted) {
       const response = await fetch(API + '/sessions/' + encodeURIComponent(id) + action, {method, cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(30000)});
       if (!response.ok) throw new Error(String(response.status));
       await showRecordings();
+      if (action === '/retry') status.textContent = 'Transcription started again.';
+      else if (action === '/finish') status.textContent = 'Recording saved.';
       return true;
     } catch (_) {
       status.textContent = 'The change was not made. Try again.';
@@ -374,12 +404,13 @@ export function mountTranscripts(page, wanted) {
     };
     const line = element('tr');
     line.setAttribute('role', 'row');
-    const name = cell('name', item.transcript ? '' : when);
+    const canOpen = item.status !== 'recording';
+    const name = cell('name', canOpen ? '' : when);
     name.scope = 'row';
-    if (item.transcript) {
+    if (canOpen) {
       const open = makeButton('link-button', when);
       open.dataset.open = item.id;
-      open.setAttribute('aria-label', 'Open, ' + when);
+      open.setAttribute('aria-label', when + ', open');
       open.addEventListener('click', () => showTranscript(item.id, open));
       name.append(open);
     }
@@ -391,8 +422,16 @@ export function mountTranscripts(page, wanted) {
     const actions = cell('actions');
     const buttons = element('div');
     buttons.className = 'row-actions';
-    if (item.status === 'failed' && item.parts) buttons.append(iconButton('retry', 'Try again', when, () => change(item.id, '/retry', 'POST')));
-    if (state(item).startsWith('Interrupted')) buttons.append(iconButton('save', 'Save what was recorded', when, () => change(item.id, '/finish', 'POST')));
+    if (item.status === 'failed' && item.parts) {
+      const retry = iconButton('retry', 'Try again', when, () => change(item.id, '/retry', 'POST'));
+      retry.dataset.rowId = item.id;
+      buttons.append(retry);
+    }
+    if (state(item).startsWith('Interrupted')) {
+      const save = iconButton('save', 'Save what was recorded', when, () => change(item.id, '/finish', 'POST'));
+      save.dataset.rowId = item.id;
+      buttons.append(save);
+    }
     if (state(item) !== 'Recording') buttons.append(bin(item, when, actions, listStatus));
     actions.append(buttons);
     line.append(name, cell('detail', length), status, actions);
@@ -411,10 +450,17 @@ export function mountTranscripts(page, wanted) {
     if (lifecycle.signal.aborted) return;
     const next = JSON.stringify(items.map((item) => [item.id, state(item), item.transcript, item.duration_ms]));
     if (next !== shown) {
-      const focused = list.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
+      const focused = list.contains(document.activeElement) ? document.activeElement : null;
+      const focusedLabel = focused?.getAttribute('aria-label');
+      const focusedRow = focused?.dataset?.rowId;
       list.tBodies[0].replaceChildren(...items.map(row));
-      if (focused) [...list.querySelectorAll('button')].find((node) => node.getAttribute('aria-label') === focused)?.focus();
+      const restored = focusedLabel ? [...list.querySelectorAll('button')].find((node) => node.getAttribute('aria-label') === focusedLabel) : undefined;
+      if (restored) restored.focus();
+      // Try again and Save remove their own button: fall back to the row's Open control.
+      else if (focusedRow) list.querySelector(`[data-open="${focusedRow}"]`)?.focus();
       shown = next;
+      // An open detail must not keep showing a stale wait after the list moves on.
+      if (!preview.hidden && openId) refreshDetail(openId);
     }
     known = items;
     list.parentElement.hidden = !items.length;
@@ -432,10 +478,19 @@ export function mountTranscripts(page, wanted) {
   }
 
   async function showTranscript(id, trigger) {
+    openId = id;
+    openTrigger = trigger;
     const request = ++openRequest;
     const session = '/sessions/' + encodeURIComponent(id);
     try {
-      const [{transcript}, segments] = await Promise.all([json(session + '/transcript'), json(session + '/audio')]);
+      const transcriptRequest = json(session + '/transcript').then(
+        ({transcript}) => transcript,
+        (error) => {
+          if (error?.status === 400 || error?.status === 404) return null;
+          throw error;
+        },
+      );
+      const [transcript, segments] = await Promise.all([transcriptRequest, json(session + '/audio')]);
       if (request !== openRequest || !page.isConnected) return;
       if (closePreview) closePreview(false);
       const item = known.find((one) => one.id === id);
@@ -451,7 +506,6 @@ export function mountTranscripts(page, wanted) {
       close.append(icon('back'), 'Recordings');
       const body = element('div');
       body.className = 'product-preview-content';
-      const words = transcript.split(/\n{2,}/).map((text) => element('p', text));
       const audio = element('audio');
       audio.controls = true;
       audio.className = 'capture-playback';
@@ -480,8 +534,9 @@ export function mountTranscripts(page, wanted) {
       };
       segments.forEach(([, offset], index) => {
         const item = element('li');
-        const cue = makeButton('cue-button', timestamp(offset));
-        cue.setAttribute('aria-label', 'Play from ' + timestamp(offset));
+        const label = offset == null ? 'Part ' + (index + 1) : timestamp(offset);
+        const cue = makeButton('cue-button', label);
+        cue.setAttribute('aria-label', offset == null ? 'Play part ' + (index + 1) : 'Play from ' + timestamp(offset));
         cue.addEventListener('click', () => select(index, true));
         item.append(cue);
         offsets.append(item);
@@ -492,6 +547,10 @@ export function mountTranscripts(page, wanted) {
       audio.addEventListener('error', () => { if (audio.hasAttribute('src')) feedback.textContent = 'Audio is unavailable.'; });
       const actions = element('div');
       actions.className = 'product-actions';
+      const audioBtn = download('Download audio', API + session + '/audio/download', when);
+      const transcriptBtn = download('Download transcript', API + session + '/transcript/download', when);
+      if (segments.length) actions.append(audioBtn);
+      if (transcript !== null) actions.append(transcriptBtn);
       if (item) actions.append(bin(item, when, actions, feedback, () => closePreview?.(false)));
       bar.append(close, heading, actions);
       body.append(feedback);
@@ -501,10 +560,23 @@ export function mountTranscripts(page, wanted) {
       } else {
         body.append(element('p', 'Audio is unavailable or has expired.'));
       }
-      body.append(...words);
+      const wordsBox = element('div');
+      const fillWords = (text, current) => {
+        wordsBox.replaceChildren(...(text === null ? [element('p', current?.status === 'transcribing'
+          ? current.waiting_for_model
+            ? 'Waiting for the speech model. The transcript will appear here when it is ready.'
+            : 'Transcribing. The transcript will appear here when it is ready.'
+          : current?.status === 'failed'
+          ? 'Transcription failed for this recording.'
+          : 'No transcript is available for this recording.')] : text.split(/\n{2,}/).map((part) => element('p', part))));
+      };
+      fillWords(transcript, item);
+      body.append(wordsBox);
       preview.replaceChildren(bar, body);
+      preview.setAttribute('aria-label', transcript === null ? 'Recording' : 'Transcript');
       preview.hidden = false;
       listView.hidden = true;
+      detail = {id, session, audio, feedback, offsets, wordsBox, actions, audioBtn, transcriptBtn, select, segments, transcript, item, when, fillWords, key: JSON.stringify([transcript, segments, state(item), item?.waiting_for_model])};
       closePreview = (focus) => {
         audio.pause();
         audio.removeAttribute('src');
@@ -512,6 +584,9 @@ export function mountTranscripts(page, wanted) {
         preview.replaceChildren();
         preview.hidden = true;
         listView.hidden = false;
+        openId = undefined;
+        openTrigger = undefined;
+        detail = undefined;
         // The list can be newer than the button that opened the transcript.
         const row = [...list.querySelectorAll('[data-open]')].find((node) => node.dataset.open === id);
         if (focus) (trigger?.isConnected ? trigger : row || form.elements.phrase).focus();
@@ -523,12 +598,59 @@ export function mountTranscripts(page, wanted) {
       if (request === openRequest) searchStatus.textContent = 'Could not open the transcript.';
     }
   }
+  // Updates an open detail in place: the audio element and focus stay put.
+  async function refreshDetail(id) {
+    if (!detail || detail.id !== id || preview.hidden) return;
+    const current = detail;
+    const session = '/sessions/' + encodeURIComponent(id);
+    let transcript, segments;
+    try {
+      transcript = await json(session + '/transcript').then(({transcript}) => transcript, (error) => {
+        if (error?.status === 400 || error?.status === 404) return null;
+        throw error;
+      });
+      segments = await json(session + '/audio');
+    } catch (_) { return; }
+    if (detail !== current || preview.hidden) return;
+    const item = known.find((one) => one.id === id);
+    const key = JSON.stringify([transcript, segments, item ? state(item) : '', item?.waiting_for_model]);
+    if (key === current.key) return;
+    if (transcript !== current.transcript || JSON.stringify([item?.status, item?.waiting_for_model]) !== JSON.stringify([current.item?.status, current.item?.waiting_for_model])) {
+      current.fillWords(transcript, item);
+      if (transcript !== null && !current.actions.contains(current.transcriptBtn)) current.actions.append(current.transcriptBtn);
+      if (transcript === null) current.transcriptBtn.remove();
+      preview.setAttribute('aria-label', transcript === null ? 'Recording' : 'Transcript');
+    }
+    if (JSON.stringify(segments) !== JSON.stringify(current.segments)) {
+      current.offsets.replaceChildren();
+      segments.forEach(([, offset], index) => {
+        const entry = element('li');
+        const label = offset == null ? 'Part ' + (index + 1) : timestamp(offset);
+        const cue = makeButton('cue-button', label);
+        cue.setAttribute('aria-label', offset == null ? 'Play part ' + (index + 1) : 'Play from ' + timestamp(offset));
+        cue.addEventListener('click', () => current.select(index, true));
+        entry.append(cue);
+        current.offsets.append(entry);
+      });
+      if (segments.length && !current.actions.contains(current.audioBtn)) current.actions.append(current.audioBtn);
+      if (!segments.length) current.audioBtn.remove();
+    }
+    current.segments = segments;
+    current.transcript = transcript;
+    current.item = item;
+    current.key = key;
+    current.feedback.textContent = transcript === null
+      ? (item?.waiting_for_model ? 'Waiting for the speech model.' : 'The transcript is not ready yet.')
+      : 'The transcript is ready.';
+  }
+
   // Record and Search open this page with the recording to show.
   showRecordings().then((items) => {
     if (!wanted || lifecycle.signal.aborted) return;
     const item = items?.find(({id}) => id === wanted);
-    if (item && !item.transcript) {
-      listStatus.textContent = 'The transcript is not ready. This page updates by itself.';
+    if (!item) return;
+    if (item.status === 'recording') {
+      listStatus.textContent = 'The recording is still in progress. Open it from the list when it stops.';
       listStatus.focus();
     } else {
       showTranscript(wanted);

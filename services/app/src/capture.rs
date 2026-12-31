@@ -865,8 +865,8 @@ async fn download_transcript(Extension(s): Extension<CaptureSession>, Path(id): 
 }
 
 fn attachment(kind: &'static str, disposition: &'static str, body: axum::body::Body) -> axum::response::Response {
-    use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
-    ([(CONTENT_TYPE, kind), (CONTENT_DISPOSITION, disposition)], body).into_response()
+    use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+    ([(CONTENT_TYPE, kind), (CONTENT_DISPOSITION, disposition), (X_CONTENT_TYPE_OPTIONS, "nosniff")], body).into_response()
 }
 
 /// The ZIP writer runs on a blocking thread. Only a bounded number of writes can wait for the
@@ -1819,9 +1819,11 @@ mod tests {
         assert!(stop_and_transcribe(&store, "s1", "2026-12-21T00:01:00Z").is_some());
         assert_eq!(status(&store, "s1"), "done");
         let segments = store.playback_segments("s1").unwrap();
-        assert!(segments.len() == 2 && segments[1].1 > 900, "{segments:?}");
+        assert!(segments.len() == 2 && segments[0].1 == Some(0), "{segments:?}");
+        let offset = segments[1].1.expect("the earlier part was decoded");
+        assert!(offset > 900, "{segments:?}");
         let wav = store.read_chunk("s1", 1, "2026-12-21T00:01:01Z").unwrap().unwrap();
-        assert_eq!(wav_duration_ms(&wav), Some(segments[1].1));
+        assert_eq!(wav_duration_ms(&wav), Some(offset));
     }
 
     #[test]

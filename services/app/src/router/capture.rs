@@ -48,13 +48,14 @@ fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
         Some(Health::Unavailable(_)) => "Record is not available. Linchpin checks again each minute.",
     };
     let problem = s.capture.as_ref().filter(|capture| capture.problem().is_some()).map_or_else(String::new, |capture| {
+        let why = capture.problem().map(|why| format!("<p>{}</p>", html_escape(&why))).unwrap_or_default();
         let steps = if capture.can_open_recordings() {
             "<p>Linchpin cannot use the speech model. On the server, open the Linchpin folder and run <code>docker compose run --rm init</code>. When setup ends, select Try again.</p>"
         } else {
             "<p>Linchpin cannot open the recording folder. Check that the drive is connected and Linchpin can write to it. If the recording key is missing, ask the person who installed Linchpin to recover it from a backup. Then select Try again.</p>"
         };
         let button = Button::soft("Try again").submit();
-        Message::warn(&format!("{steps}<form method=\"post\" action=\"/app/admin/recording/retry\">{button}</form>")).to_string()
+        Message::warn(&format!("{why}{steps}<form method=\"post\" action=\"/app/admin/recording/retry\">{button}</form>")).to_string()
     });
     let form = if s.firm_settings.is_some() {
         format!(
@@ -113,7 +114,8 @@ async fn retry_model(State(s): State<AppState>, headers: HeaderMap) -> Response 
     }.focused().to_string();
     let notice = firm_notice(&s).await.ok().flatten().unwrap_or_default();
     let main = admin_recording_body(&s, &notice, &message);
-    page(StatusCode::OK, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &main)
+    let response = page(StatusCode::OK, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &main);
+    navigation(response, &headers, &session_tag(&token))
 }
 
 #[derive(serde::Deserialize)]
