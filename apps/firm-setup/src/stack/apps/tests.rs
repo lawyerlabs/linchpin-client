@@ -451,7 +451,7 @@ fn the_apps_stop_and_start_with_linchpin() {
     assert!(at("finance stop") < at("register stop") && at("register stop") < at("--profile * stop"));
     assert_eq!(fixture.stack.start_installed(), Ok(()));
     fixture.assert_apps(1);
-    // A release update does not touch the apps, and works while they run.
+    // A release update restarts the apps without changing their versions.
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
     assert_eq!(fixture.stack.check().map(drop), Ok(()));
     fs::remove_file(fixture.path("fake.app-finance")).unwrap();
@@ -679,6 +679,13 @@ fn draft_uses_the_retained_store_and_rolls_back_a_failed_upgrade() {
     assert_eq!(install(2), Err(Error::App), "{}", fixture.read("fake.log"));
     assert_eq!(fixture.read("data/draft-state/books"), "retained");
     assert_eq!(fixture.stack.apps().unwrap()[0].revision, 1);
+    fixture.write("fake.log", "");
+    fixture.write("fake.fail", "backup\n");
+    assert_eq!(fixture.update(2), Err(Error::Backup));
+    let log = fixture.read("fake.log");
+    let at = |step: &str| log.find(step).unwrap();
+    assert!(at("draft stop") < at("--profile * stop") && at("--profile * stop") < at("draft up"));
+    fixture.write("fake.fail", "");
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded), "{}", fixture.read("fake.log"));
     assert_eq!(fixture.stack.remove_app(PackageId::Draft), Ok(()));
     assert_eq!(fixture.read("data/draft-state/books"), "retained");

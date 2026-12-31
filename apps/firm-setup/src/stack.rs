@@ -424,8 +424,9 @@ impl Stack {
         };
         // Only a stopped service has data that is safe to copy. Keep an encrypted, independently
         // recoverable snapshot before making the local rollback copy or changing the release.
-        if self.stop_services(&previous).is_err() {
+        if self.stop_apps(&previous).is_err() || self.stop_services(&previous).is_err() {
             return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                self.start_apps(&previous)?;
                 Ok(Updated::NotStarted)
             } else {
                 Ok(Updated::ManualRecovery)
@@ -433,6 +434,7 @@ impl Stack {
         }
         if self.create_verified_backup(&previous).is_err() {
             return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                self.start_apps(&previous)?;
                 Err(Error::Backup)
             } else {
                 Ok(Updated::ManualRecovery)
@@ -472,6 +474,7 @@ impl Stack {
         // The next update also removes an old copy, so a failure here does not change the result.
         let _ = self.forget_copy();
         let _ = self.copy(DISCARD, &live, &image, Place::Release);
+        self.start_apps(if result == Updated::Succeeded { &candidate } else { &previous })?;
         Ok(result)
     }
 
