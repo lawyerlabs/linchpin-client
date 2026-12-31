@@ -448,7 +448,7 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "APPS"):
+        for name in ("AUTH", "MAIL", "APP", "APP_STATE", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "APPS"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
@@ -481,9 +481,9 @@ class ShareAndSignTests(unittest.TestCase):
     def app(self):
         return json.loads(self.app_config.read_text())
 
-    def sign(self, **environment):
+    def sign(self, share=True, **environment):
         with mock.patch.dict(desktop_setup.os.environ, environment), mock.patch("builtins.print") as shown:
-            desktop_setup.configure_hosted()
+            desktop_setup.configure_hosted(sign=share)
         return str(shown.mock_calls)
 
     def plugins(self, **environment):
@@ -749,7 +749,8 @@ class ShareAndSignTests(unittest.TestCase):
     def test_plugins_need_only_the_licensing_address(self):
         self.plugins()
         key = "A" * 43 + "="
-        self.sign(LINCHPIN_LICENCE_ORIGIN="https://licence.example.invalid", LINCHPIN_CATALOGUE_KEYS=f"c1:{key}")
+        self.sign(share=False, LINCHPIN_LICENCE_ORIGIN="https://licence.example.invalid", LINCHPIN_CATALOGUE_KEYS=f"c1:{key}")
+        self.enrol.assert_called_once()
         self.assertEqual(self.app()["licence"]["deployment_id"], desktop_setup.identifiers()["deployment_id"])
         self.assertEqual(self.app()["plugins"]["catalogue"],
                          {"url": "https://licence.example.invalid/v1/plugins/catalogue", "keys": {"c1": key}})
@@ -847,13 +848,39 @@ class ShareAndSignTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             desktop_setup.configure_share("other.example.ts.net")
 
-    def test_sign_stays_off_without_both_hosted_addresses(self):
+    def required(self):
+        return (desktop_setup.APP_STATE / "sign-registration-required").is_file()
+
+    def test_a_setup_with_no_addresses_prepares_sign_and_sends_nothing(self):
         desktop_setup.configure_share(self.HOST)
+        shown = self.sign()
+        self.sign()
+        self.enrol.assert_not_called()
+        app = self.app()
+        self.assertEqual(app["sign"]["firm_origin"], desktop_setup.SIGN_ORIGIN)
+        self.assertEqual(app["licence"]["origin"], desktop_setup.LICENCE_ORIGIN)
+        self.assertTrue(self.required())
+        self.assertIn("Admin > Signing", shown)
+        self.assertNotIn(app["licence"]["deployment_id"], shown)
+
+    def test_without_the_share_device_sign_stays_off(self):
         before = self.app()
-        self.assertIn("Sign is not set up", self.sign())
-        with self.assertRaises(SystemExit):
-            self.sign(LINCHPIN_SIGN_ORIGIN="https://sign.example.invalid")
+        with mock.patch("builtins.print") as shown:
+            desktop_setup.configure_hosted(sign=False)
+        self.assertIn("Sign is not set up", str(shown.mock_calls))
         self.assertEqual(self.app(), before)
+
+    def test_saved_addresses_stay_and_an_operators_firm_needs_no_registration(self):
+        desktop_setup.configure_share(self.HOST)
+        app = self.app()
+        app["sign"] = {**app["sign"], "firm_origin": "https://sign.example.invalid"}
+        app["licence"] = {"origin": "https://licence.example.invalid"}
+        self.app_config.write_text(json.dumps(app))
+        self.sign()
+        self.assertEqual(self.app()["sign"]["firm_origin"], "https://sign.example.invalid")
+        self.assertEqual(self.app()["licence"]["origin"], "https://licence.example.invalid")
+        self.assertFalse(self.required())
+        self.enrol.assert_not_called()
 
     def test_sign_stays_off_when_enrolment_fails(self):
         desktop_setup.configure_share(self.HOST)
@@ -876,7 +903,7 @@ class ShareAndSignTests(unittest.TestCase):
     def test_sign_uses_one_enrolled_secret_and_takes_mail_later(self):
         desktop_setup.configure_share(self.HOST)
         shown = self.sign(**self.HOSTED)
-        self.assertIn(self.app()["licence"]["deployment_id"], shown)
+        self.assertTrue(self.required())
         self.assertNotIn(self.enrol.call_args.args[2], shown)
         self.assertIn("cannot send invitations", shown)
         self.mail({"smtp": {"host": "smtp.example.invalid"}})

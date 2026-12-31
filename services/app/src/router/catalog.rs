@@ -331,6 +331,7 @@ fn shell() -> Shell {
 mod applications;
 mod chat;
 mod layout;
+mod sign_mockups;
 
 const SCREENS: [(&str, &str); 17] = [
     ("parts", "All parts"),
@@ -384,7 +385,7 @@ fn screen(name: &str) -> Option<Response> {
         "plugin" => ("/app/admin/plugins", super::plugins::example()),
         "personal-ai" => ("settings", super::assistant_plugin::personal_example()),
         "firm-ai" => ("/app/admin/ai", super::assistant_admin::catalogue_example()),
-        _ => return None,
+        _ => sign_mockups::screen(name)?,
     };
     // Without its module, the note that a page needs JavaScript would stay.
     let main = ["sign", "share", "convert"].iter().fold(main, |main, app| main.replace(&format!("id=\"{app}-needs-js\""), "hidden"));

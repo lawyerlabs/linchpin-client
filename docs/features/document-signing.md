@@ -1,6 +1,6 @@
 # Document signing
 
-Status: In development. Last updated 2026-12-26.
+Status: In development. Last updated 2026-12-31.
 
 ## What a customer can do
 
@@ -30,6 +30,17 @@ Status: In development. Last updated 2026-12-26.
   the firm's server. Staff download them from the Sign page and can delete a
   filed record. Each signer and the owner also receive a completed copy by
   email, and the owner is notified if a request is declined or expires.
+- **Get the signing record by email too.** The owner's copy, and the copy for
+  a colleague who sent the request, also carry the signing certificate and the
+  audit log. Signers get the signed PDF only, because the audit log names the
+  other signers and their email and network addresses. Files that do not fit
+  in one email are left out, and the email says to find them in Linchpin.
+- **Confirm the copy before the hosted service may erase its own.** After the
+  three files are saved on the firm's server, Linchpin reads the signed PDF
+  back and sends the service its fingerprint (SHA-256). If the service's copy
+  differs, Linchpin keeps its files, fetches them again and, if they still
+  differ, tells staff. Email does not start or stop this confirmation. While
+  firm mail is off, filing and confirmation wait.
 - **Send for a colleague.** A member an administrator has linked to a
   colleague can prepare and send requests owned by that colleague. The
   colleague stays the named sender.
@@ -57,6 +68,46 @@ Status: In development. Last updated 2026-12-26.
   no backup of filed records. The provider copy must not be deleted.
 - **Provider credentials stay on the server.** The firm's server relays the
   request. The browser never holds the signing provider's credentials.
+
+## Keep your own backups
+
+**Warning:** LawyerLabs cannot recover a signed document that your firm loses
+after the hosted service erases its copy. Back up your firm's server. An email
+is a second copy, not a backup.
+
+Erasure is **not live yet**. When it is switched on, the hosted service will
+erase its PDF after it accepts the firm's confirmation, and its signing record
+3 days later. The confirmation itself erases nothing.
+
+## The seal on signed PDFs
+
+*Draft wording. Not approved, and not yet shown in the product.*
+
+> Linchpin adds a seal to each signed PDF. The seal shows if the file is
+> changed later. It uses Linchpin's own certificate, so Adobe Reader may warn
+> that it cannot check the signature. Signers are identified only by the link
+> sent to their email. Linchpin does not check who they are. Do not use Sign
+> for wills, powers of attorney or other documents that the law excludes. You
+> decide whether an electronic signature suits each document.
+
+## Privacy
+
+*Placeholder. LawyerLabs has not approved privacy or terms wording.*
+
+> [PLACEHOLDER] To register for Sign, LawyerLabs receives the administrator's
+> email address, the installation's ID and the accepted terms version. To send
+> a document for signature, the signing service receives the PDF, the title and
+> message, each signer's name and email address, and an ID for the sender.
+> [PLACEHOLDER: retention periods. Erasure after filing is not live yet.]
+
+## If something goes wrong
+
+| What staff see | What to do |
+|---|---|
+| Sign's copy is not the same as the saved one | Keep the saved files. Download and check them, then contact Linchpin. Do not delete the record. |
+| The hosted copy is gone and Linchpin has no saved copy | Look in the completion emails and your backups. Contact Linchpin. |
+| The monthly limit is reached | Send again on the date shown. Requests already sent keep working. |
+| Sign is not ready | An administrator checks **Admin > Email**, then the Sign setup. |
 
 ## Records
 

@@ -268,6 +268,7 @@ pub struct SignState {
     pub drafts: Option<Arc<crate::sign_drafts::DraftStore>>,
     pub mail: Option<Arc<dyn linchpin_sendmail::MailTransport>>,
     pub records: Option<Arc<crate::sign_records::RecordStore>>,
+    pub registration: Option<Arc<crate::sign_registration::Registrar>>,
 }
 
 impl SignState {
@@ -275,6 +276,21 @@ impl SignState {
     pub(crate) fn mail_on(&self) -> Option<&dyn linchpin_sendmail::MailTransport> {
         self.mail.as_deref().filter(|mail| mail.is_on())
     }
+}
+
+async fn registration_state(s: &AppState, user: &str) -> crate::sign_registration::SignState {
+    use crate::sign_registration::SignState;
+    let Some(sign) = &s.sign else { return SignState::NotRegistered };
+    let mail_on = sign.mail_on().is_some();
+    let Some(registration) = sign.registration.clone() else {
+        return if mail_on { SignState::Ready { email: None, allowance: None, change: None } } else { SignState::EmailNeeded { email: None } };
+    };
+    let user = user.to_owned();
+    tokio::task::spawn_blocking(move || registration.state(&user, mail_on)).await.unwrap_or(SignState::Unavailable)
+}
+
+fn staff_sign_available(sign: &SignState) -> bool {
+    sign.registration.as_ref().is_none_or(|registration| registration.staff_may_use())
 }
 
 impl AppState {
@@ -715,16 +731,11 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Err(r) => return *r,
     };
     let shell = Shell::read(&s).await.signed_in(&token);
-    let response = match &s.sign {
-        None => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_UNAVAILABLE),
-        Some(_) => page(
-            StatusCode::OK,
-            "Sign",
-            "sign",
-            &shell,
-            &SIGN_WORKSPACE.replace("<!-- plugins -->", &plugin_pages::tools_entry(&shell, "sign", "Sign")),
-        ),
+    let main = match &s.sign {
+        Some(sign) if staff_sign_available(sign) => SIGN_WORKSPACE.replace("<!-- plugins -->", &plugin_pages::tools_entry(&shell, "sign", "Sign")),
+        _ => SIGN_UNAVAILABLE.to_owned(),
     };
+    let response = page(StatusCode::OK, "Sign", "sign", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
 
@@ -786,6 +797,9 @@ fn sign_front(s: &AppState, headers: &HeaderMap, post: bool) -> Result<(Arc<Sign
     }
     let Some(session) = session_cookie(headers) else { return Err(Box::new(api_error(StatusCode::UNAUTHORIZED, "signed_out"))) };
     let Some(sign) = s.sign.clone() else { return Err(Box::new(missing(&Shell::guest()))) };
+    if !staff_sign_available(&sign) {
+        return Err(Box::new(api_error(StatusCode::SERVICE_UNAVAILABLE, "sign_not_ready")));
+    }
     Ok((sign, session))
 }
 
@@ -1306,7 +1320,7 @@ async fn read_tls(s: &AppState) -> TlsStatus {
 }
 
 async fn read_destination(s: &AppState, headers: &HeaderMap) -> (DestinationStatus, Option<u64>) {
-    if s.sign.is_none() {
+    if s.sign.as_ref().is_none_or(|sign| !staff_sign_available(sign)) {
         (DestinationStatus::NotConfigured, None)
     } else {
         match sign::destination_view(s, headers).await {
@@ -1357,11 +1371,12 @@ async fn admin_section(s: AppState, headers: HeaderMap, current: &str, title: &s
 
 async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Response {
     // Gate first so denied sessions do not trigger page_state reads.
-    let (token, _) = match admin_gate(&s, &headers).await {
+    let (token, user) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await.signed_in(&token);
+    let (shell, _) = tokio::join!(Shell::read(&s), registration_state(&s, &user));
+    let shell = shell.signed_in(&token);
     let (destination, destination_checked_at) = read_destination(&s, &headers).await;
     let invite = read_firm_settings(&s).await;
     let body = sign_section_html(&s, &destination, destination_checked_at, &invite);

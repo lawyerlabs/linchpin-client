@@ -717,7 +717,12 @@ impl Workspace {
         self.reviewing.set(false);
         self.reviewed.set_hidden(true);
         self.busy(false);
-        self.page.say(status_message(code.as_deref().unwrap_or("outcome_unknown")));
+        if code.as_deref() == Some("allowance_exhausted") {
+            let renewal = result.as_ref().ok().and_then(|(_, value)| value.get("resets_at")?.as_i64()).map(local_time);
+            self.page.say(&crate::flow::allowance_message(renewal.as_deref()));
+        } else {
+            self.page.say(status_message(code.as_deref().unwrap_or("outcome_unknown")));
+        }
         let _ = self.check.focus();
     }
     async fn check_status(self: Rc<Self>) {
@@ -872,6 +877,14 @@ fn requested_draft() -> Option<String> {
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+/// A time in the reader's own time zone, such as "December 31, 2026 at 7:00 p.m.".
+fn local_time(seconds: i64) -> String {
+    let options = js_sys::Object::new();
+    for (name, value) in [("dateStyle", "long"), ("timeStyle", "short")] {
+        let _ = js_sys::Reflect::set(&options, &name.into(), &value.into());
+    }
+    js_sys::Date::new(&(seconds as f64 * 1000.0).into()).to_locale_string("en-CA", &options).into()
+}
 fn status_message(code: &str) -> &'static str {
     match code {
         "draft" | "not_sent" => "Not sent. Review the saved request before a deliberate Send.",
@@ -883,8 +896,9 @@ fn status_message(code: &str) -> &'static str {
         "expired" => "The signing link expired. This request is closed.",
         "cancelled" => "The signing request was cancelled. This request is closed.",
         "allowance_exhausted" => {
-            "Your firm has used its monthly Sign allowance. After it resets at midnight UTC on the first of the next month, save a fresh revision and review it before sending."
+            "Your firm has used its monthly Sign allowance. After it renews, save a fresh revision and review it before sending."
         }
+        "sending_suspended" => "Nothing was sent. Sign is not ready. Ask your administrator.",
         "rejected" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
         "sequential_unavailable" => "Sequential sending for multiple recipients is unavailable. Edit the request and save before review.",
         "plan_check_unavailable" => "The plan check did not finish. Nothing was sent. Review the request and try again.",

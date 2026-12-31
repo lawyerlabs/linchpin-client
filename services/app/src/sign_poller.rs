@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::{
-    firm_sign::{ArtifactKind, EnvelopeState, FirmError, FirmForward, Settled, SignerStatus},
+    firm_sign::{ArtifactKind, Confirmation, EnvelopeState, FirmError, FirmForward, Settled, SignerStatus},
     sign_drafts::{
         DraftStore, LedgerEntry, LedgerKind, LedgerOutcome, LedgerSlot, SendSnapshot, SignerProgress, SignerState, Submission, SubmissionOutcome,
         SubmissionStatus,
@@ -73,20 +73,79 @@ fn poll_submission(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, mail: 
             let records = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
             // A stop after the record was written leaves it complete, so it is not filed twice.
             let filed = if records.exists(id) { Ok(()) } else { file_record(&records, firm, id, &draft.owner, sub, &snapshot) };
-            if filed.and_then(|()| drafts.mark_filed(id, &draft.owner, &request_id).map_err(|_| ())).is_err() {
+            if filed == Err(NotFiled::Erased) {
+                let _ = drafts.record_hosted_erased(id, &draft.owner, &request_id);
+                return Err(());
+            }
+            if filed.and_then(|()| drafts.mark_filed(id, &draft.owner, &request_id).map_err(|_| NotFiled::Failed)).is_err() {
                 let _ = drafts.record_filing_failure(id, &draft.owner, &request_id);
                 return Err(());
             }
+            confirm_filing(drafts, firm, &records, id, &draft.owner, &request_id);
             send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
             Ok((0, 1))
         }
-        SubmissionStatus::Filed if sub.copies_pending => {
+        SubmissionStatus::Filed => {
             let records = crate::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(drafts));
-            send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
+            if sub.confirm_pending {
+                confirm_filing(drafts, firm, &records, id, &draft.owner, &request_id);
+            }
+            if sub.copies_pending {
+                send_completed_copies(drafts, mail, &records, id, &draft.owner, &snapshot)?;
+            }
             Ok((0, 0))
         }
         _ => Ok((0, 0)),
     }
+}
+
+const RECORD_FILES: [ArtifactKind; 3] = [ArtifactKind::Signed, ArtifactKind::Certificate, ArtifactKind::AuditLog];
+
+/// The service can erase its copy after this, so it is sent only when all three files read
+/// back from disk as they were filed. A service that cannot take the confirmation now, an
+/// earlier version included, gets it again on a later poll.
+fn confirm_filing(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, records: &RecordStore, id: &str, owner: &str, request_id: &str) {
+    let Ok(Some(meta)) = records.read_meta(id) else {
+        // A person deleted the record, or it cannot be read. Nothing is confirmed without it.
+        let _ = drafts.record_confirmation_failure(id, owner, request_id);
+        return;
+    };
+    let saved = |kind: ArtifactKind| {
+        let bytes = records.read_artifact(id, kind).ok()?;
+        let sha = crate::firm_sign::sha256_hex(&bytes);
+        (meta.artifact_sha256.get(kind.as_path()) == Some(&sha)).then_some(sha)
+    };
+    let damaged: Vec<ArtifactKind> = RECORD_FILES.into_iter().filter(|kind| saved(*kind).is_none()).collect();
+    let answer = match saved(ArtifactKind::Signed).filter(|_| damaged.is_empty()) {
+        Some(sha) => firm.confirm_filed(request_id, owner, &sha),
+        None => Ok(Confirmation::HashMismatch),
+    };
+    match answer {
+        Ok(Confirmation::Filed) => {
+            let _ = drafts.finish_confirmation(id, owner, request_id);
+        }
+        Ok(Confirmation::HashMismatch) => {
+            log::warn!("sign poller {id}: the saved files and the service's files do not agree");
+            // Fetch again. Only a damaged file is replaced, and only by the bytes that were filed.
+            for kind in if damaged.is_empty() { vec![ArtifactKind::Signed] } else { damaged } {
+                let Ok(Some(reply)) = firm.artifact(request_id, owner, kind) else { continue };
+                let sha = crate::firm_sign::sha256_hex(&reply.bytes);
+                if meta.artifact_sha256.get(kind.as_path()) == Some(&sha) && saved(kind).is_none() {
+                    let _ = records.write_artifact(id, kind, &reply.bytes);
+                }
+            }
+            let _ = drafts.record_confirmation_failure(id, owner, request_id);
+        }
+        Err(e) => log::debug!("sign poller {id}: filing not confirmed yet: {e:?}"),
+    }
+}
+
+/// Why a signed record was not filed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotFiled {
+    /// The service no longer has the documents.
+    Erased,
+    Failed,
 }
 
 fn poll_outcome_unknown(drafts: &Arc<DraftStore>, firm: &Arc<dyn FirmForward>, id: &str, owner: &str, request_id: &str, body_hash: [u8; 32]) {
@@ -276,19 +335,23 @@ fn file_record(
     owner: &str,
     sub: &Submission,
     snapshot: &SendSnapshot,
-) -> Result<(), ()> {
+) -> Result<(), NotFiled> {
     let request_id = sub.request_id.as_str();
     let mut hashes = HashMap::new();
     for kind in [ArtifactKind::Signed, ArtifactKind::Certificate, ArtifactKind::AuditLog] {
-        let reply = firm.artifact(request_id, owner, kind).map_err(|e| {
-            log::warn!("sign poller {id}: artifact {kind:?} failed: {e:?}");
-        })?;
+        let reply = firm
+            .artifact(request_id, owner, kind)
+            .map_err(|e| {
+                log::warn!("sign poller {id}: artifact {kind:?} failed: {e:?}");
+                NotFiled::Failed
+            })?
+            .ok_or(NotFiled::Erased)?;
         if crate::firm_sign::sha256_hex(&reply.bytes) != reply.sha256_hex {
             log::warn!("sign poller {id}: hash mismatch for {kind:?}, filing nothing");
-            return Err(());
+            return Err(NotFiled::Failed);
         }
         hashes.insert(kind.as_path().to_owned(), reply.sha256_hex.clone());
-        records.write_artifact(id, kind, &reply.bytes).map_err(|_| ())?;
+        records.write_artifact(id, kind, &reply.bytes).map_err(|_| NotFiled::Failed)?;
     }
     let signed_at = |slot: usize| sub.signer_progress.iter().find(|p| usize::from(p.slot) == slot).and_then(|p| p.signed_at);
     let meta = crate::sign_records::RecordMeta {
@@ -312,7 +375,7 @@ fn file_record(
             .collect(),
         artifact_sha256: hashes,
     };
-    records.write_meta(id, &meta).map_err(|_| ())
+    records.write_meta(id, &meta).map_err(|_| NotFiled::Failed)
 }
 
 /// Sends each completed copy that has no ledger entry. A copy with an entry is never sent
@@ -340,6 +403,11 @@ fn send_completed_copies(
             return Err(());
         }
     };
+    // A copy that cannot be read is not attached; the message then has the document only.
+    let certificate = records.read_artifact(id, ArtifactKind::Certificate).ok();
+    let audit_log = records.read_artifact(id, ArtifactKind::AuditLog).ok();
+    let signing_record =
+        certificate.as_deref().zip(audit_log.as_deref()).map(|(certificate, audit_log)| sign_mail::SigningRecord { certificate, audit_log });
     let mut all_tried = true;
     for target in snapshot.copy_targets() {
         if sub.completed_copy(target.slot).is_some() {
@@ -361,6 +429,7 @@ fn send_completed_copies(
                 owner_name: &snapshot.owner_name,
                 last_signed_at,
                 signed_pdf_bytes: Some(&signed_bytes),
+                record: signing_record.filter(|_| !matches!(target.slot, LedgerSlot::Index(_))),
             },
         );
         let _ = drafts.finish_ledger_entry(id, owner, request_id, LedgerKind::CompletedCopy, target.slot, map_outcome(outcome));
@@ -444,6 +513,11 @@ mod tests {
         extended: std::sync::Mutex<RecipientsExtended>,
         link_error: std::sync::Mutex<bool>,
         artifacts: std::sync::Mutex<std::collections::HashMap<ArtifactKind, (Vec<u8>, String)>>,
+        confirmed: std::sync::Mutex<Vec<String>>,
+        confirm_refused: std::sync::atomic::AtomicBool,
+        /// The service's signed file differs from what it gave.
+        mismatch: std::sync::atomic::AtomicBool,
+        erased: std::sync::atomic::AtomicBool,
     }
 
     impl FakeFirm {
@@ -452,6 +526,10 @@ mod tests {
                 extended: std::sync::Mutex::new(extended),
                 link_error: std::sync::Mutex::new(false),
                 artifacts: std::sync::Mutex::new(Default::default()),
+                confirmed: Default::default(),
+                confirm_refused: Default::default(),
+                mismatch: Default::default(),
+                erased: Default::default(),
             }
         }
         fn set(&self, extended: RecipientsExtended) {
@@ -482,13 +560,26 @@ mod tests {
         fn recipients_extended(&self, _id: &str, _user: &str) -> Result<RecipientsExtended, FirmError> {
             Ok(self.extended.lock().unwrap().clone())
         }
-        fn artifact(&self, _id: &str, _user: &str, kind: ArtifactKind) -> Result<ArtifactReply, FirmError> {
+        fn artifact(&self, _id: &str, _user: &str, kind: ArtifactKind) -> Result<Option<ArtifactReply>, FirmError> {
+            if self.erased.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
             self.artifacts
                 .lock()
                 .unwrap()
                 .get(&kind)
-                .map(|(bytes, sha)| ArtifactReply { bytes: bytes.clone(), sha256_hex: sha.clone() })
+                .map(|(bytes, sha)| Some(ArtifactReply { bytes: bytes.clone(), sha256_hex: sha.clone() }))
                 .ok_or(FirmError::Unknown)
+        }
+        fn confirm_filed(&self, id: &str, _user: &str, sha256: &str) -> Result<Confirmation, FirmError> {
+            if self.confirm_refused.load(Ordering::Relaxed) {
+                return Err(FirmError::Unknown);
+            }
+            if self.mismatch.load(Ordering::Relaxed) {
+                return Ok(Confirmation::HashMismatch);
+            }
+            self.confirmed.lock().unwrap().push(format!("{id} {sha256}"));
+            Ok(Confirmation::Filed)
         }
     }
 
@@ -704,6 +795,124 @@ mod tests {
         assert_eq!(recipients(&mail), EVERYONE);
         assert_eq!(lifecycle(&store, &id)["attention"], serde_json::Value::Null);
         assert!(store.active_submissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_filing_is_confirmed_once_and_again_until_the_service_takes_it() {
+        let store = test_store();
+        let dir = state_dir(&store);
+        let (_id, rid, firm) = completed(&store);
+        firm.confirm_refused.store(true, Ordering::Relaxed);
+        let mail = Arc::new(FakeMail::default());
+        assert_eq!(poll(&store, &firm, &mail).2, 1, "filing does not wait for the confirmation");
+        assert_eq!(recipients(&mail), EVERYONE);
+        drop(store);
+        let store = reopen(&dir);
+        assert_eq!(store.active_submissions().unwrap().len(), 1);
+        firm.confirm_refused.store(false, Ordering::Relaxed);
+        poll(&store, &firm, &mail);
+        poll(&store, &firm, &mail);
+        assert_eq!(*firm.confirmed.lock().unwrap(), [format!("{rid} {}", crate::firm_sign::sha256_hex(b"pdf"))]);
+        assert_eq!(recipients(&mail), EVERYONE, "a confirmation sends no mail");
+        assert!(store.active_submissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn nothing_is_confirmed_until_all_three_files_are_saved() {
+        let store = test_store();
+        let (id, _rid, firm) = completed(&store);
+        // The third file cannot be written: a folder has its name.
+        let blocked = store.records_dir().join(&id).join(ArtifactKind::AuditLog.filename());
+        std::fs::create_dir_all(&blocked).unwrap();
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert!(firm.confirmed.lock().unwrap().is_empty());
+        assert!(mail.sent.lock().unwrap().is_empty());
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(poll(&store, &firm, &mail).2, 1);
+        assert_eq!(firm.confirmed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_mismatch_keeps_the_saved_files_and_is_shown_until_the_service_agrees() {
+        let store = test_store();
+        let (id, _rid, firm) = completed(&store);
+        firm.mismatch.store(true, Ordering::Relaxed);
+        let mail = Arc::new(FakeMail::default());
+        for _ in 0..3 {
+            poll(&store, &firm, &mail);
+        }
+        assert_eq!(lifecycle(&store, &id)["attention"], "copy_differs");
+        let records = crate::sign_records::RecordStore::new(store.records_dir(), Arc::clone(&store));
+        assert_eq!(records.read_artifact(&id, ArtifactKind::Signed).unwrap(), b"pdf");
+        firm.mismatch.store(false, Ordering::Relaxed);
+        poll(&store, &firm, &mail);
+        assert_eq!(lifecycle(&store, &id)["attention"], serde_json::Value::Null);
+        assert!(store.active_submissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_damaged_saved_file_is_fetched_again_before_the_confirmation() {
+        let store = test_store();
+        let (id, _rid, firm) = completed(&store);
+        firm.confirm_refused.store(true, Ordering::Relaxed);
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        let records = crate::sign_records::RecordStore::new(store.records_dir(), Arc::clone(&store));
+        records.write_artifact(&id, ArtifactKind::Certificate, b"damaged").unwrap();
+        firm.confirm_refused.store(false, Ordering::Relaxed);
+        poll(&store, &firm, &mail);
+        assert!(firm.confirmed.lock().unwrap().is_empty(), "not with a damaged file");
+        assert_eq!(records.read_artifact(&id, ArtifactKind::Certificate).unwrap(), b"pdf");
+        poll(&store, &firm, &mail);
+        assert_eq!(firm.confirmed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn erased_documents_are_reported_when_this_server_has_no_copy() {
+        let store = test_store();
+        let (id, _rid, firm) = completed(&store);
+        firm.erased.store(true, Ordering::Relaxed);
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert_eq!(lifecycle(&store, &id)["attention"], "hosted_erased");
+        assert!(store.active_submissions().unwrap().is_empty(), "no later check can file them");
+    }
+
+    #[test]
+    fn erased_documents_do_not_matter_once_the_record_is_saved() {
+        let store = test_store();
+        let (id, rid, firm) = completed(&store);
+        filed_without_copies(&store, &id, &rid);
+        firm.erased.store(true, Ordering::Relaxed);
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        assert_eq!(recipients(&mail), EVERYONE);
+    }
+
+    #[test]
+    fn only_the_firms_own_people_get_the_signing_record() {
+        let store = test_store();
+        let (_id, _rid, firm) = completed(&store);
+        let mail = Arc::new(FakeMail::default());
+        poll(&store, &firm, &mail);
+        let sent = mail.sent.lock().unwrap();
+        assert_eq!(sent.len(), EVERYONE.len());
+        for (to, message) in sent.iter() {
+            let firm_person = matches!(to.as_str(), "owner@example.test" | "clerk@example.test");
+            assert!(message.contains("signed-document.pdf"), "{to}");
+            assert_eq!(message.contains("audit-log.pdf"), firm_person, "{to}");
+            assert_eq!(message.contains("signing-certificate.pdf"), firm_person, "{to}");
+        }
+    }
+
+    #[test]
+    fn a_refused_email_does_not_change_the_confirmation() {
+        let store = test_store();
+        let (_id, _rid, firm) = completed(&store);
+        let mail = Arc::new(FakeMail { refuse: Some("one@example.test"), ..Default::default() });
+        poll(&store, &firm, &mail);
+        assert_eq!(firm.confirmed.lock().unwrap().len(), 1);
     }
 
     #[test]

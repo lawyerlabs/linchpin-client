@@ -58,6 +58,10 @@ SHARE_SERVER = "/opt/linchpin/bin/share-server"
 # Tailscale passes connections for any port of the staff device to 127.0.0.1. Nothing may
 # listen there, so that Tailscale Serve, which names the device, is the only way in.
 LOOPBACK = "127.0.0.2"
+# Linchpin's hosted services. .env can name others, and a saved address stays. licensing.lawyerxlabs.com
+# stays live for the deployments that have it saved.
+LICENCE_ORIGIN = "https://licensing.linchpinpractice.com"
+SIGN_ORIGIN = "https://sign-api.linchpinpractice.com"
 # Record (Capture) turns speech into text on this computer. The app has no network for it, so setup downloads
 # the model, at a fixed revision. Each file has its size in bytes and its SHA-256.
 MODEL_ORIGIN = "https://huggingface.co"
@@ -952,55 +956,67 @@ def enrol(origin, deployment_id, secret):
 
 
 def configure_hosted(sign=True):
-    """Connect to Linchpin's hosted services, if .env names them: licensing for the plugins, and Sign."""
-    licence_origin, sign_origin = (os.environ.get(name, "").strip().rstrip("/")
-                                   for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
+    """Prepare the connection to Linchpin's hosted services, and send nothing to them.
+
+    Sign is ready for an administrator to register in the browser. Setup enrols this deployment
+    only when .env names the licensing service, which an operator does for the plugins."""
+    named_licence, named_sign = (os.environ.get(name, "").strip().rstrip("/")
+                                 for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
     path = app_settings()
     current = json.loads(path.read_text())
-    if not licence_origin and not sign_origin:
-        if "licence" not in current:
-            print("\nSign is not set up, and nobody can activate External Plugins or Draft.\n"
-                  "They need the addresses of Linchpin's hosted services. See\n"
-                  "https://github.com/lawyerlabs/linchpin-client/blob/main/deploy/compose/DESKTOP.md")
-        return
-    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin or licence_origin)):
-        sys.exit("LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env are https:// and a host name.\n"
-                 "Sign needs both. External Plugins and Draft need only the first.")
-    catalogue_keys = public_keys("LINCHPIN_CATALOGUE_KEYS", lambda key: base64.b64decode(key, validate=True))
-    saved = (current.get("licence", {}).get("origin"), current["sign"].get("firm_origin"))
-    if any(old and old != new for old, new in zip(saved, (licence_origin, sign_origin))):
+    saved_licence, saved_sign = current.get("licence", {}).get("origin"), current["sign"].get("firm_origin")
+    if any(old and new and old != new for old, new in ((saved_licence, named_licence), (saved_sign, named_sign))):
         # A request that Linchpin's services already hold stays with them. Send nothing to another address.
         sys.exit("Linchpin already uses other hosted addresses. Put the earlier values back in .env, or ask Linchpin.\n"
                  "Nothing was changed.")
+    if not sign and not named_licence:
+        if not saved_sign:
+            print("\nSign is not set up, because it needs the Share device. Run this command again to add both.")
+        return
+    licence_origin = named_licence or saved_licence or LICENCE_ORIGIN
+    sign_origin = saved_sign or named_sign or SIGN_ORIGIN
+    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin)):
+        sys.exit("LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env are https:// and a host name.")
+    catalogue_keys = public_keys("LINCHPIN_CATALOGUE_KEYS", lambda key: base64.b64decode(key, validate=True))
     ids = identifiers()
     secret_file = APP / "licence.credential"
     if not secret_file.is_file():
         write(secret_file, base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"="))
-    try:
-        enrol(licence_origin, ids["deployment_id"], secret_file.read_text())
-    except (OSError, http.client.HTTPException) as error:
-        reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else "no connection"
-        print(f"\nThe licensing service did not accept this deployment ({reason}).\n"
-              "Sign is not set up, and nobody can activate External Plugins or Draft.\n"
-              "The other parts work. To try again, run this command again.")
-        return
+    if named_licence:
+        try:
+            enrol(licence_origin, ids["deployment_id"], secret_file.read_text())
+        except (OSError, http.client.HTTPException) as error:
+            reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else "no connection"
+            print(f"\nThe licensing service did not accept this deployment ({reason}).\n"
+                  "Sign is not set up, and nobody can activate External Plugins or Draft.\n"
+                  "The other parts work. To try again, run this command again.")
+            return
     update_app(licence={"origin": licence_origin, "deployment_id": ids["deployment_id"],
                         "credential_file": "/instance/config/licence.credential"})
     current = json.loads(path.read_text())
-    if catalogue_keys:
+    # The plugin service reads the catalogue by itself, so only an operator's setting turns it on.
+    if catalogue_keys and named_licence:
         current["plugins"]["catalogue"] = {"url": f"{licence_origin}/v1/plugins/catalogue", "keys": catalogue_keys}
         write_json(path, current)
-    if not sign_origin or not sign:
+    if not sign:
         return
-    sign = {
+    if not saved_sign:
+        # The app asks an administrator to register before it calls either service. A deployment
+        # that already named the Sign service has no such file: an operator added that firm.
+        write(APP_STATE / "sign-registration-required", b"")
+    settings = {
         "firm_origin": sign_origin,
         "credential_file": credential(APP / "sign-staff.credential", "linchpin:sign:staff", ids["sign_installation_id"]),
         "installation_id": ids["sign_installation_id"],
         **current["sign"],
     }
-    write_json(path, {**current, "sign": sign})
-    print(f"\nSign is connected. Linchpin must add your firm before you can send. Give Linchpin this\n"
-          f"deployment ID. It is not a secret:\n  {ids['deployment_id']}")
+    write_json(path, {**current, "sign": settings})
+    if (APP_STATE / "sign-registration-required").is_file():
+        print("\nTo send documents for signature, an administrator registers the firm on Admin > Signing.\n"
+              "Until then, nothing is sent to Linchpin's services.")
+    else:
+        print(f"\nSign is connected. Linchpin must add your firm before you can send. Give Linchpin this\n"
+              f"deployment ID. It is not a secret:\n  {ids['deployment_id']}")
     if mail_setting() == "disabled":
         print("Sign cannot send invitations until you set up email. Run this command again to add it.")
 

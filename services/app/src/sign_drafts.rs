@@ -192,6 +192,12 @@ pub struct Submission {
     /// does not have it, so it never sends mail by itself.
     #[serde(default)]
     pub copies_pending: bool,
+    /// Filed, and the Sign service has not yet accepted that it can delete its copy.
+    #[serde(default)]
+    pub confirm_pending: bool,
+    /// Confirmations in a row that found a saved file damaged or different from the service's.
+    #[serde(default)]
+    pub confirm_failures: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -201,6 +207,10 @@ pub enum PollFault {
     RecipientsMismatch,
     /// Signed, but the record could not be filed several times in a row.
     FilingFailed,
+    /// Signed, but the service erased the documents before this server had them all.
+    HostedErased,
+    /// Filed, but the saved signed file and the service's file differ several times in a row.
+    CopyDiffers,
 }
 
 /// One failed attempt can be a short outage; this many in a row is a fault.
@@ -577,6 +587,8 @@ impl DraftStore {
             fault: None,
             filing_failures: 0,
             copies_pending: false,
+            confirm_pending: false,
+            confirm_failures: 0,
         };
         draft.submission = Some(submission.clone());
         draft.saved_at = (self.clock)();
@@ -673,6 +685,30 @@ impl DraftStore {
     /// The background work has tried every completed copy that it can.
     pub fn finish_copies(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
         self.poll_result(id, owner, request_id, |sub| sub.copies_pending = false)
+    }
+
+    /// The Sign service accepted the filing confirmation.
+    pub fn finish_confirmation(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| {
+            sub.confirm_pending = false;
+            sub.confirm_failures = 0;
+            sub.fault = None;
+        })
+    }
+
+    /// A confirmation that could not be sent or was refused because the files do not agree.
+    pub fn record_confirmation_failure(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| {
+            sub.confirm_failures = sub.confirm_failures.saturating_add(1);
+            if sub.confirm_failures >= FILING_FAILURES_SHOWN {
+                sub.fault = Some(PollFault::CopyDiffers);
+            }
+        })
+    }
+
+    /// The service no longer has the documents, so no later check can file them.
+    pub fn record_hosted_erased(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| sub.fault = Some(PollFault::HostedErased))
     }
 
     fn poll_result(&self, id: &str, owner: &str, request_id: &str, f: impl FnOnce(&mut Submission)) -> Result<(), DraftError> {
@@ -809,12 +845,13 @@ impl DraftStore {
     }
 
     /// IDs with background work: OutcomeUnknown, Accepted, InProgress, Completed, or Filed
-    /// with completed copies still to send.
+    /// with completed copies still to send or a filing still to confirm.
     pub fn active_submissions(&self) -> Result<Vec<String>, DraftError> {
         let active = |d: &&DraftSummary| {
             d.submission.as_ref().is_some_and(|s| match s.status {
-                SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed => true,
-                SubmissionStatus::Filed => s.copies_pending,
+                SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress => true,
+                SubmissionStatus::Completed => s.fault != Some(PollFault::HostedErased),
+                SubmissionStatus::Filed => s.copies_pending || s.confirm_pending,
                 _ => false,
             })
         };
@@ -843,6 +880,7 @@ impl DraftStore {
             submission.fault = None;
             submission.filing_failures = 0;
             submission.copies_pending = true;
+            submission.confirm_pending = true;
         }
         if closed {
             submission.closed_at = Some((self.clock)());
@@ -1212,6 +1250,8 @@ mod tests {
                 fault: None,
                 filing_failures: 0,
                 copies_pending: false,
+                confirm_pending: false,
+                confirm_failures: 0,
             }),
             package: serde_json::json!({}),
             pdf: Zeroizing::new(Vec::new()),

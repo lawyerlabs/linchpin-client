@@ -1,8 +1,8 @@
 //! Poller behaviour with a stub hosted service and fake mail.
 
 use linchpin_app::firm_sign::{
-    ArtifactKind, ArtifactReply, Destination, EnvelopeState, FirmError, FirmForward, Recipient, RecipientExtended, RecipientsExtended, Request,
-    SignerStatus, SigningOrder,
+    ArtifactKind, ArtifactReply, Confirmation, Destination, EnvelopeState, FirmError, FirmForward, Recipient, RecipientExtended, RecipientsExtended,
+    Request, SignerStatus, SigningOrder,
 };
 use linchpin_app::sign_drafts::{DraftStore, LedgerOutcome, SendSnapshot, SignerState, SnapshotSigner, SubmissionOutcome};
 use linchpin_app::sign_poller::poll_once;
@@ -35,6 +35,9 @@ impl Stub {
 }
 
 impl FirmForward for Stub {
+    fn confirm_filed(&self, _id: &str, _u: &str, _sha256: &str) -> Result<Confirmation, FirmError> {
+        Ok(Confirmation::Filed)
+    }
     fn send(&self, _r: Request<'_>) -> Result<linchpin_app::share::Reply, FirmError> {
         Err(FirmError::Unknown)
     }
@@ -77,10 +80,10 @@ impl FirmForward for Stub {
         }
         Ok(reply)
     }
-    fn artifact(&self, _id: &str, _u: &str, kind: ArtifactKind) -> Result<ArtifactReply, FirmError> {
+    fn artifact(&self, _id: &str, _u: &str, kind: ArtifactKind) -> Result<Option<ArtifactReply>, FirmError> {
         let bytes = format!("synthetic-{kind:?}").into_bytes();
         let sha = if self.state.lock().unwrap().artifact_hash_ok { linchpin_app::firm_sign::sha256_hex(&bytes) } else { "0".repeat(64) };
-        Ok(ArtifactReply { bytes, sha256_hex: sha })
+        Ok(Some(ArtifactReply { bytes, sha256_hex: sha }))
     }
 }
 

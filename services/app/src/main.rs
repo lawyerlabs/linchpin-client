@@ -614,8 +614,12 @@ fn build_sign(
         SessionBridge::new(server.clone(), trust, credential()?, SignAdmission::AUDIENCE, issuer).map_err(|_| "cannot build Sign session bridge")?;
     let admission = SignAdmission::new(server.clone(), trust, credential()?, issuer.into(), installation_id.clone())
         .map_err(|_| "cannot build Sign admission client")?;
-    let firm_credential = load_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?;
-    let firm = firm_sign::FirmSign::new(origin, licence.deployment_id.clone(), Arc::new(firm_credential));
+    let firm_credential = Arc::new(load_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?);
+    let firm = firm_sign::FirmSign::new(origin, licence.deployment_id.clone(), Arc::clone(&firm_credential));
+    let hosted = linchpin_app::sign_registration::HostedHttp::new(&licence.origin, origin, licence.deployment_id.clone(), firm_credential)?;
+    // Desktop setup marks installs with built-in addresses, not the firms already connected by hand.
+    let required = sc.state_dir.join("sign-registration-required").try_exists().map_err(|_| "cannot read the Sign registration setting")?;
+    let registration = linchpin_app::sign_registration::Registrar::new(Arc::new(hosted), sc.state_dir.clone(), required);
     let files = ModuleFiles::load(&sc.module_dir, "sign").map_err(|_| "cannot load sign.module_dir")?;
     let drafts = Arc::new(linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?);
     let records = Arc::new(linchpin_app::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(&drafts)));
@@ -632,6 +636,7 @@ fn build_sign(
         drafts: Some(drafts),
         mail: mail.map(|mail| mail as Arc<dyn linchpin_sendmail::MailTransport>),
         records: Some(records),
+        registration: Some(Arc::new(registration)),
     }))
 }
 
