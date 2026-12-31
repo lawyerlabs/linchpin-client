@@ -172,38 +172,6 @@ fn main() -> ExitCode {
     serve()
 }
 
-fn spawn_sign_poller(
-    store: Arc<linchpin_app::sign_drafts::DraftStore>,
-    firm: Arc<dyn linchpin_app::firm_sign::FirmForward>,
-    mail: Arc<dyn linchpin_sendmail::MailTransport>,
-    restore_mail_paused: bool,
-) {
-    tokio::spawn(async move {
-        loop {
-            let secs = 90 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() % 60) as u64;
-            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-            let s = Arc::clone(&store);
-            let f = Arc::clone(&firm);
-            let m = Arc::clone(&mail);
-            match tokio::task::spawn_blocking(move || {
-                if restore_mail_paused {
-                    linchpin_app::sign_poller::poll_once_during_restore_pause(&s, &f)
-                } else {
-                    linchpin_app::sign_poller::poll_once(&s, &f, &m)
-                }
-            })
-            .await
-            {
-                Ok((checked, inv, fi, errors)) if errors > 0 => {
-                    log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
-                }
-                Ok((checked, inv, fi, _)) => log::info!("sign poller: checked={checked} inv={inv} filed={fi}"),
-                Err(e) => log::warn!("sign poller panicked: {e:?}"),
-            }
-        }
-    });
-}
-
 fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
@@ -246,6 +214,10 @@ fn serve() -> ExitCode {
     if !config.listen.ip().is_loopback() {
         return fail("listen address must be a loopback address");
     }
+    serve_config(config, restore_mail_paused)
+}
+
+fn serve_config(config: Config, restore_mail_paused: bool) -> ExitCode {
     let cred_bytes = match read_bounded(&config.service_credential_file, 256) {
         Ok(b) => b,
         Err(e) => return fail(&format!("cannot read service credential: {e}")),
@@ -459,8 +431,32 @@ fn serve() -> ExitCode {
                 }
             });
         }
-        if let (Some(store), Some(firm), Some(mail)) = (sign_drafts, sign_firm, sign_mail) {
-            spawn_sign_poller(store, firm, mail, restore_mail_paused);
+        if let (Some(store), Some(firm), Some(mail)) = (sign_drafts.clone(), sign_firm, sign_mail) {
+            tokio::spawn(async move {
+                loop {
+                    let secs =
+                        90 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() % 60) as u64;
+                    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                    let s = Arc::clone(&store);
+                    let f = Arc::clone(&firm);
+                    let m = Arc::clone(&mail);
+                    match tokio::task::spawn_blocking(move || {
+                        if restore_mail_paused {
+                            linchpin_app::sign_poller::poll_once_during_restore_pause(&s, &f)
+                        } else {
+                            linchpin_app::sign_poller::poll_once(&s, &f, &m)
+                        }
+                    })
+                    .await
+                    {
+                        Ok((checked, inv, fi, errors)) if errors > 0 => {
+                            log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
+                        }
+                        Ok((checked, inv, fi, _)) => log::info!("sign poller: checked={checked} inv={inv} filed={fi}"),
+                        Err(e) => log::warn!("sign poller panicked: {e:?}"),
+                    }
+                }
+            });
         }
         let app = router::routes_with_assistant_admin(
             state,
