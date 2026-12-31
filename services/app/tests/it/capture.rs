@@ -1,11 +1,15 @@
 use super::*;
 use axum::{Router, body::to_bytes, http::Method};
 use linchpin_app::{
-    capture::{Capture, Health},
+    capture::{Capture, Health, Problem},
     config::CaptureConfig,
     firm_settings::FirmSettingsStore,
 };
-use std::time::Duration;
+use std::{
+    io::Read as _,
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 struct StaffIdentities;
 
@@ -16,6 +20,26 @@ impl Exchange for StaffIdentities {
 
     fn exchange_identity(&self, token: Secret) -> AuthResult<(String, bool)> {
         Ok((if token.expose() == SESSION { "first" } else { "second" }.into(), false))
+    }
+}
+
+/// Three people: the owner, another staff member, and a firm administrator who is not the owner.
+struct RoleIdentities;
+
+impl Exchange for RoleIdentities {
+    fn exchange(&self, _token: Secret) -> AuthResult<()> {
+        Ok(())
+    }
+
+    fn exchange_identity(&self, token: Secret) -> AuthResult<(String, bool)> {
+        let token = token.expose();
+        if token == SESSION {
+            Ok(("first".into(), false))
+        } else if token == "b".repeat(64) {
+            Ok(("admin-second".into(), true))
+        } else {
+            Ok(("second".into(), false))
+        }
     }
 }
 
@@ -79,6 +103,19 @@ impl linchpin_stt::Transcriber for Synthetic {
     }
 }
 
+/// Stands in for a model that checks healthy at startup and then cannot be used.
+struct FailsAfterCheck(AtomicUsize);
+
+impl linchpin_stt::Transcriber for FailsAfterCheck {
+    fn transcribe(&self, chunks: &[Vec<u8>]) -> Result<String, linchpin_stt::TranscribeError> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            linchpin_stt::TestTranscriber.transcribe(chunks)
+        } else {
+            Err(linchpin_stt::TranscribeError("synthetic unavailable".into()))
+        }
+    }
+}
+
 /// Capture whose simulated model is ready.
 fn ready_capture(dir: &std::path::Path) -> Capture {
     let capture = Capture::with_transcriber(&dir.join("data"), Arc::new(Synthetic), Duration::from_millis(20)).unwrap();
@@ -98,6 +135,13 @@ pub(super) fn capture_state(dir: &std::path::Path) -> AppState {
     let mut state = make_staff_state();
     state.capture = Some(ready_capture(dir));
     state.bridge = Arc::new(StaffIdentities);
+    state
+}
+
+fn role_capture_state(dir: &std::path::Path) -> AppState {
+    let mut state = make_staff_state();
+    state.capture = Some(ready_capture(dir));
+    state.bridge = Arc::new(RoleIdentities);
     state
 }
 
@@ -239,7 +283,7 @@ async fn saved_recordings_stay_reachable_while_the_model_is_bad() {
     }
 
     let capture = Capture::open(CaptureConfig { data_dir: dir.path().join("data"), model_dir: dir.path().join("no-model") }).unwrap();
-    wait_until(&capture, |health| matches!(health, Health::Unavailable(why) if why.contains("model_dir")));
+    wait_until(&capture, |health| *health == Health::Unavailable(Problem::Model));
     let app = admin_app(capture);
     let part = format!("{SESSIONS}/{id}/chunks?seq=0&duration_ms=2");
     let upload = send(&app, Method::POST, &part, Some(SESSION), Some(&origin), None, synthetic_wav(64)).await;
@@ -247,6 +291,121 @@ async fn saved_recordings_stay_reachable_while_the_model_is_bad() {
     let page = app_page(&app, "/app/capture").await;
     let (main, _) = page.split_once("</main>").unwrap();
     assert!(main.contains("data-recordings") && !main.contains("data-open-tool=\"record\""));
+}
+
+/// Transcribes until a part holds the byte `!`, and then fails as a damaged backend does.
+#[derive(Default)]
+struct Breaks(std::sync::atomic::AtomicBool);
+
+const BACKEND_DETAIL: &str = "weights: /srv/private/model.safetensors: os error 5";
+const WORDS: &str = "words-of-the-meeting";
+
+impl linchpin_stt::Transcriber for Breaks {
+    fn transcribe(&self, chunks: &[Vec<u8>]) -> Result<String, linchpin_stt::TranscribeError> {
+        if chunks[0].last() == Some(&b'!') {
+            self.0.store(true, Ordering::SeqCst);
+        }
+        if self.0.load(Ordering::SeqCst) { Err(linchpin_stt::TranscribeError(BACKEND_DETAIL.into())) } else { Ok(WORDS.into()) }
+    }
+}
+
+/// The message of the administrator's page, without the rest of the page.
+async fn admin_message(capture: Capture) -> String {
+    let page = app_page(&admin_app(capture), "/app/admin/recording").await;
+    let (main, _) = page.split_once("</main>").unwrap();
+    main.split_once("<h1>Recording</h1>").unwrap().1.to_owned()
+}
+
+#[tokio::test]
+async fn the_admin_page_shows_plain_reasons_and_never_the_internal_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let unavailable = |root: &std::path::Path| {
+        let capture = Capture::open(CaptureConfig { data_dir: root.to_path_buf(), model_dir: root.join("no-model") }).unwrap();
+        wait_until(&capture, |health| matches!(health, Health::Unavailable(_)));
+        capture
+    };
+    let mut pages = Vec::new();
+
+    let crashed = dir.path().join("crashed");
+    linchpin_sealed_store::ensure_private_dir(&crashed).unwrap();
+    std::fs::write(crashed.join("model-check"), "99 -,-,-").unwrap();
+    pages.push((admin_message(unavailable(&crashed)).await, "stopped each time it checked the speech model"));
+
+    let trial = dir.path().join("trial");
+    std::fs::create_dir_all(trial.join("staff/another-person")).unwrap();
+    std::fs::write(trial.join("staff/another-person/capture.sqlite"), "").unwrap();
+    pages.push((admin_message(unavailable(&trial)).await, "trial recordings that are not encrypted"));
+
+    let file = dir.path().join("not-a-folder");
+    std::fs::write(&file, "").unwrap();
+    pages.push((admin_message(unavailable(&file)).await, "cannot use the recording folder"));
+
+    let keyless = dir.path().join("keyless");
+    std::fs::create_dir_all(keyless.join("staff/another-person/audio")).unwrap();
+    std::fs::write(keyless.join("staff/another-person/audio/sealed.bin"), "x").unwrap();
+    pages.push((admin_message(unavailable(&keyless)).await, "cannot use the recording key"));
+
+    // The model breaks after Record was ready.
+    let capture = Capture::with_transcriber(&dir.path().join("broken"), Arc::new(Breaks::default()), Duration::from_millis(20)).unwrap();
+    wait_until(&capture, |health| *health == Health::Ready);
+    let mut state = make_staff_state();
+    state.capture = Some(capture.clone());
+    state.bridge = Arc::new(StaffIdentities);
+    let mut wav = synthetic_wav(64);
+    *wav.last_mut().unwrap() = b'!';
+    store_part(&routes(state), SESSION, wav).await;
+    let mut message = String::new();
+    for _ in 0..3000 {
+        message = admin_message(capture.clone()).await;
+        if message.contains("Try again") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    pages.push((message, "cannot use the speech model"));
+
+    let root = dir.path().display().to_string();
+    for (page, reason) in pages {
+        assert!(page.contains(reason) && page.contains("Try again"), "{reason}: {page}");
+        for internal in [root.as_str(), "os error", "/srv/", "safetensors", "another-person", "capture.data_dir"] {
+            assert!(!page.contains(internal), "{reason} shows {internal}: {page}");
+        }
+    }
+}
+
+/// The server log is the only place for the internal error. It gets no recording content.
+#[tokio::test]
+async fn the_server_log_names_the_fault_without_recording_content() {
+    if let Some(root) = std::env::var_os("CAPTURE_LOG_FIXTURE") {
+        let capture = Capture::with_transcriber(std::path::Path::new(&root), Arc::new(Breaks::default()), Duration::from_millis(20)).unwrap();
+        wait_until(&capture, |health| *health == Health::Ready);
+        let mut state = make_staff_state();
+        state.capture = Some(capture.clone());
+        state.bridge = Arc::new(StaffIdentities);
+        let app = routes(state);
+        let good = store_part(&app, SESSION, synthetic_wav(64)).await;
+        assert_eq!(finished(&app, &good).await["transcript"], true);
+        let mut wav = synthetic_wav(64);
+        *wav.last_mut().unwrap() = b'!';
+        store_part(&app, SESSION, wav).await;
+        for _ in 0..3000 {
+            if admin_message(capture.clone()).await.contains("Try again") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "capture::the_server_log_names_the_fault_without_recording_content", "--nocapture"])
+        .env("CAPTURE_LOG_FIXTURE", dir.path().join("capture"))
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{log}");
+    assert!(log.contains(BACKEND_DETAIL), "{log}");
+    assert!(!log.contains(WORDS) && !log.contains("WAVEfmt"), "{log}");
 }
 
 async fn app_page(app: &Router, path: &str) -> String {
@@ -267,6 +426,29 @@ async fn finished(app: &Router, id: &str) -> serde_json::Value {
         tokio::time::sleep(std::time::Duration::from_millis(40)).await;
     }
     panic!("transcription did not end");
+}
+
+/// Stores one complete WAV part and stops it, leaving the worker to transcribe it.
+async fn store_wav(app: &Router, token: &str, data_len: usize) -> String {
+    store_part(app, token, synthetic_wav(data_len)).await
+}
+
+async fn store_part(app: &Router, token: &str, wav: Vec<u8>) -> String {
+    let origin = format!("https://{HOST}");
+    let created = send(app, Method::POST, &format!("{SESSIONS}?require_complete_upload=true"), Some(token), Some(&origin), None, vec![]).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let body: serde_json::Value = serde_json::from_slice(&to_bytes(created.into_body(), 4096).await.unwrap()).unwrap();
+    let id = body["id"].as_str().unwrap().to_owned();
+    let consent = format!("{SESSIONS}/{id}/consent");
+    assert_eq!(send(app, Method::POST, &consent, Some(token), Some(&origin), None, vec![]).await.status(), StatusCode::OK);
+    // Mono 16 kHz PCM16: one millisecond is 32 data bytes.
+    let part = format!("{SESSIONS}/{id}/chunks?seq=0&duration_ms={}", (wav.len() - 44) / 32);
+    assert_eq!(send(app, Method::POST, &part, Some(token), Some(&origin), None, wav).await.status(), StatusCode::CREATED);
+    let complete = format!("{SESSIONS}/{id}/uploads/complete?chunk_count=1");
+    assert_eq!(request(app, Method::POST, &complete, Some(token), Some(&origin)).await.status(), StatusCode::OK);
+    let stop = format!("{SESSIONS}/{id}/stop");
+    assert_eq!(request(app, Method::POST, &stop, Some(token), Some(&origin)).await.status(), StatusCode::ACCEPTED);
+    id
 }
 
 #[tokio::test]
@@ -446,6 +628,136 @@ async fn stored_wav_plays_and_seeks_only_for_its_staff() {
 }
 
 #[tokio::test]
+async fn failed_audio_plays_and_downloads_only_for_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = routes(role_capture_state(dir.path()));
+    let id = store_wav(&app, SESSION, 64).await;
+    let recording = finished(&app, &id).await;
+    assert_eq!(recording["status"], "failed");
+    assert_eq!(recording["transcript"], false);
+    assert_eq!(recording["waiting_for_model"], false);
+
+    let session = format!("{SESSIONS}/{id}");
+    let other = "a".repeat(64);
+    let admin = "b".repeat(64);
+
+    let audio = request(&app, Method::GET, &format!("{session}/audio"), Some(SESSION), None).await;
+    assert_eq!(audio.status(), StatusCode::OK);
+    let segments: Vec<(i64, Option<i64>)> = serde_json::from_slice(&to_bytes(audio.into_body(), 4096).await.unwrap()).unwrap();
+    assert_eq!(segments, vec![(0, Some(0))]);
+    for token in [other.as_str(), admin.as_str()] {
+        let audio = request(&app, Method::GET, &format!("{session}/audio"), Some(token), None).await;
+        assert_eq!(audio.status(), StatusCode::OK);
+        assert_eq!(to_bytes(audio.into_body(), 4096).await.unwrap(), "[]");
+    }
+
+    let download = request(&app, Method::GET, &format!("{session}/audio/download"), Some(SESSION), None).await;
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(download.headers()[header::CONTENT_TYPE], "application/zip");
+    assert_eq!(download.headers()[header::CONTENT_DISPOSITION], "attachment; filename=recording-audio.zip");
+    assert_eq!(download.headers()["X-Content-Type-Options"], "nosniff");
+    assert_eq!(download.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = to_bytes(download.into_body(), 64 * 1024).await.unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    assert_eq!(archive.len(), 1);
+    let mut stored = Vec::new();
+    {
+        let mut entry = archive.by_index(0).unwrap();
+        assert_eq!(entry.name().unwrap().as_ref(), "part-0001.wav");
+        entry.read_to_end(&mut stored).unwrap();
+    }
+    assert_eq!(stored, synthetic_wav(64));
+
+    for token in [other.as_str(), admin.as_str()] {
+        assert_eq!(request(&app, Method::GET, &format!("{session}/audio/download"), Some(token), None).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(request(&app, Method::GET, &format!("{session}/chunks/0"), Some(token), None).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(request(&app, Method::GET, &format!("{session}/transcript/download"), Some(token), None).await.status(), StatusCode::NOT_FOUND);
+    }
+    assert_eq!(request(&app, Method::GET, &format!("{session}/transcript"), Some(SESSION), None).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(request(&app, Method::GET, &format!("{session}/transcript/download"), Some(SESSION), None).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(request(&app, Method::GET, &format!("{session}/audio/download"), None, None).await.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn transcript_downloads_only_for_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = routes(role_capture_state(dir.path()));
+    let id = store_wav(&app, SESSION, 320).await;
+    let recording = finished(&app, &id).await;
+    assert_eq!(recording["status"], "done");
+    assert_eq!(recording["transcript"], true);
+
+    let session = format!("{SESSIONS}/{id}");
+    let other = "a".repeat(64);
+    let admin = "b".repeat(64);
+
+    let transcript = request(&app, Method::GET, &format!("{session}/transcript"), Some(SESSION), None).await;
+    assert_eq!(transcript.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(&to_bytes(transcript.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let text = body["transcript"].as_str().unwrap().to_owned();
+    assert!(!text.is_empty());
+
+    let download = request(&app, Method::GET, &format!("{session}/transcript/download"), Some(SESSION), None).await;
+    assert_eq!(download.status(), StatusCode::OK);
+    assert_eq!(download.headers()[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+    assert_eq!(download.headers()[header::CONTENT_DISPOSITION], "attachment; filename=recording-transcript.txt");
+    assert_eq!(download.headers()["X-Content-Type-Options"], "nosniff");
+    assert_eq!(download.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(&to_bytes(download.into_body(), 64 * 1024).await.unwrap()[..], text.as_bytes());
+
+    let audio = request(&app, Method::GET, &format!("{session}/audio/download"), Some(SESSION), None).await;
+    assert_eq!(audio.status(), StatusCode::OK);
+    let bytes = to_bytes(audio.into_body(), 64 * 1024).await.unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+    let mut stored = Vec::new();
+    archive.by_index(0).unwrap().read_to_end(&mut stored).unwrap();
+    assert_eq!(stored, synthetic_wav(320));
+
+    for token in [other.as_str(), admin.as_str()] {
+        assert_eq!(request(&app, Method::GET, &format!("{session}/transcript/download"), Some(token), None).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(request(&app, Method::GET, &format!("{session}/transcript"), Some(token), None).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(request(&app, Method::GET, &format!("{session}/audio/download"), Some(token), None).await.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+#[tokio::test]
+async fn waiting_for_the_model_is_staff_visible_and_has_download_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let capture =
+        Capture::with_transcriber(&dir.path().join("data"), Arc::new(FailsAfterCheck(AtomicUsize::new(0))), Duration::from_millis(20)).unwrap();
+    wait_until(&capture, |health| *health == Health::Ready);
+    let mut state = make_staff_state();
+    state.capture = Some(capture);
+    state.bridge = Arc::new(RoleIdentities);
+    let app = routes(state);
+    let id = store_wav(&app, SESSION, 320).await;
+
+    let mut waiting = false;
+    for _ in 0..3000 {
+        let list = request(&app, Method::GET, "/app/capture/api/recordings", Some(SESSION), None).await;
+        assert_eq!(list.status(), StatusCode::OK);
+        let list: Vec<serde_json::Value> = serde_json::from_slice(&to_bytes(list.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        if let Some(recording) = list.into_iter().find(|recording| recording["id"] == id)
+            && recording["waiting_for_model"] == true
+        {
+            assert_eq!(recording["status"], "transcribing");
+            assert_eq!(recording["transcript"], false);
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(waiting, "the part should wait for the speech model instead of failing");
+
+    let script = request(&app, Method::GET, "/app/capture/tool.js", Some(SESSION), None).await;
+    assert_eq!(script.status(), StatusCode::OK);
+    let script = String::from_utf8(to_bytes(script.into_body(), 256 * 1024).await.unwrap().to_vec()).unwrap();
+    for text in ["Waiting for the speech model", "Download audio", "Download transcript", "/audio/download", "/transcript/download"] {
+        assert!(script.contains(text), "the staff tool script should show {text}");
+    }
+}
+
+#[tokio::test]
 #[ignore = "requires local Chrome synthetic chunks and checked Candle model files"]
 async fn chrome_webm_stop_saves_searchable_candle_transcript() {
     let fixture_dir = std::path::PathBuf::from(std::env::var_os("CAPTURE_CHROME_FIXTURES").unwrap());
@@ -523,8 +835,8 @@ async fn chrome_webm_stop_saves_searchable_candle_transcript() {
 
     let playback = request(&app, Method::GET, &format!("{session}/audio"), Some(SESSION), None).await;
     assert_eq!(playback.status(), StatusCode::OK);
-    let playback: Vec<(i64, i64)> = serde_json::from_slice(&to_bytes(playback.into_body(), 4096).await.unwrap()).unwrap();
-    assert!(playback.len() == chunks.len() && playback[1].1 > 0, "{playback:?}");
+    let playback: Vec<(i64, Option<i64>)> = serde_json::from_slice(&to_bytes(playback.into_body(), 4096).await.unwrap()).unwrap();
+    assert!(playback.len() == chunks.len() && playback[1].1.is_some_and(|offset| offset > 0), "{playback:?}");
     let audio_path = format!("{session}/chunks/0");
     let range = send(&app, Method::GET, &audio_path, Some(SESSION), None, Some("bytes=0-43"), vec![]).await;
     assert_eq!(range.status(), StatusCode::PARTIAL_CONTENT);
