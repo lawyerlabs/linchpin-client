@@ -54,9 +54,11 @@ Use the exact source commit of the release-image workflow and a current GitHub C
 release-image workflow at that commit. It checks that the signed envelope contains those exact
 manifest bytes and that the tool accepts its signature.
 
-From the source checkout, after the owner signs the release manifest:
+From the source checkout, after the owner signs the release manifest, make the downloaded
+tool executable if the artifact download omitted its executable bit:
 
 ```sh
+chmod +x ./linchpin-stack
 python3 deploy/compose/make-release-bundle.py ./linchpin-stack manifest.json envelope.json \
   linchpin-v0.1.0-linux-x86_64.tar.gz &&
 sha256sum linchpin-v0.1.0-linux-x86_64.tar.gz > SHA256SUMS &&
