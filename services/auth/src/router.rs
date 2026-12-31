@@ -606,7 +606,7 @@ async fn account_notices(browser: &Browser, session: &crate::store::challenge::A
     notices
 }
 
-/// The first administrator's page. The token is in the URL fragment, which the
+/// Administrator passkey registration. The token is in the URL fragment, which the
 /// browser never sends; the script reads it, clears it from the address bar and
 /// posts it only when the button is used. The page is the same for every
 /// visitor and says nothing about whether a link exists.
@@ -628,9 +628,9 @@ async fn bootstrap_page(browser: &Browser) -> Response {
         " data-passkey=\"bootstrap\" data-redirect=\"/app/admin/onboarding\"",
     );
     let mut response = document(
-        "Set up the first administrator",
+        "Register an administrator passkey",
         &format!(
-            "<p>Create a passkey to sign in as the first administrator. This link works once and expires 15 minutes after it was made.</p>{warning}{form}"
+            "<p>Create a passkey to sign in as the administrator. This link works once and expires 15 minutes after it was made.</p>{warning}{form}"
         ),
     );
     set_cookie(&mut response, PREAUTH, &nonce, 1800);

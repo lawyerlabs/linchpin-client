@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server fresh-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server resume-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server serve --config FILE [--public-bind-override] [--admission]\n       auth-server check-config --config FILE\n       auth-server bootstrap-link --config FILE\n       auth-server installation init --data-dir DIR\n       auth-server admission credential --data-dir DIR --audience NAME --product-installation-id ID --out FILE\n       auth-server admission revoke --data-dir DIR --credential-id ID";
+const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server fresh-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server resume-init --data-dir DIR --admin-email EMAIL --admin-name NAME\n       auth-server serve --config FILE [--public-bind-override] [--admission]\n       auth-server check-config --config FILE\n       auth-server bootstrap-link --config FILE\n       auth-server recover-admin --config FILE\n       auth-server installation init --data-dir DIR\n       auth-server admission credential --data-dir DIR --audience NAME --product-installation-id ID --out FILE\n       auth-server admission revoke --data-dir DIR --credential-id ID";
 
 fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -26,7 +26,8 @@ fn main() -> ExitCode {
         Some("fresh-init") => bootstrap(&args[1..], true),
         Some("resume-init") => resume_init(&args[1..]),
         Some("serve") => serve(&args[1..]),
-        Some("bootstrap-link") => bootstrap_link(&args[1..]),
+        Some("bootstrap-link") => bootstrap_link(&args[1..], false),
+        Some("recover-admin") => bootstrap_link(&args[1..], true),
         Some("check-config") => check_config(&args[1..]),
         Some("installation") if args.get(1).and_then(|a| a.to_str()) == Some("init") => installation_init(&args[2..]),
         Some("admission") => match args.get(1).and_then(|a| a.to_str()) {
@@ -248,7 +249,7 @@ fn admission_revoke(args: &[std::ffi::OsString]) -> ExitCode {
 
 /// Prints a one-time sign-in link for the first administrator. The link is a
 /// credential: it goes to standard output only, and the advice to standard error.
-fn bootstrap_link(args: &[std::ffi::OsString]) -> ExitCode {
+fn bootstrap_link(args: &[std::ffi::OsString], recovery: bool) -> ExitCode {
     let Some(parsed) = flags(args, &["config"]) else { return usage_error() };
     let validated = match std::fs::read_to_string(flag(&parsed, "config"))
         .map_err(|_| "cannot read the configuration file".to_owned())
@@ -262,7 +263,7 @@ fn bootstrap_link(args: &[std::ffi::OsString]) -> ExitCode {
         return failure("the bootstrap link needs staff_bind_address in the configuration");
     }
     let token = match Store::open_existing(Path::new(&validated.config.data_directory), Arc::new(SystemClock))
-        .and_then(|mut store| store.create_bootstrap_link())
+        .and_then(|mut store| if recovery { store.create_host_recovery_link() } else { store.create_bootstrap_link() })
     {
         Ok(token) => token,
         Err(error) => return failure(&error.to_string()),
@@ -271,7 +272,7 @@ fn bootstrap_link(args: &[std::ffi::OsString]) -> ExitCode {
     if writeln!(out, "{}/bootstrap#{}", validated.config.server_address, token.as_str()).and_then(|()| out.flush()).is_err() {
         return failure("the link was made but output failed; run the command again");
     }
-    let _ = writeln!(std::io::stderr(), "This link signs in the first administrator. It works once, for 15 minutes. Do not share or log it.");
+    let _ = writeln!(std::io::stderr(), "This link registers an administrator passkey. It works once, for 15 minutes. Do not share or log it.");
     ExitCode::SUCCESS
 }
 

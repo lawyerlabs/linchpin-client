@@ -1,8 +1,8 @@
 //! One-time sign-in link for the first administrator (ADR 0012 amendment).
 //!
 //! The operator makes the link with a local command; no network route can. The
-//! link works only until any sign-in has completed, and it can only register a
-//! passkey for the administrator that setup created. The passkey, the spent
+//! bootstrap link works only until any sign-in has completed. Host recovery
+//! links instead target the sole active administrator. The passkey, the spent
 //! link, the session and the audit events commit in one transaction, so there
 //! is never a session without a passkey. Starting a ceremony spends nothing: a
 //! cancelled passkey prompt can be retried with the same link until it expires.
@@ -38,6 +38,38 @@ impl Store {
             params![id, user_id, tag, now + LINK_TTL, now],
         )?;
         audit(&tx, now, "bootstrap_link_created", "succeeded", None, Some(&user_id), Some("high"))?;
+        tx.commit()?;
+        Ok(token)
+    }
+
+    /// Local host authority replaces the sole active administrator's credentials.
+    /// Revocation, link issuance and the high severity audit event are atomic.
+    pub fn create_host_recovery_link(&mut self) -> Result<Zeroizing<String>, AuthError> {
+        let now = self.clock.now();
+        let key = Zeroizing::new(self.hmac_key.clone());
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let user_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM users WHERE active = 1 AND is_admin = 1 AND (SELECT COUNT(*) FROM users WHERE active = 1 AND is_admin = 1) = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(user_id) = user_id else { return Err(AuthError::RecoveryNotReady) };
+        let id = ids::random_id()?;
+        let token = Zeroizing::new(ids::random_token()?);
+        let tag = hmac_tag(&key, b"bootstrap-link", &id, &token)?;
+        tx.execute("UPDATE sessions SET revoked = 1 WHERE user_id = ?1 AND revoked = 0", params![user_id])?;
+        tx.execute("UPDATE passkeys SET revoked = 1 WHERE user_id = ?1 AND revoked = 0", params![user_id])?;
+        tx.execute("UPDATE login_transactions SET consumed = 1 WHERE user_id = ?1 AND consumed = 0", params![user_id])?;
+        tx.execute("UPDATE passkey_ceremonies SET consumed = 1 WHERE consumed = 0 AND (user_id = ?1 OR user_id IS NULL)", params![user_id])?;
+        tx.execute(
+            "UPDATE recovery_grants SET revoked = 1 WHERE (user_id = ?1 OR granted_by = ?1) AND consumed = 0 AND revoked = 0",
+            params![user_id],
+        )?;
+        tx.execute("UPDATE bootstrap_links SET revoked = 1 WHERE consumed = 0 AND revoked = 0", [])?;
+        tx.execute("INSERT INTO bootstrap_links (id, firm_id, user_id, token_tag, expires_at, consumed, revoked, created_at, host_recovery) VALUES (?1, 'firm', ?2, ?3, ?4, 0, 0, ?5, 1)", params![id, user_id, tag, now + LINK_TTL, now])?;
+        audit(&tx, now, "host_recovery_link_created", "succeeded", None, Some(&user_id), Some("high"))?;
         tx.commit()?;
         Ok(token)
     }
@@ -100,7 +132,15 @@ impl Store {
             return reject(tx, now);
         }
         tx.execute("UPDATE bootstrap_links SET consumed = 1 WHERE id = ?1", params![link.id])?;
-        audit(&tx, now, "bootstrap_link_used", "succeeded", Some(&link.user_id), Some(&link.user_id), Some("high"))?;
+        audit(
+            &tx,
+            now,
+            if link.host_recovery { "host_recovery_link_used" } else { "bootstrap_link_used" },
+            "succeeded",
+            Some(&link.user_id),
+            Some(&link.user_id),
+            Some("high"),
+        )?;
         let session = create_session(&tx, &key, &link.user_id, now)?;
         tx.commit()?;
         Ok(session)
@@ -121,6 +161,7 @@ struct Link {
     id: String,
     user_id: String,
     tag: Vec<u8>,
+    host_recovery: bool,
 }
 
 /// The administrator that setup created, only while they are an active
@@ -137,14 +178,17 @@ fn open_administrator(tx: &Transaction<'_>) -> Result<Option<String>, AuthError>
         .optional()?)
 }
 
-/// The one unspent, unexpired link, while first sign-in is still open.
+/// The unspent link, while its bootstrap or sole-administrator gate remains open.
 fn live_link(tx: &Transaction<'_>, now: i64) -> Result<Option<Link>, AuthError> {
-    let Some(user_id) = open_administrator(tx)? else { return Ok(None) };
     Ok(tx
         .query_row(
-            "SELECT id, user_id, token_tag FROM bootstrap_links WHERE user_id = ?1 AND consumed = 0 AND revoked = 0 AND expires_at > ?2",
-            params![user_id, now],
-            |row| Ok(Link { id: row.get(0)?, user_id: row.get(1)?, tag: row.get(2)? }),
+            "SELECT b.id, b.user_id, b.token_tag, b.host_recovery FROM bootstrap_links b JOIN users u ON u.id = b.user_id \
+         WHERE b.consumed = 0 AND b.revoked = 0 AND b.expires_at > ?1 AND u.active = 1 AND u.is_admin = 1 \
+         AND ((b.host_recovery = 1 AND (SELECT COUNT(*) FROM users WHERE active = 1 AND is_admin = 1) = 1) \
+         OR (b.host_recovery = 0 AND NOT EXISTS (SELECT 1 FROM sessions) AND EXISTS \
+         (SELECT 1 FROM audit_events a WHERE a.subject_id = u.id AND a.event = 'bootstrap'))) ",
+            params![now],
+            |row| Ok(Link { id: row.get(0)?, user_id: row.get(1)?, tag: row.get(2)?, host_recovery: row.get(3)? }),
         )
         .optional()?)
 }
