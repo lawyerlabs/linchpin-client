@@ -133,7 +133,7 @@ impl Flow {
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
-                "sending_suspended" => "not_sent",
+                "sending_suspended" | "owner_required" | "seal_acknowledgment_required" => "not_sent",
                 // The service accepted the request in each of these. The page unlocks nothing.
                 "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled" => "send_accepted",
                 "sequential_unavailable" | "plan_check_unavailable" => "draft",
@@ -164,7 +164,14 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
     } else {
         matches!(
             code,
-            "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable" | "plan_check_unavailable" | "sending_suspended"
+            "rejected"
+                | "allowance_exhausted"
+                | "outcome_unknown"
+                | "sequential_unavailable"
+                | "plan_check_unavailable"
+                | "sending_suspended"
+                | "owner_required"
+                | "seal_acknowledgment_required"
         )
     };
     valid.then_some(code)
