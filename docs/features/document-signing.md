@@ -82,14 +82,12 @@ The free plan has ten sends each month for the whole firm.
   differs, Linchpin keeps its files, fetches them again and, if they still
   differ, tells staff. Email does not start or stop this confirmation. While
   firm mail is off, filing and confirmation wait.
-- **Send for a colleague. This does not work in this build.** The design lets
-  a member an administrator has linked to a colleague prepare and send requests
-  owned by that colleague. Linchpin refuses that send, and no screen offers the
-  choice of colleague. The person who sends a request is named in it and gets
-  the staff copy.
+- **Send your own requests.** Each person sends their own requests, is named
+  as the sender and gets the staff copy.
 
 ## Limits
 
+- **Sending for a colleague is not part of 0.1.1.** It may be considered later.
 - **Browser sending needs setup.** Without the hosted signing service and firm
   mail, browser Send is refused with a clear error.
 - **Sequential signing needs a paid Sign plan.** A sequential request with

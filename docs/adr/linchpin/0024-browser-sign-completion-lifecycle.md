@@ -35,9 +35,11 @@ amendment of this date that differ.
 - A message over 16 MiB after encoding marks delivery incomplete, and staff must
   follow up. **Not in code:** the app leaves files out, says so in the message
   and records the copy as sent.
-- **Conflict, open:** decision 4 (a linked member sends for a colleague) does
-  not work in code. The app refuses a submission whose owner is not the
-  signed-in user (`crates/auth-client/src/admission.rs`).
+- **Decision 4 is deferred. It is not part of 0.1.1.** The text of decision 4
+  stays below as a record. Auth has the member-link rule
+  (`services/auth/src/store/admission.rs`). The app refuses a submission whose
+  owner is not the signed-in user (`crates/auth-client/src/admission.rs`). So
+  each person sends their own requests, and the sender is also the owner.
 
 Builds on [ADR 0015](0015-firm-container-stack.md) decision 4 and
 [ADR 0017](0017-sign-pwa-drafts-and-recovery-ids.md). Keeps
