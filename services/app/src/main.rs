@@ -15,6 +15,8 @@ use linchpin_app::{
 };
 use linchpin_auth_client::members::MembersClient;
 use linchpin_auth_client::{Secret, Server, Trust, admission::PlanProduct, session_bridge::SessionBridge};
+use linchpin_sealed_store::RecoveryGuard;
+use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -172,17 +174,24 @@ fn main() -> ExitCode {
     serve()
 }
 
+fn recovery_startup(args: &[OsString]) -> Result<(Option<RecoveryGuard>, &[OsString], bool), String> {
+    let (guard, args) = RecoveryGuard::for_args(args).map_err(|error| format!("cannot take the recovery guard: {error}"))?;
+    let mail_paused = guard
+        .as_ref()
+        .map(|guard| guard.marker_present("sign-mail-paused"))
+        .transpose()
+        .map_err(|error| format!("cannot check the Sign mail pause: {error}"))?
+        .unwrap_or(false);
+    Ok((guard, args, mail_paused))
+}
+
 fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let (recovery_guard, args) = match linchpin_sealed_store::RecoveryGuard::for_args(&args) {
-        Ok(guard_and_args) => guard_and_args,
-        Err(error) => return fail(&format!("cannot take the recovery guard: {error}")),
-    };
-    let restore_mail_paused = match recovery_guard.as_ref().map(|guard| guard.marker_present("sign-mail-paused")).transpose() {
-        Ok(paused) => paused.unwrap_or(false),
-        Err(error) => return fail(&format!("cannot check the Sign mail pause: {error}")),
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let (_recovery_guard, args, restore_mail_paused) = match recovery_startup(&args) {
+        Ok(startup) => startup,
+        Err(error) => return fail(&error),
     };
     let mut config_path: Option<PathBuf> = None;
     let mut i = 0;
