@@ -6,22 +6,31 @@ released or proven on a live signing service.
 ## Activation
 
 Sign sends documents to a signing service that LawyerLabs runs. A firm must
-activate it first.
+register before it can send.
 
-**This build has no registration screen.** A new installation cannot activate
-Sign in the browser yet. Its Sign page says that Sign is not available. A firm
-that LawyerLabs connected by hand before this version keeps working.
+**Registration is not open yet.** The page shows the form only when the approved
+terms and privacy statement are set on the server. Until then it says "Free Sign
+registration is not available yet."
 
-The decided design is this. The screen is not built, and no full test has run.
+1. Set up outgoing email on **Admin > Email**.
+2. Open **Admin > Signing**. Enter the administrator email address.
+3. Read the terms and privacy statement, and accept them. Select **Register for
+   free Sign**.
+4. LawyerLabs emails a six-digit code. Type it on the same page and select
+   **Confirm**.
 
-1. An administrator enters an email address on **Admin > Signing** and accepts
-   the terms.
-2. LawyerLabs emails a six-digit code.
-3. The administrator types the code in Linchpin. The code works once, for 15
-   minutes. After five wrong tries, a new code is needed.
+The code works once, for 15 minutes. The page shows how many tries are left.
+After five wrong tries, select **Send a new code**. Use **Change email** if the
+address is wrong. There is no activation link.
 
-There is no activation link and no web page. The firm also needs outgoing email
-(**Admin > Email**) before it can send.
+If **Admin > Signing** says that free Sign for the address is in use on another
+computer, it can offer **Move to this computer**. The other installation then
+cannot send new requests. Monthly use carries over.
+
+**Turn off free Sign** stops new requests at once. Requests already sent can
+still be signed, and signed records stay on the server.
+
+A firm that was connected before 0.1.1 keeps working without registration.
 
 ## Monthly send allowance
 
@@ -36,8 +45,8 @@ The free plan has ten sends each month for the whole firm.
 - A rejected request does not count. If the outcome of a send is unknown,
   Linchpin never sends it again by itself.
 - To send a signer's invitation or a completed copy again does not count.
-- At the limit, a new send is refused. Requests already sent keep working, and
-  saved records stay available.
+- At the limit, a new send is refused. **Admin > Signing** shows the renewal
+  date. Requests already sent keep working, and saved records stay available.
 - A paid Sign plan has no monthly limit.
 
 ## What a customer can do
@@ -48,6 +57,9 @@ The free plan has ten sends each month for the whole firm.
   Saved drafts are encrypted on the firm's server, and unsent drafts expire
   after 30 days. Send works only after the firm configures the hosted signing
   service and firm mail.
+- **Choose a PDF that Sign can send.** The largest file is 10 MiB. Sign refuses
+  a PDF with interactive form fields. Use a copy that shows the completed values
+  on the page and has no fields. Sign does not change your original.
 - **Confirm before anything goes out.** The sender must confirm the firm's
   configured destination. Recipient email addresses are checked before the
   request is sent. Nothing is sent until the sender chooses Send.
@@ -66,7 +78,8 @@ The free plan has ten sends each month for the whole firm.
 - **Keep the signed record on the firm's server.** When signing completes,
   the signed PDF, signing certificate page and audit log are stored encrypted
   on the firm's server. Staff download them from the Sign page and can delete a
-  filed record. The draft owner is notified if a request is declined or expires.
+  filed record. **Delete** asks first and cannot be undone. The draft owner is
+  notified if a request is declined or expires.
 - **Get completed copies by email.** Signers and the sender get separate
   messages, also when they use the same mailbox. Signers get the signed PDF
   only, because the audit log names the other signers and their email and
@@ -137,17 +150,24 @@ after the signing service erases its copy. Back up your firm's server. An email
 is a second copy, not a backup.
 
 The [guided setup backup](../../deploy/compose/DESKTOP.md#back-up-and-restore)
-has the filed records. **It does not have Sign drafts, or requests that are not
-filed yet.** A restored server does not file a request that was not filed when
-the backup was made.
+has Sign drafts, requests that are not filed yet, and filed records, with the
+key that opens them. It has only what was saved when the backup was made.
+
+A restore of a backup with Sign data pauses Sign mail. See
+[Sign mail after a restore](../../deploy/compose/DESKTOP.md#sign-mail-after-a-restore).
 
 ## The seal on signed PDFs
 
-Before a firm’s first send, Linchpin shows this notice.
+Before a firm’s first send, Linchpin shows this notice. The sender selects
+**I have read this** to continue.
 
 > Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.
 
-The signed-copy email includes a shorter version about the seal.
+The signed-copy email includes this shorter text.
+
+> Linchpin seals the signed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate.
+
+A PDF viewer can show a warning about a self-signed certificate.
 
 ## Privacy
 
@@ -172,6 +192,7 @@ section describes the design. It is not a privacy statement.
 | Sign's copy is not the same as the saved one | Keep the saved files. Download and check them, then contact Linchpin. Do not delete the record. |
 | The hosted copy is gone and Linchpin has no saved copy | Look in the completion emails and your backups. Contact Linchpin. |
 | The monthly limit is reached | Send again on the date shown. Requests already sent keep working. |
+| Linchpin refuses the PDF | Use a copy without interactive form fields, 10 MiB or smaller. |
 | Sign is not ready or not available | See [Troubleshooting](../troubleshooting.md#sign). |
 
 ## Records

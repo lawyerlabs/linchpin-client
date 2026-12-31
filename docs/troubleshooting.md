@@ -1,7 +1,8 @@
 # Troubleshooting
 
 Last updated 2026-12-31. This page is for Linchpin 0.1.1, which is not released.
-The steps come from the code. Most are not yet tried on a packaged install.
+The steps come from the code and automated tests. Most are not yet tried on a
+packaged install.
 
 Run server commands in the Linchpin folder.
 
@@ -19,6 +20,8 @@ credentials.
 | A recording stays on "Transcribing" | It can wait for the speech model. An administrator checks **Admin > Recording**. |
 | "Transcription failed" or "Part of the transcript is missing" | Select **Try again**. The audio is kept until it has a full transcript or you delete it. |
 | "Recording needs a secure connection." | Open Linchpin at its address that starts with `https://`. |
+| "This browser cannot record." | Use a current Chrome or Edge. |
+| "Linchpin cannot save right now and keeps trying." | Keep the tab open. If it says that you are signed out, sign in again in another tab. |
 | "No microphone was found." or "Microphone access was denied." | Connect a microphone, or allow access in the browser. Then try again. |
 | "Your storage for recordings is full." | Delete recordings that you do not need. |
 | "Interrupted. Not all of it may be saved." | Select **Save what was recorded**. |
@@ -33,9 +36,18 @@ Without internet access, put `config.json`, `tokenizer.json` and
 
 | What you see | What to do |
 |---|---|
-| "Sign is not available yet." | A new installation cannot activate Sign in this build. A firm that was connected before 0.1.1: contact Linchpin. |
+| "Free Sign registration is not available yet." | Registration is not open yet. |
+| "Sign is not ready. Ask your administrator." | An administrator opens **Admin > Signing** and finishes the step it shows. |
+| "Sign is not available yet. It is not set up on this server." | Set up the Share device, then run setup again. |
+| No code arrives | Check the address and the junk folder. Select **Send a new code**, or **Change email**. |
+| The code is refused or has expired | Select **Send a new code** and type the newest code. |
+| "Too many requests. Wait and try again." | Wait, then try again. |
+| "That address already has a Sign account." | Use a different address. |
+| "Free Sign for this address is in use on another computer." | Select **Move to this computer** if the page offers it. If not, contact Linchpin. |
+| "This PDF has interactive form fields." | Use a copy that shows the completed values on the page and has no fields. |
+| "This PDF is over 10 MiB" | Use a smaller file. |
 | Email is shown as not ready | Set up or test email on **Admin > Email**. |
-| "Your firm has used its monthly Sign allowance." | Send after the renewal date. Then save a fresh revision, review it and send. |
+| "Your firm has used its monthly Sign allowance." or "Your firm used its 10 signature requests this month." | Send after the renewal date. Then save a fresh revision, review it and send. |
 | Send outcome is unknown | **Do not send again.** Use **Check status**. |
 | "Nothing was sent. Sign is not ready." | Contact Linchpin. |
 | Everyone has signed, but the app could not file the documents | The app keeps trying. Do not send again. If this stays for more than one hour, tell your administrator. |
@@ -51,10 +63,16 @@ Without internet access, put `config.json`, `tokenizer.json` and
 | Message | What to do |
 |---|---|
 | "Linchpin is running. Stop it first" | Stop Linchpin, then run the command again. |
+| "Linchpin recovery or offline backup is running." | Wait for the backup or restore to finish. |
+| "A restore or a move of data did not finish." | Run that command again. |
+| "Linchpin could not verify that recovery is complete." | Run `docker compose logs guard-init` and give the result to your operator. |
+| Sign cannot send after a restore | Sign mail is paused. Do not change the mail settings. Follow [Sign mail after a restore](../deploy/compose/DESKTOP.md#sign-mail-after-a-restore). |
+| "sign.state_dir is not /instance/app-state" | The backup would miss Sign data. Restore the default folder in `data/app-config/app.json`, or ask your operator. |
 | "capture.data_dir is not /instance/app-state/capture" | The backup would miss the recordings. Restore the default folder in `data/app-config/app.json`, or ask your operator. |
 | "capture.key is missing" or "draft.key is missing" | Do not make a new key. Find the key in an earlier backup, or ask your operator. |
 | "this installation already has data" | Restore into a new folder with no data. A restore never replaces data. |
 | "not enough free disk space to restore" | Free the space that the message asks for. Nothing was changed. |
+| "This backup predates Sign recovery." | It can miss Sign drafts, requests and registration. Check them after the restore. |
 | "This backup is from before backups included Capture" | It has no recordings. After the restore, run `docker compose run --rm init` before you start Linchpin. |
 | The restore did not finish | Run the same command again. Do not run setup or start Linchpin first. |
 
