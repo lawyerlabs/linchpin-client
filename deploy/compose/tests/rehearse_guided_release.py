@@ -18,6 +18,7 @@ from rehearse_release import COMPOSE, bad, run
 
 class Guided(rehearse_release.Rehearsal):
     schema = 5
+    recovery_guard = True
     compose_dir = COMPOSE
     roles = tuple(role for role in rehearse_release.ROLES if role != "draft")
     services = ("app", "auth", "share", "plugins", "canlii")
