@@ -840,9 +840,12 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
     let unsent: Vec<String> = sub.unsent_copies().iter().map(|t| format!("{} <{}>", t.name, t.mailbox)).collect();
     // A stored fault says more than the age of the last check, so it comes first.
     let open = matches!(sub.status, SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed);
-    let fault = sub.fault.filter(|_| open).map(|f| match f {
+    // A problem with the hosted copy of a filed request still needs a person.
+    let fault = sub.fault.filter(|f| open || *f == crate::sign_drafts::PollFault::CopyDiffers).map(|f| match f {
         crate::sign_drafts::PollFault::RecipientsMismatch => "recipients_mismatch",
         crate::sign_drafts::PollFault::FilingFailed => "filing_failed",
+        crate::sign_drafts::PollFault::HostedErased => "hosted_erased",
+        crate::sign_drafts::PollFault::CopyDiffers => "copy_differs",
     });
     let attention = fault.or((!unsent.is_empty()).then_some("copy_not_sent")).or_else(|| {
         (matches!(sub.status, SubmissionStatus::InProgress | SubmissionStatus::Completed)
@@ -1053,6 +1056,15 @@ fn deliver_completed_copy(
     let records = record_store(a)?;
     let signed = records.read_artifact(id, firm_sign::ArtifactKind::Signed).map_err(record_error)?;
     let last_signed_at = records.read_meta(id).map_err(record_error)?.and_then(|meta| meta.last_signed_at());
+    // The firm's own people also get the signing record; a signer never does.
+    let (certificate, audit_log) = match slot {
+        crate::sign_drafts::LedgerSlot::Index(_) => (None, None),
+        _ => {
+            (records.read_artifact(id, firm_sign::ArtifactKind::Certificate).ok(), records.read_artifact(id, firm_sign::ArtifactKind::AuditLog).ok())
+        }
+    };
+    let signing_record =
+        certificate.as_deref().zip(audit_log.as_deref()).map(|(certificate, audit_log)| sign_mail::SigningRecord { certificate, audit_log });
     reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot)?;
     let outcome = sign_mail::send_completed_copy(
         mail,
@@ -1065,6 +1077,7 @@ fn deliver_completed_copy(
             owner_name: &snapshot.owner_name,
             last_signed_at,
             signed_pdf_bytes: Some(&signed),
+            record: signing_record,
         },
     );
     finish_resend(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot, outcome);
@@ -1360,6 +1373,8 @@ mod tests {
                 finished_at: None,
             }],
             closed_at: None,
+            confirm_pending: false,
+            confirm_failures: 0,
             snapshot: Some(SendSnapshot {
                 owner_name: "Owner".into(),
                 owner_mailbox: "owner@example.test".into(),

@@ -10,6 +10,19 @@ lists the known gaps.
 
 **Amended (2026-12-26):** The guided setup's backup includes the filed records and `draft.key`, which encrypts them. Drafts stay out. This changes the backup consequence below.
 
+**Amended (2026-12-31):** Two changes to decisions 5 to 7.
+
+- The completion email to the owner, and to a sender who acted for the owner,
+  also attaches the signing certificate and the audit log. Signers still get the
+  signed PDF only: the audit log holds the other signers' email and network
+  addresses. The size limit applies to the whole message.
+- After it saves all three files, the firm stack sends the hosted service the
+  SHA-256 of the signed PDF as read back from disk. The hosted service may then
+  erase its copy (not switched on yet), and its signing record 3 days later.
+  Email neither blocks nor starts the confirmation. This replaces "the provider
+  copy must not be deleted" under Consequences once erasure is on; the firm's
+  own backups are then the only other copy.
+
 Builds on [ADR 0015](0015-firm-container-stack.md) decision 4 and
 [ADR 0017](0017-sign-pwa-drafts-and-recovery-ids.md). Keeps
 [ADR 0003](0003-shared-signing-service.md) and

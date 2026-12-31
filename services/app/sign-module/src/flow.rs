@@ -224,6 +224,12 @@ fn attention_message(code: &str) -> &'static str {
         "filing_failed" => {
             "Everyone has signed, but the app could not file the signed documents. The app keeps trying. Do not send the request again. If this message stays for more than one hour, tell your administrator."
         }
+        "hosted_erased" => {
+            "Everyone has signed, but the signing service has already erased the documents and this server does not have all of them. The app cannot file them. Tell your administrator now, and give them the request title."
+        }
+        "copy_differs" => {
+            "The signed documents are filed here, but they do not match the files at the signing service. Keep the filed copy. Do not send the request again. Tell your administrator, and give them the request title."
+        }
         "copy_not_sent" => {
             "The signed documents are filed, but the app cannot confirm that each person got the signed copy by email. The app does not send these copies again. Ask each person listed below. If a person did not get it, download the signed document from Filed records and send it to them. For the owner, you can also use Send completed copy again. If you cannot do this, tell your administrator."
         }
@@ -354,7 +360,7 @@ mod tests {
             let value = serde_json::json!({"lifecycle": {"state": "completed", "signers": [], "attention": code}});
             lifecycle_text(&value).unwrap_or_default()
         };
-        let messages = ["recipients_mismatch", "filing_failed", "copy_not_sent", "hosted_unavailable"].map(|code| {
+        let messages = ["recipients_mismatch", "filing_failed", "copy_not_sent", "hosted_unavailable", "hosted_erased", "copy_differs"].map(|code| {
             let message = text(code);
             assert!(!message.contains(code) && message.contains("administrator"), "{message}");
             message

@@ -172,6 +172,13 @@ pub struct ArtifactReply {
     pub sha256_hex: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Confirmation {
+    Filed,
+    /// The service's signed file differs from the saved one. It recorded and erased nothing.
+    HashMismatch,
+}
+
 /// Testable boundary for the hosted firm signing service.
 pub trait FirmForward: Send + Sync + 'static {
     fn send(&self, request: Request<'_>) -> Result<Reply, FirmError>;
@@ -180,8 +187,12 @@ pub trait FirmForward: Send + Sync + 'static {
     fn recipient_link(&self, id: &str, user: &str, recipient: u64) -> Result<zeroize::Zeroizing<String>, FirmError>;
     /// Full recipient list with envelope state and signer status. Poller only.
     fn recipients_extended(&self, id: &str, user: &str) -> Result<RecipientsExtended, FirmError>;
-    /// Download one artifact; returns bytes and hex SHA-256 from the header.
-    fn artifact(&self, id: &str, user: &str, kind: ArtifactKind) -> Result<ArtifactReply, FirmError>;
+    /// Download one artifact; returns bytes and hex SHA-256 from the header. `None` when the
+    /// service has erased it.
+    fn artifact(&self, id: &str, user: &str, kind: ArtifactKind) -> Result<Option<ArtifactReply>, FirmError>;
+    /// Tells the service that the whole signed record is saved, with the hash of the saved signed
+    /// PDF. The service can then erase its copy. An error leaves it to be sent again. Poller only.
+    fn confirm_filed(&self, id: &str, user: &str, sha256: &str) -> Result<Confirmation, FirmError>;
 }
 
 /// Firm transport: one origin, one deployment, one firm credential.
@@ -206,6 +217,23 @@ impl FirmSign {
             .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .build();
         Self { agent: config.into(), origin: origin.trim_end_matches('/').to_owned(), deployment_id, credential }
+    }
+
+    /// An authenticated POST of a small JSON body.
+    fn post_json(&self, path: &str, user: &str, body: &[u8]) -> Result<Reply, FirmError> {
+        if !valid_hex32(user) {
+            return Err(FirmError::Invalid);
+        }
+        let auth = zeroize::Zeroizing::new(format!("Bearer {}", self.credential.b64()));
+        read(
+            self.agent
+                .post(format!("{}{path}", self.origin))
+                .header("authorization", auth.as_str())
+                .header("x-linchpin-deployment", &self.deployment_id)
+                .header("x-linchpin-user", user)
+                .header("content-type", "application/json")
+                .send(body),
+        )
     }
 
     /// Sends one request. Validates every input before the network is touched.
@@ -340,16 +368,43 @@ impl FirmForward for FirmSign {
         decode_status(self.get(&format!("/v1/submissions/{id}/recipients"), user)?)
     }
 
-    fn artifact(&self, id: &str, user: &str, kind: ArtifactKind) -> Result<ArtifactReply, FirmError> {
+    fn artifact(&self, id: &str, user: &str, kind: ArtifactKind) -> Result<Option<ArtifactReply>, FirmError> {
         if !valid_hex32(id) {
             return Err(FirmError::Invalid);
         }
         let (reply, sha) = self.get_file(&format!("/v1/submissions/{id}/artifacts/{}", kind.as_path()), user, "x-sign-artifact-sha256")?;
+        if reply.status == 410 {
+            return Ok(None);
+        }
         if reply.status != 200 {
             return Err(FirmError::Unknown);
         }
         let sha256_hex = sha.filter(|s| lower_hex(s, 64)).ok_or(FirmError::Unknown)?;
-        Ok(ArtifactReply { bytes: reply.body, sha256_hex })
+        Ok(Some(ArtifactReply { bytes: reply.body, sha256_hex }))
+    }
+
+    fn confirm_filed(&self, id: &str, user: &str, sha256: &str) -> Result<Confirmation, FirmError> {
+        if !valid_hex32(id) || !lower_hex(sha256, 64) {
+            return Err(FirmError::Invalid);
+        }
+        let body = serde_json::json!({ "sha256": sha256 }).to_string();
+        confirmation(self.post_json(&format!("/v1/submissions/{id}/filed"), user, body.as_bytes())?)
+    }
+}
+
+fn confirmation(reply: Reply) -> Result<Confirmation, FirmError> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        #[serde(default)]
+        filed: bool,
+        #[serde(default)]
+        error: String,
+    }
+    let answer: Answer = serde_json::from_slice(&reply.body).map_err(|_| FirmError::Unknown)?;
+    match reply.status {
+        200 if answer.filed => Ok(Confirmation::Filed),
+        409 if answer.error == "hash_mismatch" => Ok(Confirmation::HashMismatch),
+        _ => Err(FirmError::Unknown),
     }
 }
 
@@ -505,7 +560,7 @@ mod tests {
         let id = "0123456789abcdef0123456789abcdef";
         // A usual signed PDF is larger than the limit for the JSON replies.
         for len in [share::MAX_UPSTREAM as usize + 1, MAX_ARTIFACT_BYTES] {
-            let reply = one_reply(len).artifact(id, id, ArtifactKind::Signed);
+            let reply = one_reply(len).artifact(id, id, ArtifactKind::Signed).map(|reply| reply.expect("a file"));
             let reply = reply.unwrap_or_else(|e| panic!("{len} bytes: {e:?}"));
             assert_eq!((reply.bytes.len(), sha256_hex(&reply.bytes)), (len, reply.sha256_hex));
         }
@@ -513,6 +568,23 @@ mod tests {
         assert_eq!(over.err(), Some(FirmError::TooLarge));
         // The JSON replies keep their smaller limit.
         assert_eq!(one_reply(share::MAX_UPSTREAM as usize + 1).recipients_extended(id, id).err(), Some(FirmError::TooLarge));
+    }
+
+    #[test]
+    fn only_a_clear_answer_counts_as_a_confirmation_or_a_mismatch() {
+        let answer = |status, body: &str| confirmation(Reply { status, body: body.as_bytes().to_vec() });
+        assert_eq!(answer(200, r#"{"filed":true}"#), Ok(Confirmation::Filed));
+        assert_eq!(answer(409, r#"{"error":"hash_mismatch"}"#), Ok(Confirmation::HashMismatch));
+        for (status, body) in [
+            (200, r#"{"filed":false}"#),
+            (400, r#"{"error":"invalid_request"}"#),
+            (404, r#"{"error":"not_found"}"#),
+            (409, r#"{"error":"not_accepted"}"#),
+            (409, r#"{"error":"not_completed"}"#),
+            (502, "bad gateway"),
+        ] {
+            assert_eq!(answer(status, body), Err(FirmError::Unknown), "{status} {body}");
+        }
     }
 
     #[test]

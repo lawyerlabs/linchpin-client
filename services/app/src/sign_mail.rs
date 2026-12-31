@@ -114,7 +114,7 @@ pub(crate) fn deliver_plain(
     reply_to_mailbox: &str,
     subject: &str,
     body: &str,
-    attachment: Option<&[u8]>,
+    attachments: &[(&str, &[u8])],
 ) -> DeliveryOutcome {
     if to_mailbox.chars().any(char::is_control)
         || reply_to_mailbox.chars().any(char::is_control)
@@ -128,19 +128,24 @@ pub(crate) fn deliver_plain(
     let encoded_subject = encode_subject(subject);
     let clean_body = clean_text(body);
     let headers = format!("To: {to}\r\nReply-To: {reply_to}\r\nSubject: {encoded_subject}\r\nMIME-Version: 1.0\r\n");
-    let mail_body = if let Some(pdf) = attachment {
-        use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(pdf);
-        let mut wrapped = String::with_capacity(encoded.len() + encoded.len() / 76);
-        for chunk in encoded.as_bytes().chunks(76) {
-            wrapped.push_str(std::str::from_utf8(chunk).unwrap_or_default());
-            wrapped.push_str("\r\n");
-        }
-        format!(
-            "{headers}Content-Type: multipart/mixed; boundary=\"linchpin-signed\"\r\n\r\n--linchpin-signed\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{clean_body}\r\n--linchpin-signed\r\nContent-Type: application/pdf; name=\"signed-document.pdf\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"signed-document.pdf\"\r\n\r\n{wrapped}--linchpin-signed--\r\n"
-        )
-    } else {
+    let mail_body = if attachments.is_empty() {
         format!("{headers}Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{clean_body}\r\n")
+    } else {
+        use base64::Engine as _;
+        let mut body = format!(
+            "{headers}Content-Type: multipart/mixed; boundary=\"linchpin-signed\"\r\n\r\n--linchpin-signed\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n{clean_body}\r\n"
+        );
+        for (name, data) in attachments {
+            body.push_str(&format!(
+                "--linchpin-signed\r\nContent-Type: application/pdf; name=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n\r\n"
+            ));
+            for chunk in base64::engine::general_purpose::STANDARD.encode(data).as_bytes().chunks(76) {
+                body.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+                body.push_str("\r\n");
+            }
+        }
+        body.push_str("--linchpin-signed--\r\n");
+        body
     };
     if mail_body.len() > MAX_LARGE_MESSAGE_BYTES {
         return DeliveryOutcome::Failed;
@@ -152,8 +157,8 @@ pub(crate) fn deliver_plain(
     }
 }
 
-/// Completed-copy notice to a signer. No link or token. Attaches the signed
-/// PDF only when the whole message fits `MAX_LARGE_MESSAGE_BYTES`.
+/// Completed-copy notice. No link or token. Files are attached only while the whole message
+/// fits `MAX_LARGE_MESSAGE_BYTES`.
 pub struct CompletedCopy<'a> {
     pub to_name: &'a str,
     pub to_mailbox: &'a str,
@@ -165,10 +170,25 @@ pub struct CompletedCopy<'a> {
     /// The last signer's signing time; `None` when unknown, and the message then has no time line.
     pub last_signed_at: Option<chrono::DateTime<chrono::Utc>>,
     pub signed_pdf_bytes: Option<&'a [u8]>,
+    /// For the firm's own people only. A signer never gets it: the audit log names the other
+    /// signers, their addresses and their network addresses.
+    pub record: Option<SigningRecord<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SigningRecord<'a> {
+    pub certificate: &'a [u8],
+    pub audit_log: &'a [u8],
+}
+
+/// True when the files fit one message as base64 lines, with room for the text and headers.
+fn fits_mail(files: &[(&str, &[u8])]) -> bool {
+    let encoded: usize = files.iter().map(|(_, data)| data.len().div_ceil(3).saturating_mul(4)).map(|n| n + n.div_ceil(76) * 2 + 512).sum();
+    encoded.saturating_add(8192) <= MAX_LARGE_MESSAGE_BYTES
 }
 
 pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'_>) -> DeliveryOutcome {
-    let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, last_signed_at, signed_pdf_bytes } = copy;
+    let CompletedCopy { to_name, to_mailbox, reply_to_mailbox, title, firm_name, owner_name, last_signed_at, signed_pdf_bytes, record } = copy;
     if [*to_name, *title, *owner_name].iter().any(|v| v.trim().is_empty())
         || [*to_name, *title, *firm_name, *owner_name].iter().any(|v| v.chars().any(char::is_control))
     {
@@ -176,13 +196,27 @@ pub fn send_completed_copy(transport: &dyn MailTransport, copy: &CompletedCopy<'
     }
     let firm_line = if firm_name.trim().is_empty() { String::new() } else { format!("Firm: {firm_name}\r\n") };
     let subject = format!("Signing complete: {title}");
-    let fits = signed_pdf_bytes.is_some_and(|pdf| pdf.len().saturating_mul(4) / 3 + 4096 <= MAX_LARGE_MESSAGE_BYTES);
     let time_line = last_signed_at.map_or_else(String::new, |t| format!("Last signature: {}\r\n", t.to_rfc3339()));
     let mut body = format!("{title} has been signed by all signers.\r\n\r\n{time_line}{firm_line}Owner: {owner_name}\r\n");
-    if signed_pdf_bytes.is_some() && !fits {
-        body.push_str("\r\nThe signed document is available from the owner.\r\n");
+    let mut files: Vec<(&str, &[u8])> = signed_pdf_bytes.map(|pdf| ("signed-document.pdf", pdf)).into_iter().collect();
+    if let Some(record) = record {
+        files.push(("signing-certificate.pdf", record.certificate));
+        files.push(("audit-log.pdf", record.audit_log));
+        if fits_mail(&files) {
+            body.push_str("\r\nThe signing certificate and the audit log are attached.\r\n");
+        } else {
+            files.truncate(1);
+            let left_out = if fits_mail(&files) { "The signing certificate and the audit log do" } else { "The signed document and its record do" };
+            body.push_str(&format!("\r\n{left_out} not fit in this email. Find them in Linchpin under Sign, Filed records.\r\n"));
+        }
     }
-    deliver_plain(transport, to_mailbox, reply_to_mailbox, &subject, &body, if fits { *signed_pdf_bytes } else { None })
+    if !fits_mail(&files) {
+        files.clear();
+        if record.is_none() {
+            body.push_str("\r\nThe signed document is available from the owner.\r\n");
+        }
+    }
+    deliver_plain(transport, to_mailbox, reply_to_mailbox, &subject, &body, &files)
 }
 
 /// Plain-text owner notice for a signing event. No link or token.
@@ -205,7 +239,7 @@ pub fn send_owner_notice(
     };
     let subject = format!("Signing update: {title}");
     let body = format!("{label}: {signer_name}\r\n\r\n{detail}\r\n");
-    deliver_plain(transport, to_mailbox, reply_to_mailbox, &subject, &body, None)
+    deliver_plain(transport, to_mailbox, reply_to_mailbox, &subject, &body, &[])
 }
 
 /// ASCII subjects pass through. Others become RFC 2047 `=?utf-8?B?..?=` words
@@ -410,6 +444,7 @@ mod tests {
             owner_name: OWNER,
             last_signed_at: Some(at),
             signed_pdf_bytes: Some(b"%PDF-synthetic"),
+            record: None,
         };
         assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
         let body = mail.deliveries()[0].1.clone();
@@ -436,10 +471,40 @@ mod tests {
             owner_name: OWNER,
             last_signed_at: Some(at),
             signed_pdf_bytes: Some(&big),
+            record: None,
         };
         assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
         let body = mail.deliveries()[0].1.clone();
         assert!(body.contains("The signed document is available from the owner.") && !body.contains("signed-document.pdf"));
+    }
+
+    #[test]
+    fn a_record_that_does_not_fit_is_left_out_and_the_message_says_where_it_is() {
+        let big = vec![0u8; MAX_LARGE_MESSAGE_BYTES / 2];
+        let small = b"%PDF-small".as_slice();
+        let sent = |signed: &[u8], certificate: &[u8], audit_log: &[u8]| {
+            let mail = Arc::new(FakeSink::new());
+            let copy = CompletedCopy {
+                to_name: "Owner",
+                to_mailbox: TO,
+                reply_to_mailbox: REPLY,
+                title: "Agreement",
+                firm_name: "Firm",
+                owner_name: OWNER,
+                last_signed_at: None,
+                signed_pdf_bytes: Some(signed),
+                record: Some(SigningRecord { certificate, audit_log }),
+            };
+            assert_eq!(send_completed_copy(mail.as_ref(), &copy), DeliveryOutcome::Accepted);
+            mail.deliveries()[0].1.clone()
+        };
+        let all = sent(small, small, small);
+        assert!(all.contains("signed-document.pdf") && all.contains("signing-certificate.pdf") && all.contains("audit-log.pdf"));
+        let document_only = sent(small, small, &[big.as_slice(), &big].concat());
+        assert!(document_only.contains("signed-document.pdf") && !document_only.contains("audit-log.pdf"));
+        assert!(document_only.contains("Filed records"));
+        let nothing = sent(&[big.as_slice(), &big].concat(), small, small);
+        assert!(!nothing.contains(".pdf\"") && nothing.contains("Filed records"));
     }
 
     #[test]

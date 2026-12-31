@@ -2498,6 +2498,9 @@ mod sign_relay {
     }
 
     impl FirmForward for Firm {
+        fn confirm_filed(&self, _: &str, _: &str, _: &str) -> Result<linchpin_app::firm_sign::Confirmation, FirmError> {
+            Ok(linchpin_app::firm_sign::Confirmation::Filed)
+        }
         fn send(&self, request: FirmRequest<'_>) -> Result<Reply, FirmError> {
             self.calls.lock().unwrap().push((request.method, request.submission_id.into(), request.user_id.into(), request.body.to_vec()));
             if *self.accept.lock().unwrap() {
@@ -2526,7 +2529,12 @@ mod sign_relay {
         fn recipients_extended(&self, _: &str, _: &str) -> Result<linchpin_app::firm_sign::RecipientsExtended, FirmError> {
             Err(FirmError::Unknown)
         }
-        fn artifact(&self, _: &str, _: &str, _: linchpin_app::firm_sign::ArtifactKind) -> Result<linchpin_app::firm_sign::ArtifactReply, FirmError> {
+        fn artifact(
+            &self,
+            _: &str,
+            _: &str,
+            _: linchpin_app::firm_sign::ArtifactKind,
+        ) -> Result<Option<linchpin_app::firm_sign::ArtifactReply>, FirmError> {
             Err(FirmError::Unknown)
         }
     }
