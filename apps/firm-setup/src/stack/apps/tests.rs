@@ -26,6 +26,7 @@ fn image_of(app: PackageId, revision: u64) -> String {
 fn description(app: PackageId, revision: u64) -> Value {
     let archive = format!("{}\n", image_of(app, revision));
     let command = match app {
+        PackageId::Draft => json!(["/opt/linchpin/bin/linchpin-draft-service", "/instance/config/draft.json"]),
         PackageId::Assistant => json!(["/opt/linchpin/bin/linchpin-assistant-service", "/instance/config/assistant.json"]),
         _ => json!([format!("/opt/linchpin/bin/linchpin-{}", app.name()), "run"]),
     };
@@ -35,9 +36,9 @@ fn description(app: PackageId, revision: u64) -> Value {
         "module": app.module(),
         "app": app.module().map(|_| json!({"manifest": format!("manifest {revision}"), "signature": "A".repeat(86)})),
         "requires": if uses_register { json!([{"id": "linchpin.register", "revision": revision}]) } else { json!([]) },
-        "connections": if uses_register { json!(["auth", "plugins", "register"]) } else { json!([]) },
+        "connections": if app == PackageId::Draft { json!(["auth","plugins"]) } else if uses_register { json!(["auth", "plugins", "register"]) } else { json!([]) },
         "service": {"image": image_of(app, revision), "archive": {"sha256": sha256_hex(archive.as_bytes()), "bytes": archive.len()},
-            "command": command, "folders": ["companies", "snapshots"], "memory_mb": 512},
+            "command": command, "folders": if app == PackageId::Draft {json!([])} else {json!(["companies", "snapshots"])}, "memory_mb": 512},
     })
 }
 
@@ -102,6 +103,15 @@ impl Fixture {
     fn books(&self) -> [String; 2] {
         FINANCE_INSTALL.map(|app| self.read(&format!("data/apps/{}/state/books", app.name())))
     }
+}
+
+#[test]
+fn bundled_draft_refuses_a_second_writer() {
+    let fixture = Fixture::installed();
+    fixture.download_package(PackageId::Draft, 1);
+    let result = fixture.stack.install_app(&fixture.path("downloads"), PackageId::Draft, Approved::Title("linchpin.draft 1.0.0"));
+    assert!(matches!(result, Err(Error::Package(message)) if message.contains("bundled Draft")));
+    assert!(!fixture.path(".release/apps/draft/installed.json").exists());
 }
 
 #[test]
