@@ -39,7 +39,7 @@ def manifest(tag, release_type, lines):
         raise ValueError(f"no digest for {sorted(set(ROLES) - set(digests))}")
     return {
         "schema": 5, "product": "linchpin", "release_id": tag, "revision": revision(tag),
-        "release_type": release_type, "state": "published", "channel": "stable",
+        "release_type": release_type, "state": "published", "channel": "stable", "recovery_guard": True,
         "images": [{"role": role, "reference": f"{REPOSITORY}/{role}@{digests[role]}"} for role in ROLES],
     }
 

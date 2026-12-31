@@ -4,6 +4,7 @@
 #   fake.variables  the last word of each Compose call, and the app image that it got
 #   fake.share-health, fake.canlii-health  the health of these services
 #   fake.guard-unaware  runtime images that refuse the guarded start argument
+#   fake.guard-interrupt  one rollback step that fails after its effect
 #   fake.device-failure  the app image and device name that report an exited device
 #   fake.leftover  a container that an interrupted Compose left; a start fails until it is removed
 #   fake.bad      images that change data and fail fake.fail  calls that fail (one pattern a line)
@@ -64,10 +65,12 @@ if [ "$1" = volume ]; then
 fi
 if [ "$1" = run ]; then
   rollback=
+  guard=
   mounts=()
   while [ "$1" != --entrypoint ]; do
     case "$1" in
       type=bind,source=*,target=/rollback) rollback=${1#type=bind,source=}; rollback=${rollback%,target=/rollback} ;;
+      type=bind,source=*,target=/restore-guard) guard=${1#type=bind,source=}; guard=${guard%,target=/restore-guard} ;;
       type=bind,source=*,target=/live/*) mounts+=("${1#type=bind,source=}") ;;
     esac
     shift
@@ -83,6 +86,22 @@ if [ "$1" = run ]; then
   for mount in "${mounts[@]}"; do ln -s "${mount%,target=*}" "$live/${mount##*/live/}"; done
   script=${script//\/live\//$live/}
   script=${script//\/rollback/$rollback}
+  if [ -n "$guard" ]; then
+    script=${script//\/restore-guard/$guard}
+    if [ "$step" = restore ] && [ -r "$stack/fake.guard-interrupt" ]; then
+      case "$(cat "$stack/fake.guard-interrupt")" in
+        mark) failure='sync() { command sync "$@"; exit 73; }' ;;
+        delete) failure='find() { command find "$@"; exit 73; }' ;;
+        copy) failure='cp() { command cp "$@"; exit 73; }' ;;
+        verify) failure='diff() { command diff "$@"; exit 73; }' ;;
+        sync) failure='sync() { command sync "$@"; case "$2" in */restore-guard) ;; *) exit 73 ;; esac; }' ;;
+        clear) failure='rm() { exit 73; }' ;;
+        *) failure= ;;
+      esac
+      script="$failure
+$script"
+    fi
+  fi
   # fake.free replaces the free space of the disk, in KiB.
   if [ -e "$stack/fake.free" ]; then script="df() { echo Avail; cat '$stack/fake.free'; }
 $script"; fi
@@ -108,6 +127,7 @@ case "$*" in
   run\ --rm\ --name\ *\ backup)
     if [ -e fake.fail ] && grep -qxF -- backup fake.fail; then exit 1; fi ;;
   "config --services") printf '%s\n' edge app auth plugins canlii
+    if [ -e fake.guarded ]; then echo net; fi
     if [ ! -e fake.optional ]; then echo draft; fi
     if grep -q @SHARE@ fake.project.json; then echo share; fi
     if grep -q '"guard-init"' fake.project.json; then echo guard-init; fi
@@ -116,6 +136,9 @@ case "$*" in
   "--profile * rm --force") rm -f fake.leftover ;;
   up\ *)
     if [ -e fake.leftover ]; then exit 1; fi
+    if [ -e fake.guarded ] && { [ -e data/restore-guard/.restore-incomplete ] || [ -L data/restore-guard/.restore-incomplete ]; }; then
+      exit 1
+    fi
     app=$(value APP)
     echo "${LINCHPIN_RELEASE_APP_IMAGE-}" >>fake.up-images
     if grep -q '"guard-init"' fake.project.json && [ -e fake.guard-unaware ]; then
@@ -138,6 +161,7 @@ case "$*" in
     if [ -e fake.running ]; then
       { read -r app; read -r auth; read -r plugins; read -r draft; read -r canlii; read -r backup; } <fake.running
       echo "{\"Service\":\"edge\",\"State\":\"$(device_state edge)\",\"Health\":\"\",\"Image\":\"nginx\"}"
+      if [ -e fake.guarded ]; then echo '{"Service":"net","State":"running","Health":"","Image":"nginx"}'; fi
       if grep -q '"share-edge"' fake.project.json; then
         echo "{\"Service\":\"share-edge\",\"State\":\"$(device_state share-edge)\",\"Health\":\"\",\"Image\":\"nginx\"}"
       fi

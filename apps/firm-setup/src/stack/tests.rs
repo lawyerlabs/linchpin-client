@@ -113,8 +113,15 @@ impl Fixture {
 
     fn release(&self, revision: u64) -> PathBuf {
         let path = self.path("release.json");
-        let make = if self.path("fake.optional").exists() { crate::release::tests::synthetic_v5_release } else { synthetic_v4_release };
-        fs::write(&path, make(revision, &format!("release-{revision}"))).unwrap();
+        let id = format!("release-{revision}");
+        let release = if self.path("fake.guarded").exists() {
+            crate::release::tests::synthetic_v5_with_guard(revision, &id, true)
+        } else if self.path("fake.optional").exists() {
+            crate::release::tests::synthetic_v5_release(revision, &id)
+        } else {
+            synthetic_v4_release(revision, &id)
+        };
+        fs::write(&path, release).unwrap();
         path
     }
 
@@ -762,26 +769,40 @@ fn guarded_fixture() -> (Fixture, serde_json::Value) {
     fs::create_dir_all(fixture.path("data/restore-guard")).unwrap();
     let mut project: serde_json::Value = serde_json::from_str(&project).unwrap();
     let services = project["services"].as_object_mut().unwrap();
-    for name in ["app", "auth", SHARE, "plugins"] {
+    fixture.write("fake.guarded", "");
+    fixture.write("fake.optional", "");
+    services.remove("draft");
+    services.insert("net".into(), serde_json::json!({"image": "nginx@DIGEST@"}));
+    services.insert("share-edge".into(), serde_json::json!({"image": "nginx@DIGEST@"}));
+    services.insert("admin-link".into(), serde_json::json!({"image": "@AUTH@", "command": ADMIN_LINK, "profiles": ["setup"]}));
+    services.get_mut(INIT).unwrap()["command"] = serde_json::json!(["/usr/bin/python3", "/instance/desktop-setup.py"]);
+    for name in ["app", "auth", SHARE, "plugins", "edge", "share-edge", INIT, "admin-link"] {
         let service = services.get_mut(name).unwrap();
-        let mut command = service["entrypoint"].as_array().unwrap().to_vec();
+        let mut command: Vec<_> = service["entrypoint"].as_array().into_iter().flatten().cloned().collect();
         command.extend(service["command"].as_array().into_iter().flatten().cloned());
         service["command"] = command.into();
         service["entrypoint"] = serde_json::json!(["/bin/sh", "-ec", RESTORE_GUARD.replace('$', "$$"), "restore-guard"]);
+        let mut mounts: Vec<_> = service["volumes"].as_array().into_iter().flatten().cloned().collect();
+        mounts.push(serde_json::json!({
+            "type": "bind", "source": "@STACK@/data/restore-guard", "target": "/instance/restore-guard", "read_only": true
+        }));
+        service["volumes"] = mounts.into();
+        service["depends_on"] = if name == INIT {
+            serde_json::json!({"edge": {"condition": "service_started"}, "share-edge": {"condition": "service_started"}})
+        } else {
+            serde_json::json!({"guard-init": {"condition": "service_started", "required": true}})
+        };
     }
-    let init = services.get_mut(INIT).unwrap();
-    init["entrypoint"] = serde_json::json!(["/bin/sh", "-ec", RESTORE_GUARD.replace('$', "$$"), "restore-guard"]);
-    init["command"] = serde_json::json!(["/usr/bin/python3", "/instance/desktop-setup.py"]);
-    services.insert("share-edge".into(), serde_json::json!({"image": "nginx@DIGEST@"}));
-    services.insert(
-        "admin-link".into(),
-        serde_json::json!({
-            "image": "@AUTH@",
-            "entrypoint": ["/bin/sh", "-ec", RESTORE_GUARD.replace('$', "$$"), "restore-guard"],
-            "command": ADMIN_LINK,
-            "profiles": ["setup"]
-        }),
-    );
+    for (name, action) in [("backup", "create"), ("restore", "restore")] {
+        let service = services.get_mut(name).unwrap();
+        service["entrypoint"] = serde_json::json!(["/opt/linchpin/bin/linchpin-backup"]);
+        service["command"] = serde_json::json!([action]);
+        service["network_mode"] = "service:net".into();
+        service["depends_on"] = serde_json::json!({"net": {"condition": "service_started", "required": true}});
+        service["volumes"].as_array_mut().unwrap().push(serde_json::json!({
+            "type": "bind", "source": "@STACK@/data/restore-guard", "target": "/data/restore-guard"
+        }));
+    }
     services.insert(
         GUARD_INIT.into(),
         serde_json::json!({
@@ -839,6 +860,73 @@ fn guarded_rollback_with_an_incompatible_runtime_keeps_the_recovery_copy() {
         assert!(fixture.copy_exists());
         assert_eq!(fixture.read(".release/rollback/data/auth/users.db"), "users");
         assert_eq!(fixture.stack.start_installed(), Err(Error::Interrupted));
+    }
+}
+
+#[test]
+fn a_guarded_release_refuses_an_unguarded_bundle_and_legacy_update_before_mutation() {
+    let (fresh, guarded) = guarded_fixture();
+    let (legacy, old_project) = guided_fixture();
+    fresh.write("fake.project.json", &old_project);
+    let environment = fresh.read(".env");
+    assert_eq!(fresh.stack.prepare_setup(&fresh.release(1), "release-1", &mut Images(true)), Err(Error::GuardRequired));
+    assert_eq!(fresh.read(".env"), environment);
+    assert_eq!(fresh.install(1), Err(Error::GuardRequired));
+    assert!(!fresh.path(".release").exists());
+    assert!(!fresh.path("fake.running").exists());
+
+    assert_eq!(legacy.install(1), Ok(()));
+    let environment = legacy.read(".env");
+    legacy.write("fake.log", "");
+    legacy.write("fake.guarded", "");
+    legacy.write("fake.project.json", &guarded.to_string());
+    assert_eq!(legacy.update(2), Err(Error::GuardRequired));
+    assert_eq!(legacy.read(".env"), environment);
+    assert!(legacy.read("fake.log").is_empty());
+    assert!(legacy.path("fake.running").exists());
+}
+
+#[test]
+fn guarded_desktop_refuses_missing_binds_and_dependencies_before_stopping() {
+    let (fixture, project) = guarded_fixture();
+    assert_eq!(fixture.install(1), Ok(()));
+    for (name, reason) in [
+        ("app", "a desktop service does not wait for and read the shared recovery guard"),
+        ("auth", "a desktop service does not wait for and read the shared recovery guard"),
+        ("backup", "backup and restore must use the shared recovery guard without starting staff services"),
+        ("restore", "backup and restore must use the shared recovery guard without starting staff services"),
+    ] {
+        for field in ["volumes", "depends_on"] {
+            let mut changed = project.clone();
+            changed["services"][name].as_object_mut().unwrap().remove(field);
+            fixture.write("fake.project.json", &changed.to_string());
+            fixture.write("fake.log", "");
+            assert_eq!(fixture.update(2), Err(Error::Stack(reason)), "{name} {field}");
+            assert!(!fixture.read("fake.log").contains("stop"), "{name} {field}");
+        }
+    }
+}
+
+#[test]
+fn guarded_rollback_interruption_blocks_restart_and_recovers_from_the_same_copy() {
+    for step in ["mark", "delete", "copy", "verify", "sync", "clear"] {
+        let (fixture, _) = guarded_fixture();
+        assert_eq!(fixture.install(1), Ok(()));
+        fixture.make_bad(2);
+        fixture.write("fake.guard-interrupt", step);
+        assert_eq!(fixture.update(2), Ok(Updated::ManualRecovery), "{step}");
+        assert!(fixture.copy_exists(), "{step}");
+        assert!(fixture.read("data/restore-guard/.restore-incomplete").starts_with("linchpin-stack-rollback "), "{step}");
+        assert_eq!(fixture.read(".release/rollback/data/auth/users.db"), "users", "{step}");
+        assert_eq!(fixture.stack.start_installed(), Err(Error::Interrupted));
+        let direct = Command::new(&fixture.stack.docker).current_dir(fixture.folder.path()).args(["compose", "up", "--detach"]).status().unwrap();
+        assert!(!direct.success(), "{step}");
+        fixture.write("fake.guard-interrupt", "");
+        assert_eq!(fixture.stack.recover(), Ok(Recovered::Installed), "{step}");
+        fixture.assert_in_service(1);
+        assert_eq!(fixture.read("auth-state/users.db"), "users", "{step}");
+        assert!(!fixture.path("data/restore-guard/.restore-incomplete").exists(), "{step}");
+        assert!(!fixture.copy_exists(), "{step}");
     }
 }
 
