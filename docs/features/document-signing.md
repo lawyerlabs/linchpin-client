@@ -1,6 +1,41 @@
 # Document signing
 
-Status: In development. Last updated 2026-12-31.
+Status: In development. Last updated 2026-12-31. Nothing on this page is
+released or proven on a live signing service.
+
+## Activation
+
+Sign sends documents to a signing service that LawyerLabs runs. A firm must
+activate it first.
+
+**This build has no registration screen.** A new installation cannot activate
+Sign in the browser yet. Its Sign page says that Sign is not available. A firm
+that LawyerLabs connected by hand before this version keeps working.
+
+The decided design is this. The screen is not built, and no full test has run.
+
+1. An administrator enters an email address on **Admin > Signing** and accepts
+   the terms.
+2. LawyerLabs emails a six-digit code.
+3. The administrator types the code in Linchpin. The code works once, for 15
+   minutes. After five wrong tries, a new code is needed.
+
+There is no activation link and no web page. The firm also needs outgoing email
+(**Admin > Email**) before it can send.
+
+## Monthly send allowance
+
+The free plan has ten sends each month for the whole firm.
+
+- One send is one accepted signature request for one PDF.
+- The count resets at 00:00 UTC on the first day of the month. Linchpin shows
+  the renewal date in your local time.
+- A request that is cancelled, declined or expired still counts.
+- A rejected request, or a send with an unknown outcome, does not count.
+  Linchpin never sends it again by itself.
+- To send a signer's invitation or completed copy again does not count.
+- At the limit, a new send is refused. Requests already sent keep working.
+- A paid Sign plan has no monthly limit.
 
 ## What a customer can do
 
@@ -69,15 +104,35 @@ Status: In development. Last updated 2026-12-31.
 - **Provider credentials stay on the server.** The firm's server relays the
   request. The browser never holds the signing provider's credentials.
 
+## Where records are kept, and for how long
+
+| What | Where | How long |
+|---|---|---|
+| Signed PDF, signing certificate, audit log | The firm's server, encrypted | Until staff delete them |
+| Unsent drafts | The firm's server, encrypted | 30 days after the last save |
+| PDF and signature images of a filed request | Signing service | Erased after the firm's server confirms the exact signed file |
+| Signing record of a filed request (title, message, names, email and IP addresses, times, audit log) | Signing service | Erased 3 days after that confirmation |
+| Declined, expired or cancelled request | Signing service | PDF and record erased 3 days after the firm's server gets the final status. If it never gets it, 30 days after the request ends |
+| Completed request that the firm's server never confirms | Signing service | **Not erased** |
+| Backups of the signing service | LawyerLabs | 7 days. The newest backup is kept if there is no newer one |
+
+A document that was uploaded but never sent, or a request that still waits with
+no end date, is not erased by these rules. The service keeps random IDs, the
+account, dates, status and hashes, so that the monthly count stays right.
+
+**Erasure is not switched on yet.** Until it is, the signing service keeps the
+documents and records.
+
 ## Keep your own backups
 
 **Warning:** LawyerLabs cannot recover a signed document that your firm loses
-after the hosted service erases its copy. Back up your firm's server. An email
+after the signing service erases its copy. Back up your firm's server. An email
 is a second copy, not a backup.
 
-Erasure is **not live yet**. When it is switched on, the hosted service will
-erase its PDF after it accepts the firm's confirmation, and its signing record
-3 days later. The confirmation itself erases nothing.
+The [guided setup backup](../../deploy/compose/DESKTOP.md#back-up-and-restore)
+has the filed records. **It does not have Sign drafts, or requests that are not
+filed yet.** A restored server does not file a request that was not filed when
+the backup was made.
 
 ## The seal on signed PDFs
 
@@ -107,7 +162,7 @@ erase its PDF after it accepts the firm's confirmation, and its signing record
 | Sign's copy is not the same as the saved one | Keep the saved files. Download and check them, then contact Linchpin. Do not delete the record. |
 | The hosted copy is gone and Linchpin has no saved copy | Look in the completion emails and your backups. Contact Linchpin. |
 | The monthly limit is reached | Send again on the date shown. Requests already sent keep working. |
-| Sign is not ready | An administrator checks **Admin > Email**, then the Sign setup. |
+| Sign is not ready or not available | See [Troubleshooting](../troubleshooting.md#sign). |
 
 ## Records
 
