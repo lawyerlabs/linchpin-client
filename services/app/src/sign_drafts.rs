@@ -14,7 +14,7 @@
 //! - A summary of each draft stays in memory, so a list opens no PDF. The state
 //!   lock makes this process the only writer. `open` and each sweep rebuild it.
 //!
-//! Drafts are not part of the backup (operator decision, ADR 0017 consequences).
+//! Guided format 6 backups preserve these encrypted files with their key (ADR 0017).
 
 use linchpin_sealed_store::{
     Cipher, StateLock, StoreError, acquire_state_lock, atomic_write, check_id, ensure_private_dir, load_or_create_key, new_id, read_capped,
@@ -192,6 +192,9 @@ pub struct Submission {
     /// does not have it, so it never sends mail by itself.
     #[serde(default)]
     pub copies_pending: bool,
+    /// A terminal notice still needs its first delivery attempt.
+    #[serde(default)]
+    pub owner_notice_pending: bool,
     /// Filed, and the Sign service has not yet accepted that it can delete its copy.
     #[serde(default)]
     pub confirm_pending: bool,
@@ -217,6 +220,16 @@ pub enum PollFault {
 const FILING_FAILURES_SHOWN: u8 = 3;
 
 impl Submission {
+    fn needs_polling(&self) -> bool {
+        match self.status {
+            SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress => true,
+            SubmissionStatus::Completed => self.fault != Some(PollFault::HostedErased),
+            SubmissionStatus::Filed => self.copies_pending || self.confirm_pending,
+            SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled => self.owner_notice_pending,
+            _ => false,
+        }
+    }
+
     /// The people of a filed request whose completed copy is not confirmed, and will not be
     /// sent again by the background work. A copy with no result may have gone out.
     pub fn unsent_copies(&self) -> Vec<CopyTarget<'_>> {
@@ -587,6 +600,7 @@ impl DraftStore {
             fault: None,
             filing_failures: 0,
             copies_pending: false,
+            owner_notice_pending: false,
             confirm_pending: false,
             confirm_failures: 0,
         };
@@ -731,6 +745,9 @@ impl DraftStore {
                 return Err(DraftError::SubmissionConflict);
             }
             sub.ledger.push(LedgerEntry { kind, slot, reserved_at: now, attempts: 1, outcome: None, finished_at: None });
+            if kind == LedgerKind::OwnerNotice {
+                sub.owner_notice_pending = false;
+            }
             Ok(())
         })
     }
@@ -847,15 +864,7 @@ impl DraftStore {
     /// IDs with background work: OutcomeUnknown, Accepted, InProgress, Completed, or Filed
     /// with completed copies still to send or a filing still to confirm.
     pub fn active_submissions(&self) -> Result<Vec<String>, DraftError> {
-        let active = |d: &&DraftSummary| {
-            d.submission.as_ref().is_some_and(|s| match s.status {
-                SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress => true,
-                SubmissionStatus::Completed => s.fault != Some(PollFault::HostedErased),
-                SubmissionStatus::Filed => s.copies_pending || s.confirm_pending,
-                _ => false,
-            })
-        };
-        Ok(self.index().values().filter(active).filter(|d| !self.is_past(d.saved_at)).map(|d| d.id.clone()).collect())
+        Ok(self.index().values().filter(|d| d.submission.as_ref().is_some_and(Submission::needs_polling)).map(|d| d.id.clone()).collect())
     }
 
     fn transition(
@@ -884,6 +893,7 @@ impl DraftStore {
         }
         if closed {
             submission.closed_at = Some((self.clock)());
+            submission.owner_notice_pending = true;
         }
         draft.saved_at = (self.clock)();
         self.write(&draft)
@@ -928,7 +938,12 @@ impl DraftStore {
 
     /// Lists live drafts whose owner is in `owners`, by ID. Reads no file.
     pub fn list(&self, owners: &[&str]) -> Result<Vec<DraftSummary>, DraftError> {
-        Ok(self.index().values().filter(|d| owners.contains(&d.owner.as_str()) && !self.is_past(d.saved_at)).cloned().collect())
+        Ok(self
+            .index()
+            .values()
+            .filter(|d| owners.contains(&d.owner.as_str()) && !self.is_past(d.saved_at, d.submission.as_ref()))
+            .cloned()
+            .collect())
     }
 
     /// Deletes an editable draft; pending and accepted submissions are retained.
@@ -1008,11 +1023,11 @@ impl DraftStore {
     }
 
     fn is_expired(&self, d: &Draft) -> bool {
-        self.is_past(d.saved_at)
+        self.is_past(d.saved_at, d.submission.as_ref())
     }
 
-    fn is_past(&self, saved_at: chrono::DateTime<chrono::Utc>) -> bool {
-        (self.clock)().timestamp() - saved_at.timestamp() >= RETENTION_SECS
+    fn is_past(&self, saved_at: chrono::DateTime<chrono::Utc>, submission: Option<&Submission>) -> bool {
+        !submission.is_some_and(Submission::needs_polling) && (self.clock)().timestamp() - saved_at.timestamp() >= RETENTION_SECS
     }
 
     fn index(&self) -> MutexGuard<'_, BTreeMap<String, DraftSummary>> {
@@ -1125,7 +1140,7 @@ fn should_sweep(draft: &Draft, now: i64) -> bool {
         Some(s) => match s.status {
             SubmissionStatus::NotSent | SubmissionStatus::Rejected => now - draft.saved_at.timestamp() >= RETENTION_SECS,
             SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled => {
-                s.closed_at.is_some_and(|c| now - c.timestamp() >= RETENTION_SECS)
+                !s.owner_notice_pending && s.closed_at.is_some_and(|c| now - c.timestamp() >= RETENTION_SECS)
             }
             SubmissionStatus::OutcomeUnknown
             | SubmissionStatus::Accepted
@@ -1250,6 +1265,7 @@ mod tests {
                 fault: None,
                 filing_failures: 0,
                 copies_pending: false,
+                owner_notice_pending: false,
                 confirm_pending: false,
                 confirm_failures: 0,
             }),
@@ -1315,17 +1331,24 @@ mod tests {
         assert_eq!(sub.invitations[1], Some(InvitationStatus::Accepted));
     }
     #[test]
-    fn sweep_keeps_outcome_unknown_past_30_days_on_disk() {
+    fn reopened_store_keeps_outstanding_requests_past_the_draft_limit() {
         let dir = std::env::temp_dir().join(format!("linchpin-sweep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         set_now(1_800_000_000);
         let store = DraftStore::open_with_clock(&dir, now).unwrap();
         let d =
             store.create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", b"%PDF".to_vec(), serde_json::json!({})).unwrap();
-        store.start_submission(&d.id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &d.revision, |_, _| Ok(vec![])).unwrap();
+        let editable = store.create(&d.owner, &d.owner, b"%PDF".to_vec(), serde_json::json!({})).unwrap();
+        let started = store.start_submission(&d.id, &d.owner, &d.revision, |_, _| Ok(vec![])).unwrap();
+        drop(store);
         set_now(1_800_000_000 + 31 * 24 * 3600);
-        assert_eq!(store.sweep_expired().unwrap(), 0);
-        assert!(dir.join("drafts").join(format!("{}.bin", d.id)).exists());
+        let store = DraftStore::open_with_clock(&dir, now).unwrap();
+        assert!(matches!(store.read(&editable.id), Err(DraftError::NotFound)));
+        assert_eq!(store.active_submissions().unwrap(), vec![d.id.clone()]);
+        let visible = store.list(&[&d.owner]).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, d.id);
+        assert_eq!(store.submission(&d.id, &d.owner).unwrap().unwrap().request_id, started.submission.request_id);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

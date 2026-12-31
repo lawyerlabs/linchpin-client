@@ -306,13 +306,20 @@ fn serve() -> ExitCode {
             Err(msg) => return fail(&msg),
         }),
     };
+    let restore_mail_paused = std::env::var_os("LINCHPIN_SIGN_MAIL_RESTORE_PAUSED").is_some();
     let mail = match config.mail() {
         Ok(mail) => mail.map(Arc::new),
         Err(message) => return fail(message),
     };
+    let sign_mail = if restore_mail_paused {
+        use linchpin_sendmail::{FirmMail, MailSetting, MailSource, OffWord};
+        Some(Arc::new(FirmMail::sign(MailSource::Fixed(MailSetting::Off(OffWord::Disabled)))))
+    } else {
+        mail.clone()
+    };
     let sign = match config.sign {
         None => None,
-        Some(ref sc) => match build_sign(sc, mail.clone(), config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
+        Some(ref sc) => match build_sign(sc, sign_mail, config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
             Ok(sign) => {
                 if sign.is_some() {
                     checks.sign = Some(router::CredentialCheck { checked_at: router::now_secs() });
@@ -422,7 +429,15 @@ fn serve() -> ExitCode {
                     let s = Arc::clone(&store);
                     let f = Arc::clone(&firm);
                     let m = Arc::clone(&mail);
-                    match tokio::task::spawn_blocking(move || linchpin_app::sign_poller::poll_once(&s, &f, &m)).await {
+                    match tokio::task::spawn_blocking(move || {
+                        if restore_mail_paused {
+                            linchpin_app::sign_poller::poll_once_during_restore_pause(&s, &f)
+                        } else {
+                            linchpin_app::sign_poller::poll_once(&s, &f, &m)
+                        }
+                    })
+                    .await
+                    {
                         Ok((checked, inv, fi, errors)) if errors > 0 => {
                             log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
                         }
