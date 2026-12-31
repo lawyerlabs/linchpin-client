@@ -1,5 +1,5 @@
 use super::*;
-use crate::release::{IMAGE_ROLES, IMAGE_ROLES_V4};
+use crate::release::{IMAGE_ROLES, IMAGE_ROLES_V4, IMAGE_ROLES_V5};
 
 fn images() -> Vec<ImageInput<'static>> {
     IMAGE_ROLES.iter().map(|role| ImageInput { role, reference: format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)) }).collect()
@@ -84,4 +84,27 @@ fn schema_4_roles_add_the_plugins_and_draft_services_and_mounts() {
             && m.container() == format!("/var/lib/linchpin/{name}")
             && !m.read_only()));
     }
+}
+
+#[test]
+fn schema_5_roles_add_plugins_only_and_no_draft_service_or_mount() {
+    let images: Vec<_> = IMAGE_ROLES_V5
+        .iter()
+        .map(|role| ImageInput { role, reference: format!("ghcr.io/lawyerlabs/linchpin/{role}@sha256:{}", "a".repeat(64)) })
+        .collect();
+    let artifact = propose(&images, &IMAGE_ROLES_V5, r"C:\Linchpin\Data", r"D:\Backups").unwrap();
+    assert_eq!(artifact.services().len(), 8);
+    let plugins = artifact.services().iter().find(|s| s.name() == "plugins").unwrap();
+    assert_eq!(plugins.role(), "plugins");
+    assert_eq!(plugins.network(), Network::StaffNamespace);
+    assert!(artifact.mounts().iter().any(|m| m.service() == "plugins"
+        && m.host() == r"C:\Linchpin\Data\plugins"
+        && m.container() == "/var/lib/linchpin/plugins"
+        && !m.read_only()));
+    assert!(artifact.services().iter().all(|s| s.name() != "draft" && s.role() != "draft"));
+    assert!(artifact.mounts().iter().all(|m| m.service() != "draft"));
+    // A draft image smuggled into a schema-5 set fails the exact-role check.
+    let mut with_draft = images.clone();
+    with_draft.push(ImageInput { role: "draft", reference: format!("ghcr.io/lawyerlabs/linchpin/draft@sha256:{}", "a".repeat(64)) });
+    assert!(propose(&with_draft, &IMAGE_ROLES_V5, r"C:\Linchpin\Data", r"D:\Backups").is_err());
 }

@@ -792,6 +792,8 @@ struct App {
     /// The server does not have the package of the app yet.
     #[serde(default)]
     absent: bool,
+    #[serde(default)]
+    separate: bool,
 }
 
 impl Inventory {
@@ -1410,7 +1412,7 @@ async fn app_section(admin: &Admin, inventory: &Inventory, app: AppPlugin) -> St
         }
     };
     let notice = if installed.is_some() { String::new() } else { app_notice(app, licence, false, false) };
-    let (origin, update) = if apps::is_separate(app) {
+    let (origin, update) = if apps::is_separate(app) || inventory.apps.iter().any(|known| known.package == app.package_id() && known.separate) {
         let update = if inventory.lacks(app) || licence != Activation::Active { String::new() } else { apps::link(app, true) };
         ("is a separate download for a firm with a licence", update)
     } else {
@@ -1675,7 +1677,7 @@ async fn source(admin: &Admin, package: &str, digest: &str) -> &'static str {
         Some(app) if apps::is_separate(app) => {
             return "Source: made and signed by Linchpin. It is a separate download for your licence. This is not an approval.";
         }
-        Some(_) => return "Source: made and signed by Linchpin. It comes with your version of Linchpin. This is not an approval.",
+        Some(_) => return "Source: made and signed by Linchpin. This is not an approval.",
         None => {}
     }
     match admin.catalogue().await {

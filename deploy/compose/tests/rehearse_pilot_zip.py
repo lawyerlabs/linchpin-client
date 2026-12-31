@@ -75,7 +75,7 @@ server.serve_forever()
 """
 PROBE = f"""
 import socket, sys, time, urllib.request
-for url in ("http://127.0.0.2:8080/bootstrap", "http://127.0.0.2:7000/health", "http://127.0.0.2:8784/", "http://127.0.0.2:8785/"):
+for url in ("http://127.0.0.2:8080/bootstrap", "http://127.0.0.2:7000/health", "http://127.0.0.2:8784/"):
     for attempt in range(30):
         try:
             urllib.request.urlopen(urllib.request.Request(url, headers={{"Host": "{HOST}"}}), timeout=5)

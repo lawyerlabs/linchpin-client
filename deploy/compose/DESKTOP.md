@@ -163,8 +163,7 @@ A later setup or update keeps this choice. To turn it on again, remove `convert`
 
 ## Use External Plugins and Draft
 
-The plugin service and Draft run in the stack, but nobody can use them until an
-administrator activates them.
+The plugin service runs in the stack. Draft requires a separate installation. An administrator must activate the applicable licence and grant access.
 
 1. Get these values from Linchpin, and add them to `.env`. The keys are public:
 
@@ -178,11 +177,11 @@ administrator activates them.
 3. Run `docker compose restart app plugins`.
 4. In **Settings**, open **Manage plugins** and enter the activation code.
 
-Setup puts the signed Draft package from the image in `data/draft-package/`.
+On a schema 5 stack, install Draft separately. Keep any existing `data/draft-package/` for rollback.
 
-### Add Finance, Time or Assistant
+### Add Draft, Finance, Time or Assistant
 
-Finance, Time, Assistant and the Register are separate signed downloads. They are not in the release or in this setup.
+Draft, Finance, Time, Assistant and the Register are separate signed downloads. They are not in the release or in this setup.
 [Apps](RELEASE.md#apps) shows how to install them with a button in the staff app, or with commands. Setup makes their network, settings and folders,
 also if the firm never installs them. The service `app-gate` is the only way between Linchpin and an app.
 
@@ -406,7 +405,7 @@ docker compose exec edge tailscale --socket=/run/linchpin-tailscale/tailscaled.s
 docker compose exec share-edge tailscale --socket=/run/linchpin-tailscale/tailscaled.sock serve status
 ```
 
-The services `net`, `edge`, `auth`, `app`, `plugins`, `draft`, `app-gate`, `share-edge`,
+The services `net`, `edge`, `auth`, `app`, `plugins`, `app-gate`, `share-edge`,
 `share` and `share-manage` must be up. The second command must show `/` and `/app/` on the staff address,
 with no Funnel. The third command must show `Funnel on`, and only `/s/`,
 `/v1/shares/` and `/assets/`. The stack opens no ports on this computer.

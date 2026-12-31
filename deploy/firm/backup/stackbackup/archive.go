@@ -308,6 +308,9 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 		return m, nil, errors.New("another version of Linchpin made this backup. Use the version that made it")
 	}
 	found := contents{}
+	// The bundled service and the package share one store, independent of activation.
+	var draftRecords bool
+	var draftRoot string
 	for {
 		header, err = archive.Next()
 		if err == io.EOF {
@@ -328,6 +331,19 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 		}
 		if (name == "apps" || name == assistantFolder) && header.Typeflag != tar.TypeDir {
 			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
+		}
+		if volume == "draft-state" && header.Typeflag == tar.TypeReg && path.Base(relative) != "lock" {
+			if path.Base(relative) == "key" {
+				if header.Mode&0077 != 0 || (header.Size != 32 && header.Size != 33) {
+					return m, nil, errors.New("invalid Draft key size or permissions")
+				}
+				if draftRoot != "" {
+					return m, nil, errors.New("ambiguous Draft state")
+				}
+				draftRoot = path.Dir(name)
+			} else {
+				draftRecords = true
+			}
 		}
 		if target != nil {
 			to.apply(header)
@@ -362,6 +378,16 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	for _, volume := range volumes {
 		if volume != "apps" && found[volume] == "" {
 			return m, nil, fmt.Errorf("the backup is incomplete: %s is missing", volume)
+		}
+	}
+	if draftRecords && draftRoot == "" {
+		return m, nil, errors.New("Draft records are missing draft-state/key")
+	}
+	if draftRoot != "" {
+		for _, dir := range []string{"drafts", "contents", "proceedings", "audit", "state"} {
+			if !strings.HasPrefix(found[path.Join(draftRoot, dir)], string(tar.TypeDir)+" ") {
+				return m, nil, fmt.Errorf("incomplete Draft state: missing %s directory", dir)
+			}
 		}
 	}
 	return m, found, nil

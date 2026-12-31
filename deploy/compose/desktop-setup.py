@@ -37,6 +37,7 @@ SHARE_STATE = Path("/instance/share-state")
 PLUGINS = Path("/instance/plugins")
 PLUGINS_STATE = Path("/instance/plugins-state")
 DRAFT = Path("/instance/draft")
+DRAFT_STATE = Path("/instance/draft-state")
 # A plugin backend reads the folder with its name, and its proxy the folder with "-tls". Both are parts of the
 # plugin configuration, so a backup has them. LegalX is optional: compose.legalx.yaml adds it to the stack.
 CANLII, LEGALX = "canlii", "legalx"
@@ -48,8 +49,6 @@ APP_DOWNLOADS, APP_STATUS = Path("/instance/app-downloads"), Path("/instance/app
 # The services write to these. Setup only makes them private.
 SERVICE_FOLDERS = (*(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package")),
                    APPS, APP_PACKAGES, APP_DOWNLOADS, APP_STATUS)
-# The signed Draft package of this image, and the folder where the plugin service reads it.
-SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
@@ -314,7 +313,58 @@ def confirm_new():
         sys.exit("Nothing was changed.")
 
 
+def check_draft_transition():
+    """Check restored identities before setup could mint replacements or change manifest paths."""
+    path = PLUGINS / "plugins.json"
+    current = json.loads(path.read_text()).get("draft") if path.exists() else None
+    if not current:
+        if any(DRAFT_STATE.iterdir()):
+            sys.exit("Draft data exists without its plugin settings. Restore them together.")
+        return
+    if current.get("manifest_file") == "/instance/app-packages/draft/manifest.json":
+        return
+    if (current.get("manifest_file"), current.get("signature_file")) != (
+            "/instance/draft-package/manifest.json", "/instance/draft-package/manifest.sig"):
+        sys.exit("Draft has custom manifest paths. Preserve the installation and review its configuration before migration.")
+    try:
+        config = json.loads((DRAFT / "draft.json").read_text())
+        ids = json.loads((SETUP / "deployment.json").read_text())
+        auth = (APP / "auth-installation-id").read_text().strip()
+        if (ids["draft_installation_id"] != config["product_installation_id"] or auth != config["auth_installation_id"]
+                or config["state_dir"] != "/instance/state" or config["listen"] != f"{LOOPBACK}:8785"
+                or config["plugins_origin"] != f"http://{LOOPBACK}:8784"
+                or config["auth_origin"] != AUTH_ORIGIN or config.get("template_assistant")):
+            sys.exit("Draft has different identities, storage or connections. Keep the original stopped and review before migration.")
+        for key in (PLUGINS / "draft-access.credential", DRAFT / "staff.credential", APP / "draft-staff.credential"):
+            if key.is_symlink() or not re.fullmatch(rb"[0-9a-f]{64}", key.read_bytes()):
+                sys.exit("Restore the original Draft credentials before migration.")
+        if (DRAFT / "draft-access.credential").read_bytes() != (PLUGINS / "draft-access.credential").read_bytes():
+            sys.exit("The restored Draft and Plugins credentials disagree.")
+        if not any(DRAFT_STATE.iterdir()):
+            return
+        if (DRAFT_STATE / "lock").is_symlink():
+            sys.exit("Invalid Draft state lock.")
+        with (DRAFT_STATE / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            key = DRAFT_STATE / "key"
+            if not key.is_file() or key.is_symlink() or key.stat().st_mode & 0o077 or key.stat().st_size not in (32, 33):
+                sys.exit("Restore the original Draft key with owner-only permissions.")
+            if key.stat().st_size == 33:
+                with key.open("rb") as raw:
+                    if raw.read(1) != b"\x02":
+                        sys.exit("The backup needs a different Draft reader.")
+            for name in ("drafts", "contents", "proceedings", "audit", "state"):
+                folder = DRAFT_STATE / name
+                if folder.is_symlink() or not folder.is_dir():
+                    sys.exit("The Draft restore is incomplete. Keep the original backup.")
+    except BlockingIOError:
+        sys.exit("Stop the legacy Draft service before migration.")
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("Cannot verify the restored Draft state and identities. No settings have changed.")
+
+
 def guide():
+    check_draft_transition()
     licence_keys()  # A wrong value stops setup here, before anything changes.
     confirm_new()
     auth_config = AUTH / "auth.json"
@@ -355,7 +405,7 @@ def guide():
           + ("Linchpin starts now." if script else "Start Linchpin with this command:\n  docker compose up -d"))
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
-              "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy"
+              "  docker compose restart auth app share share-manage plugins canlii canlii-proxy"
               + (" legalx legalx-proxy" if has_legalx() else ""))
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
@@ -879,10 +929,6 @@ def configure_plugins():
         write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
     for name in ("receipt", "draft-receipt"):
         (PLUGINS_STATE / name).mkdir(exist_ok=True)
-    # The plugin service checks the signature. An image without the package leaves the folder unchanged.
-    for name in ("manifest.json", "manifest.sig"):
-        if (SHIPPED_PACKAGE / name).is_file():
-            write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
     access = shared_credential("draft-access.credential", PLUGINS, DRAFT)
     connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
     management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
@@ -903,13 +949,11 @@ def configure_plugins():
         "receipt_keys": {},
         "backends": {},
         "vault_key_file": "/instance/vault-key/plugin-vault.key",
-        "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
-                  "manifest_file": "/instance/draft-package/manifest.json",
-                  "signature_file": "/instance/draft-package/manifest.sig",
-                  "access_credential_file": access},
         **configure_apps(connection, plugins_origin, ids),
         **current,
     }
+    # Keep the original receipt and service credentials. Only the installer publishes a manifest.
+    wanted["draft"] = {**package_files("draft", "draft"), "access_credential_file": access}
     if keys:
         wanted["receipt_keys"] = keys
     if "firm.canlii" not in wanted["backends"]:

@@ -72,7 +72,7 @@ func useStack(t *testing.T, s *stack) {
 	put(t, s, "app-state/records/audit.log", "delete record=1\n", 0o644)
 	put(t, s, "share-state/blobs/ab/file", strings.Repeat("blob", 100_000), 0o640)
 	put(t, s, "plugins-state/plugin-keys/one", "sealed plugin key", 0o600)
-	put(t, s, "draft-state/key", "document key", 0o600)
+	put(t, s, "draft-state/key", strings.Repeat("k", 32), 0o600)
 	for _, name := range []string{"drafts/one.meta", "contents/one", "proceedings/one.meta", "state/purge", "audit/1"} {
 		put(t, s, "draft-state/"+name, "sealed "+name, 0o600)
 	}
@@ -245,6 +245,32 @@ func TestAssistantStateSurvivesDesktopBackup(t *testing.T) {
 		t.Fatal("restored an app outside the backup scope")
 	}
 	fails(t, target.run([]string{"restore"}), "already has data")
+}
+
+func TestBackupRefusesIncompleteDraft(t *testing.T) {
+	for _, name := range []string{"key", "contents"} {
+		s, _ := newStack(t, t.TempDir())
+		useStack(t, s)
+		if err := os.RemoveAll(filepath.Join(s.data, "draft-state", name)); err != nil {
+			t.Fatal(err)
+		}
+		fails(t, s.run([]string{"create"}), "Draft")
+	}
+}
+
+func TestBackupRefusesRunningDraftStore(t *testing.T) {
+	source, _ := newStack(t, t.TempDir())
+	useStack(t, source)
+	put(t, source, "draft-state/lock", "", 0o600)
+	file, err := os.Open(filepath.Join(source.data, "draft-state/lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	fails(t, source.run([]string{"create"}), "Linchpin is running")
 }
 
 func TestBackupRefusesRunningAssistantStore(t *testing.T) {
@@ -636,5 +662,41 @@ func TestRefusesHostileArchives(t *testing.T) {
 			_, _, err = readArchive(&sealed, identity, root, owner{})
 			fails(t, err, "not permitted")
 		})
+	}
+}
+
+func TestOptionalDraftRestore(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		source, out := newStack(t, t.TempDir())
+		useStack(t, source)
+		if installed {
+			put(t, source, "draft-state/key", "\x02"+strings.Repeat("d", 32), 0600)
+			put(t, source, "draft-state/templates/firm", "sealed template", 0600)
+			put(t, source, "draft-state/templates/audit/1", "sealed event", 0600)
+		} else {
+			if err := os.RemoveAll(filepath.Join(source.data, "draft-state")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(source.data, "draft-state"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := source.run([]string{"create"}); err != nil {
+			t.Fatal(err)
+		}
+		key := regexp.MustCompile(`AGE-SECRET-KEY-1[A-Z0-9]+`).FindString(out.String())
+		target := restoreTarget(t, source, key)
+		if err := target.run([]string{"restore"}); err != nil {
+			t.Fatal(err)
+		}
+		if target.exists("draft-state/key") != installed {
+			t.Fatal("changed Draft presence")
+		}
+		restored := tree(t, target.data)
+		for name, value := range tree(t, source.data) {
+			if strings.HasPrefix(name, "draft-state/") && restored[name] != value {
+				t.Errorf("changed %s", name)
+			}
+		}
 	}
 }

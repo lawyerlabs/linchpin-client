@@ -1,4 +1,4 @@
-// Command release-signer signs a firm release manifest (schema 3 or 4) into the envelope that
+// Command release-signer signs a firm release manifest (schema 3, 4 or 5) into the envelope that
 // Setup verifies in apps/firm-setup/src/release.rs. Standard library only.
 //
 // The Ed25519 seed (base64) comes from LINCHPIN_RELEASE_SIGNING_KEY; it is never a flag,
@@ -30,6 +30,7 @@ import (
 const (
 	domainV3     = "linchpin-release-v3\x00"
 	domainV4     = "linchpin-release-v4\x00"
+	domainV5     = "linchpin-release-v5\x00"
 	domainApp    = "linchpin-app-plugin-v1\x00"
 	domainPack   = "linchpin-app-package-v1\x00"
 	appKeyPrefix = "app-plugin-"
@@ -106,7 +107,7 @@ func envelope(key ed25519.PrivateKey, keyID, domain, member string, manifest []b
 }
 
 // domainFor selects the signature domain from the manifest's top-level
-// integer schema: 3 or 4. Missing, duplicate, or any other schema is refused.
+// integer schema: 3, 4 or 5. Missing, duplicate, or any other schema is refused.
 func domainFor(manifest []byte) (string, error) {
 	dec := json.NewDecoder(strings.NewReader(string(manifest)))
 	if _, err := dec.Token(); err != nil { // opening brace
@@ -139,6 +140,8 @@ func domainFor(manifest []byte) (string, error) {
 		return domainV3, nil
 	case "4":
 		return domainV4, nil
+	case "5":
+		return domainV5, nil
 	}
 	return "", errors.New("unsupported manifest schema")
 }

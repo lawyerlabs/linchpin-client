@@ -159,20 +159,21 @@ func (s *stack) lock() (release func(), err error) {
 	if err := s.checkAssistantFolders(); err != nil {
 		return nil, err
 	}
-	assistantState := assistantFolder + "/state"
-	if err := fs.WalkDir(os.DirFS(s.data), assistantState, func(name string, entry fs.DirEntry, err error) error {
-		if name == assistantState && errors.Is(err, fs.ErrNotExist) {
+	for _, state := range []string{assistantFolder + "/state", "draft-state"} {
+		if err := fs.WalkDir(os.DirFS(s.data), state, func(name string, entry fs.DirEntry, err error) error {
+			if name == state && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if entry.Name() == "lock" && entry.Type().IsRegular() {
+				paths = append(paths, filepath.Join(s.data, name))
+			}
 			return nil
+		}); err != nil {
+			return nil, err
 		}
-		if err != nil {
-			return err
-		}
-		if entry.Name() == "lock" && entry.Type().IsRegular() {
-			paths = append(paths, filepath.Join(s.data, name))
-		}
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	for _, path := range paths {
 		file, err := os.Open(path)
