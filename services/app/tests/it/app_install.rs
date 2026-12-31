@@ -31,7 +31,11 @@ fn keys() -> &'static [linchpin_app_package::Key] {
 }
 
 fn manifest(app: &str, revision: u64) -> String {
-    let label = if app == "time" { "Time" } else { "Finance" };
+    let label = match app {
+        "time" => "Time",
+        "draft" => "Draft",
+        _ => "Finance",
+    };
     json!({"schema": 2, "type": "app", "id": format!("linchpin.{app}"), "version": format!("{revision}.0.0"), "label": label, "app": app}).to_string()
 }
 
@@ -44,15 +48,16 @@ fn register_revision(app: &str) -> u64 {
 }
 
 fn envelope(app: &str, revision: u64) -> String {
-    let (archive, served) = (archive(app, revision), app == "finance" || app == "time");
+    let (archive, served) = (archive(app, revision), matches!(app, "finance" | "time" | "draft"));
     let package = json!({
         "schema": 1, "id": format!("linchpin.{app}"), "version": format!("{revision}.0.0"), "revision": revision, "state": "active",
         "host_contract": 1, "module": served.then_some(app),
         "app": served.then(|| json!({"manifest": manifest(app, revision), "signature": "A".repeat(86)})),
-        "requires": if served { json!([{"id": "linchpin.register", "revision": register_revision(app)}]) } else { json!([]) },
-        "connections": if served { json!(["auth", "plugins", "register"]) } else { json!([]) },
+        "requires": if served && app != "draft" { json!([{"id": "linchpin.register", "revision": register_revision(app)}]) } else { json!([]) },
+        "connections": if app=="draft" {json!(["auth","plugins"])} else if served { json!(["auth", "plugins", "register"]) } else { json!([]) },
         "service": {"image": format!("sha256:{}", sha256_hex(&archive)), "archive": {"sha256": sha256_hex(&archive), "bytes": archive.len()},
-            "command": [format!("/opt/linchpin/bin/linchpin-{app}")], "folders": ["companies"], "memory_mb": 512},
+            "command": if app=="draft" {json!(["/opt/linchpin/bin/linchpin-draft-service","/instance/config/draft.json"])} else {json!([format!("/opt/linchpin/bin/linchpin-{app}")])},
+            "folders": if app=="draft" {json!([])} else {json!(["companies"])}, "memory_mb": 512},
     })
     .to_string();
     let signature = STANDARD.encode(key().sign(&[b"linchpin-app-package-v1\0", package.as_bytes()].concat()));
@@ -139,8 +144,11 @@ impl Desk {
                     let body: Value = serde_json::from_str(&body).unwrap();
                     assert_eq!((&body["deployment"], &body["credential"]), (&json!("deployment"), &json!(expected)));
                     let revision = *revision.lock().unwrap();
-                    json!({"packages": [envelope("register", register_revision(app)), envelope(app, revision)], "pass": "pass", "expires_at": 1})
-                        .to_string()
+                    let mut packages = vec![envelope(app, revision)];
+                    if app != "draft" {
+                        packages.insert(0, envelope("register", register_revision(app)));
+                    }
+                    json!({"packages": packages, "pass": "pass", "expires_at": 1}).to_string()
                 }),
             )
             .route(
@@ -155,6 +163,7 @@ impl Desk {
                         archive("finance", 2),
                         archive("time", 1),
                         archive("time", 2),
+                        archive("draft", 1),
                     ];
                     (StatusCode::PARTIAL_CONTENT, known.into_iter().find(|bytes| sha256_hex(bytes) == digest).unwrap())
                 }),
@@ -216,8 +225,13 @@ impl Desk {
         std::fs::remove_file(path).unwrap();
         let revision = *self.offered.lock().unwrap();
         let installed = |app: &str, revision: u64| Installed { app: app.into(), version: format!("{revision}.0.0"), revision };
-        let installed =
-            if state == Phase::Installed { vec![installed("register", register_revision(self.app)), installed(self.app, revision)] } else { vec![] };
+        let installed = if state != Phase::Installed {
+            vec![]
+        } else if self.app == "draft" {
+            vec![installed(self.app, revision)]
+        } else {
+            vec![installed("register", register_revision(self.app)), installed(self.app, revision)]
+        };
         self.report(&Status { seen: linchpin_app::router::now_secs(), request: Some(asked.id.clone()), state, reason: reason.into(), installed });
         asked
     }
@@ -363,11 +377,30 @@ async fn nothing_is_asked_without_a_licence_an_installer_or_the_right_person() {
         let seen = send(staff.clone(), method, &path, &fields, Some(&format!("https://{HOST}"))).await;
         assert_eq!(seen.status, StatusCode::FORBIDDEN, "{method} {path}");
     }
-    for path in ["/app/admin/plugins/apps/draft", "/app/admin/plugins/apps/register", "/app/admin/plugins/apps/..%2Fx"] {
+    for path in ["/app/admin/plugins/apps/unknown", "/app/admin/plugins/apps/register", "/app/admin/plugins/apps/..%2Fx"] {
         assert_eq!(desk.get(path).await.status, StatusCode::NOT_FOUND, "{path}");
     }
     assert_eq!(desk.licensing.load(SeqCst), asked);
     assert!(desk.service.changes.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_requires_its_own_licence_and_installs_without_register() {
+    let desk = Desk::for_app("draft").await;
+    let path = "/app/admin/plugins/apps/draft";
+    *desk.service.activation.lock().unwrap() = "expired";
+    let refused = desk.get(path).await;
+    assert!(refused.body.contains("The Draft licence has expired.") && !refused.body.contains("Approve and install"), "{}", refused.body);
+    assert_eq!(desk.licensing.load(SeqCst), 0);
+    *desk.service.activation.lock().unwrap() = "active";
+    let review = desk.get(path).await;
+    assert!(review.body.contains("Approve and install"), "{}", review.body);
+    assert_eq!(desk.post(&review).await.status, StatusCode::SEE_OTHER);
+    let asked = desk.installer(Phase::Installed, "").await;
+    assert_eq!(asked.app, "draft");
+    assert!(asked.needs.is_empty());
+    let result = desk.result().await;
+    assert!(result.body.contains("Draft is ready."), "{}", result.body);
 }
 
 #[tokio::test(flavor = "multi_thread")]
