@@ -161,7 +161,8 @@ browser application.
 Built, optional and not released:
 
 - **[Capture](docs/features/capture.md)** — staff record and transcribe on
-the firm's server (**Record**). The guided setup does not configure it.
+the firm's server (**Record**). The guided setup turns it on and downloads the
+speech model.
 - **[Draft](docs/features/draft.md)** — Ontario court documents. Needs its
 own licence and an administrator's approval.
 - **[External Plugins](docs/features/external-plugins.md)** — approved
