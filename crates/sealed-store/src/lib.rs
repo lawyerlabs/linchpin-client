@@ -413,6 +413,10 @@ pub fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
 
 #[cfg(test)]
 mod tests {
+    use super::acquire_state_lock;
+    #[cfg(target_os = "linux")]
+    use super::{File, RecoveryGuard, StoreError};
+
     #[cfg(target_os = "linux")]
     #[test]
     fn recovery_handoff_rereads_pause_and_keeps_the_lock_out_of_children() {
@@ -448,8 +452,6 @@ mod tests {
         std::fs::remove_file(path.join("sign-mail-paused")).unwrap();
         assert!(!RecoveryGuard::at(&path).unwrap().marker_present("sign-mail-paused").unwrap());
     }
-
-    use super::acquire_state_lock;
 
     #[test]
     fn dropping_the_lock_releases_it_while_a_copy_of_the_file_is_open() {
