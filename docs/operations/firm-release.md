@@ -58,8 +58,8 @@ From the source checkout, after the owner signs the release manifest:
 
 ```sh
 python3 deploy/compose/make-release-bundle.py ./linchpin-stack manifest.json envelope.json \
-  linchpin-v0.1.0-linux-x86_64.tar.gz
-sha256sum linchpin-v0.1.0-linux-x86_64.tar.gz > SHA256SUMS
+  linchpin-v0.1.0-linux-x86_64.tar.gz &&
+sha256sum linchpin-v0.1.0-linux-x86_64.tar.gz > SHA256SUMS &&
 openssl pkeyutl -sign -inkey /path/to/distribution-key.pem -rawin \
   -in SHA256SUMS -out SHA256SUMS.sig
 ```
