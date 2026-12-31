@@ -33,6 +33,10 @@ class ReleaseBundle(unittest.TestCase):
                 self.assertNotIn(b"compose.build.yaml", archive.extractfile(prefix + ".env").read())
                 self.assertEqual(archive.extractfile(prefix + "release.json").read(), envelope.read_bytes())
                 self.assertTrue(archive.getmember(prefix + "linchpin-stack").mode & 0o111)
+                for name in ("data/app-packages", "data/app-downloads", "data/app-status"):
+                    directory = archive.getmember(prefix + name)
+                    self.assertTrue(directory.isdir())
+                    self.assertFalse(directory.mode & 0o077)
                 for filename in ("compose.yaml", "compose.desktop.yaml"):
                     body = archive.extractfile(prefix + filename).read()
                     official = [line for line in body.splitlines() if b"image: " in line and b"${" not in line]

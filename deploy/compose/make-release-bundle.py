@@ -60,6 +60,13 @@ def main():
     folder = f"linchpin-{version}-linux-x86_64{label}"
     settings = source(commit, "deploy/compose/desktop.env").replace(b":compose.build.yaml", b"")
     with tarfile.open(args.output, "x:gz") as archive:
+        # Restore excludes these working directories, but signed install needs
+        # their bind mounts to exist and the stack owner must be able to use them.
+        for name in ("backups", "data", "data/app-packages", "data/app-downloads", "data/app-status"):
+            directory = tarfile.TarInfo(f"{folder}/{name}")
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o700
+            archive.addfile(directory)
         for name in SETUP_FILES:
             add(archive, f"{folder}/{name}", source(commit, f"deploy/compose/{name}"))
         for name in ("LICENSE-MIT", "LICENSE-APACHE", "NOTICE"):
