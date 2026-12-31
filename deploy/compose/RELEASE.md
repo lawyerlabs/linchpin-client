@@ -31,7 +31,11 @@ Do this in a new stack folder, before you run setup. Setup then runs from the si
    docker compose run --rm init
    ```
 
-   To restore a backup on a new computer, run `docker compose run --rm restore` in its place. If the data of an earlier setup is in Docker volumes, run the `move` command of [Move the data](DESKTOP.md#move-the-data-of-an-earlier-setup) before setup.
+   To restore a backup on a new computer, run `docker compose run --rm restore` in its place.
+   The Linux release bundle already contains the empty app working directories. In a guided
+   folder without them, run `install -d -m 0700 data/app-packages data/app-downloads data/app-status`
+   as the stack owner before restoring. If the data of an earlier setup is in Docker volumes,
+   run the `move` command of [Move the data](DESKTOP.md#move-the-data-of-an-earlier-setup) before setup.
 5. [Install](#install) the release.
 
 If the installation fails, the tool removes the `LINCHPIN_RELEASE_` lines from `.env`. To run setup again after that, first run `prepare` again.
