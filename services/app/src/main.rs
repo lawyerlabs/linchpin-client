@@ -15,8 +15,6 @@ use linchpin_app::{
 };
 use linchpin_auth_client::members::MembersClient;
 use linchpin_auth_client::{Secret, Server, Trust, admission::PlanProduct, session_bridge::SessionBridge};
-use linchpin_sealed_store::RecoveryGuard;
-use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -174,24 +172,49 @@ fn main() -> ExitCode {
     serve()
 }
 
-fn recovery_startup(args: &[OsString]) -> Result<(Option<RecoveryGuard>, &[OsString], bool), String> {
-    let (guard, args) = RecoveryGuard::for_args(args).map_err(|error| format!("cannot take the recovery guard: {error}"))?;
-    let mail_paused = guard
-        .as_ref()
-        .map(|guard| guard.marker_present("sign-mail-paused"))
-        .transpose()
-        .map_err(|error| format!("cannot check the Sign mail pause: {error}"))?
-        .unwrap_or(false);
-    Ok((guard, args, mail_paused))
+fn spawn_sign_poller(
+    store: Arc<linchpin_app::sign_drafts::DraftStore>,
+    firm: Arc<dyn linchpin_app::firm_sign::FirmForward>,
+    mail: Arc<dyn linchpin_sendmail::MailTransport>,
+    restore_mail_paused: bool,
+) {
+    tokio::spawn(async move {
+        loop {
+            let secs = 90 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() % 60) as u64;
+            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+            let s = Arc::clone(&store);
+            let f = Arc::clone(&firm);
+            let m = Arc::clone(&mail);
+            match tokio::task::spawn_blocking(move || {
+                if restore_mail_paused {
+                    linchpin_app::sign_poller::poll_once_during_restore_pause(&s, &f)
+                } else {
+                    linchpin_app::sign_poller::poll_once(&s, &f, &m)
+                }
+            })
+            .await
+            {
+                Ok((checked, inv, fi, errors)) if errors > 0 => {
+                    log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
+                }
+                Ok((checked, inv, fi, _)) => log::info!("sign poller: checked={checked} inv={inv} filed={fi}"),
+                Err(e) => log::warn!("sign poller panicked: {e:?}"),
+            }
+        }
+    });
 }
 
 fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (_recovery_guard, args, restore_mail_paused) = match recovery_startup(&args) {
-        Ok(startup) => startup,
-        Err(error) => return fail(&error),
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let (recovery_guard, args) = match linchpin_sealed_store::RecoveryGuard::for_args(&args) {
+        Ok(guard_and_args) => guard_and_args,
+        Err(error) => return fail(&format!("cannot take the recovery guard: {error}")),
+    };
+    let restore_mail_paused = match recovery_guard.as_ref().map(|guard| guard.marker_present("sign-mail-paused")).transpose() {
+        Ok(paused) => paused.unwrap_or(false),
+        Err(error) => return fail(&format!("cannot check the Sign mail pause: {error}")),
     };
     let mut config_path: Option<PathBuf> = None;
     let mut i = 0;
@@ -436,32 +459,8 @@ fn serve() -> ExitCode {
                 }
             });
         }
-        if let (Some(store), Some(firm), Some(mail)) = (sign_drafts.clone(), sign_firm, sign_mail) {
-            tokio::spawn(async move {
-                loop {
-                    let secs =
-                        90 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() % 60) as u64;
-                    tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
-                    let s = Arc::clone(&store);
-                    let f = Arc::clone(&firm);
-                    let m = Arc::clone(&mail);
-                    match tokio::task::spawn_blocking(move || {
-                        if restore_mail_paused {
-                            linchpin_app::sign_poller::poll_once_during_restore_pause(&s, &f)
-                        } else {
-                            linchpin_app::sign_poller::poll_once(&s, &f, &m)
-                        }
-                    })
-                    .await
-                    {
-                        Ok((checked, inv, fi, errors)) if errors > 0 => {
-                            log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
-                        }
-                        Ok((checked, inv, fi, _)) => log::info!("sign poller: checked={checked} inv={inv} filed={fi}"),
-                        Err(e) => log::warn!("sign poller panicked: {e:?}"),
-                    }
-                }
-            });
+        if let (Some(store), Some(firm), Some(mail)) = (sign_drafts, sign_firm, sign_mail) {
+            spawn_sign_poller(store, firm, mail, restore_mail_paused);
         }
         let app = router::routes_with_assistant_admin(
             state,
