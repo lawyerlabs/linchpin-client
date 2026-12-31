@@ -300,8 +300,17 @@ For a `suspended` or `deactivated` account, a new `POST` answers `403`
 
 ### `POST /v1/submissions/{id}/filed`
 
-The app calls this after the signed record is saved on the firm's server. Empty body.
-The `X-Linchpin-User` is the owner of the request.
+The confirmation can lead to permanent erasure of the hosted copy. The app sends it only
+after the signed PDF, the signing certificate and the full audit log are saved on the
+firm's server. The `X-Linchpin-User` is the owner of the request.
+
+```json
+{ "sha256": "0e5751c026e543b2e8ab2eb06099daa1d1e5df47778f7787faab45cdf12fe3a8" }
+```
+
+`sha256` is 64 lowercase hex characters: the hash of the signed PDF that the app reads
+back from its own disk. It equals the `x-sign-artifact-sha256` header of the signed
+artifact.
 
 `200`:
 
@@ -309,10 +318,32 @@ The `X-Linchpin-User` is the owner of the request.
 { "filed": true }
 ```
 
-The service then deletes its copy of the documents and retries a failed delete. A repeat
-answers `200`. `404` `not_found`; `409` `not_accepted` or `not_completed`. A `404` from
-an earlier Sign service is not an error for the record: the app tries again later.
-After deletion, the artifact routes answer `410` `deleted`.
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_request` | The hash is missing or malformed |
+| 404 | `not_found` | No such request for this user |
+| 409 | `not_accepted`, `not_completed` | The request has not finished |
+| 409 | `hash_mismatch` | The hash differs from the service's signed file. Nothing is recorded or erased |
 
-The service deletes declined, expired and cancelled requests itself, 30 days after they
-close. The app does not call for them.
+A repeat with the same hash answers `200`. On `hash_mismatch` the app keeps what it saved,
+does not confirm, fetches the file again, and tells the administrator if it persists. A
+`404` from an earlier Sign service is not an error for the record: the app tries again
+later.
+
+### What the service erases
+
+Not live until erasure is switched on. Where it is on, the service erases its PDF after it
+accepts a confirmation, and its signing record 3 days after that. The confirmation itself
+erases nothing. LawyerLabs cannot recover a copy that a firm loses after erasure, so firms
+need their own backups.
+
+After erasure the artifact routes answer `410`:
+
+```json
+{ "error": "deleted" }
+```
+
+This is normal when the firm already holds its copy. When it does not, the app says so.
+
+The service handles declined, expired and cancelled requests itself. The app does not call
+for them.
