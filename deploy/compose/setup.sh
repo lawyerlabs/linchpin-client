@@ -131,9 +131,18 @@ fi
 # A variable of the terminal would replace the value in .env.
 unset RUN_UID RUN_GID SHARE_NETWORK
 
-mkdir -p data backups
 project=${COMPOSE_PROJECT_NAME:-$(setting COMPOSE_PROJECT_NAME)}
 [ -n "$project" ] || stop 'COMPOSE_PROJECT_NAME is not in the file .env. Do the first step of the instructions again.'
+if [ -n "$release" ]; then
+    containers=$(docker ps --all --quiet --filter "label=com.docker.compose.project=$project")
+    if [ -n "$containers" ]; then
+        # Docker emits one whitespace-free container ID per line.
+        # shellcheck disable=SC2086
+        owners=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' $containers | sort -u)
+        [ "$owners" = "$(pwd -P)" ] || stop "Compose project $project belongs to another folder. Choose a unique COMPOSE_PROJECT_NAME in .env."
+    fi
+fi
+mkdir -p data backups
 networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project")
 # A folder that this user cannot read has data of a service, so "find" must also succeed.
 if [ -z "$networks" ] && files=$(find data/ ! -type d 2>/dev/null) && [ -z "$files" ]; then

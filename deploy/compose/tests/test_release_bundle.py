@@ -51,14 +51,19 @@ class ReleaseBundle(unittest.TestCase):
             work = Path(temp)
             (work / "setup.sh").write_bytes((COMPOSE / "setup.sh").read_bytes())
             (work / "release.json").touch()
-            (work / ".env").touch()
+            (work / ".env").write_text("COMPOSE_PROJECT_NAME=linchpin-staff\n")
+            tool = work / "linchpin-stack"
+            tool.write_text("#!/bin/sh\nexit 0\n")
+            tool.chmod(0o755)
             docker = work / "docker"
             docker.write_text("""#!/bin/sh
 case "$*" in
     info) exit 0 ;;
     "compose version --short") echo 2.24.4 ;;
     "version --format"*) echo 29.0.0 ;;
-    "info --format"*) echo classic ;;
+    "info --format"*) echo "${DRIVER:-classic}" ;;
+    "ps --all --quiet"*) echo 0123abcd ;;
+    "inspect --format"*) echo /another/installation ;;
     *) exit 99 ;;
 esac
 """)
@@ -69,6 +74,10 @@ esac
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertFalse((work / "data").exists())
+            env["DRIVER"] = "io.containerd.snapshotter.v1"
+            result = subprocess.run(["sh", work / "setup.sh", "--signed", "v0.1.0"], env=env, text=True, capture_output=True)
+            self.assertIn("belongs to another folder", result.stderr)
+            self.assertFalse((work / "data").exists())
 
 
 if __name__ == "__main__":
