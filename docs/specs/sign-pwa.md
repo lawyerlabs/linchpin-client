@@ -264,7 +264,7 @@ draft or submission owner as the target's `auth_user_id`.
   and actor recorded; encrypted at rest; persists across restart; no call to
   the Linchpin API before Send. Prior art: `services/app/tests/it`.
 - **Send relay:** with a stub Linchpin API — full send; PDF removed after an
-  accepted send; the sixth free send refused before dispatch; lost-response
+  accepted send; the eleventh free send refused before dispatch; lost-response
   recovery makes no second dispatch; an uncertain send stays blocked after a
   restart; unlinked member refused. A linked member's send is deferred.
 - **Linchpin API:** owner and actor stored and returned; direct calls with a

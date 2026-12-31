@@ -16,7 +16,7 @@ processing, credentials, email delivery or deployment.
   shared across Sign and Share. Creation or reactivation of another active
   staff member is refused at the limit. Existing accounts above the limit are
   not disabled. Authentication and existing administration remain available.
-- Paid removes the separate Free caps of five accepted Sign sends and five
+- Paid removes the separate Free caps of ten accepted Sign sends and five
   successful Share creations per deployment per UTC month. It does not remove
   authorization, rate limits, storage safeguards or provider restrictions.
 - The paid entitlement works offline until its paid expiry. Existing content,

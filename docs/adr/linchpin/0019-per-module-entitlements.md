@@ -10,6 +10,10 @@ authorizes no live issuance, payment, credential use or deployment.
 
 **Draft amendment (lawyerlabs/linchpin-ops#80):** Accepted by the operator on 2026-12-22. See [ADR 0026](0026-draft-app-plugin.md) decision 3 for the `draft` module.
 
+**Free Sign amendment (2026-12-31):** The Sign cap of 5 per UTC month is
+superseded. Free Sign now gives ten accepted Sign sends each UTC calendar month, in single-firm mode and in hosted firm mode.
+The other caps and limits in this record do not change.
+
 **Date:** 2026-12-18
 
 **Owner decisions:** 2026-12-20 (records all prior open questions)
@@ -155,7 +159,8 @@ the legacy wire projection. The service does not enforce the former Free cap.
 - Extends decision 1: the Free caps become per-module limits. The Sign and
   Share caps (5 per UTC month) and the CAD $100 Sign+Share bundle price are
   unchanged. Prices for redaction, batch conversion and the MCP gateway are
-  not decided here.
+  not decided here. (Sign cap superseded on 2026-12-31: see the Free Sign
+  amendment at the top.)
 - Extends decision 8: each service verifies the receipt and acts only on
   its own module.
 
