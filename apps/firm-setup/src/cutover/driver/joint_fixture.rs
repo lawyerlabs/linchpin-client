@@ -135,9 +135,14 @@ fn opt_in_joint_disposable_rehearsal() {
         assert!(joint.docker.cleanup().is_ok());
         println!("synthetic cutover outcome: {expected:?}");
     }
+    expired_backups_rehearsal(&image, &child);
+    interrupted_intent_rehearsal(&image, &child);
+}
+
+fn expired_backups_rehearsal(image: &str, child: &str) {
     for expire_after_approval in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let mut joint = setup(&image, Path::new(&child), docker_fixture::Candidate::Healthy, false);
+        let mut joint = setup(image, Path::new(child), docker_fixture::Candidate::Healthy, false);
         let driver = Driver::new(root.path(), joint.binding.target.clone());
         if !expire_after_approval {
             joint.backup.expire().unwrap();
@@ -159,8 +164,11 @@ fn opt_in_joint_disposable_rehearsal() {
         assert!(joint.docker.cleanup().is_ok());
         println!("expired backup did not mutate the runtime: {outcome:?}");
     }
+}
+
+fn interrupted_intent_rehearsal(image: &str, child: &str) {
     let root = tempfile::tempdir().unwrap();
-    let mut joint = setup(&image, Path::new(&child), docker_fixture::Candidate::Healthy, false);
+    let mut joint = setup(image, Path::new(child), docker_fixture::Candidate::Healthy, false);
     drop(journal::begin_bound(root.path(), joint.binding.clone(), joint.intent.clone()).unwrap());
     let driver = Driver::new(root.path(), joint.binding.target.clone());
     assert_eq!(driver.observe(), Ok(journal::Status::Interrupted));
