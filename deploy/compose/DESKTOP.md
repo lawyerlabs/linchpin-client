@@ -458,7 +458,7 @@ docker compose up -d
 - Each backup is read back and compared before it gets its name.
 - `docker compose run --rm backup check` proves that the saved key opens the newest backup.
 - `docker compose run --rm backup new-key` replaces the key for later backups.
-- Filed signed records (signed PDFs, certificates and audit logs) are included, with the key that
+- Filed signed records (signed PDFs, signing certificate pages and audit logs) are included, with the key that
   opens them, `data/app-state/draft.key`. Backups from earlier Linchpin versions do not have them.
   Make a new backup after an update. An earlier version cannot restore the new backup.
 - Sign drafts and Sign requests that are not filed yet are not included.

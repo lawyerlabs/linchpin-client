@@ -42,7 +42,9 @@ Without internet access, put `config.json`, `tokenizer.json` and
 | The signing service erased the documents and the server does not have all of them | Do not delete anything. Tell your administrator and give the request title. Look in the completion emails and your backups. |
 | The filed documents do not match the signing service | Keep the filed copy. Do not send again. Tell your administrator. |
 | A completed copy was not confirmed as sent | Ask each person listed. Download the signed PDF from **Filed records** and send it to a person who did not get it. |
-| The email says the certificate and audit log did not fit | Download them from **Filed records**. |
+| The sender's email says that files did not fit | The copy is incomplete. Linchpin does not mark it. Download the files from **Filed records** and give them to the sender. |
+| A signer's email says the signed document is available from the owner | The copy is incomplete. Linchpin does not mark it. Download the signed PDF from **Filed records** and send it to the signer. |
+| Adobe Reader shows a warning about the seal | This can happen. The seal uses Linchpin's own self-signed certificate. See [the seal on signed PDFs](features/document-signing.md#the-seal-on-signed-pdfs). |
 
 ## Backup and restore
 

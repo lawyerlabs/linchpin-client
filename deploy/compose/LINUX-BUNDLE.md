@@ -100,7 +100,7 @@ service for a new installation.
 **This build has no registration screen.** A new installation cannot activate
 Sign yet. Sign also needs outgoing email, which you set up on **Admin > Email**.
 
-Sign keeps each signed PDF, signing certificate and audit log on your server.
+Sign keeps each signed PDF, signing certificate page and audit log on your server.
 The backup includes these filed records. **It does not include Sign drafts, or
 requests that are not filed yet.** Keep your own backups. Linchpin cannot
 recover a record that you lose after the signing service erases its copy.

@@ -27,14 +27,17 @@ There is no activation link and no web page. The firm also needs outgoing email
 
 The free plan has ten sends each month for the whole firm.
 
-- One send is one accepted signature request for one PDF.
+- One send is one request that the signing service accepts, with one PDF and
+  up to 10 signers.
 - The count resets at 00:00 UTC on the first day of the month. Linchpin shows
   the renewal date in your local time.
-- A request that is cancelled, declined or expired still counts.
-- A rejected request, or a send with an unknown outcome, does not count.
+- A request that is cancelled, declined or expired still counts. An accepted
+  request also counts if its invitation email then fails.
+- A rejected request does not count. If the outcome of a send is unknown,
   Linchpin never sends it again by itself.
-- To send a signer's invitation or completed copy again does not count.
-- At the limit, a new send is refused. Requests already sent keep working.
+- To send a signer's invitation or a completed copy again does not count.
+- At the limit, a new send is refused. Requests already sent keep working, and
+  saved records stay available.
 - A paid Sign plan has no monthly limit.
 
 ## What a customer can do
@@ -61,24 +64,29 @@ The free plan has ten sends each month for the whole firm.
   in the browser: who has signed, who is waiting for their turn, and whether
   a request is complete, declined, expired or cancelled.
 - **Keep the signed record on the firm's server.** When signing completes,
-  the signed PDF, signing certificate and audit log are stored encrypted on
-  the firm's server. Staff download them from the Sign page and can delete a
-  filed record. Each signer and the owner also receive a completed copy by
-  email, and the owner is notified if a request is declined or expires.
-- **Get the signing record by email too.** The owner's copy, and the copy for
-  a colleague who sent the request, also carry the signing certificate and the
-  audit log. Signers get the signed PDF only, because the audit log names the
-  other signers and their email and network addresses. Files that do not fit
-  in one email are left out, and the email says to find them in Linchpin.
+  the signed PDF, signing certificate page and audit log are stored encrypted
+  on the firm's server. Staff download them from the Sign page and can delete a
+  filed record. The sender is notified if a request is declined or expires.
+- **Get completed copies by email.** Signers and the sender get separate
+  messages, also when they use the same mailbox. Signers get the signed PDF
+  only, because the audit log names the other signers and their email and
+  network addresses. The sender gets the signed PDF, the signing certificate
+  page and the audit log.
+- **Follow up when files do not fit in an email.** One message can be at most
+  16 MiB after encoding. Larger files are left out, and the message says so. A
+  copy without all its files is incomplete: send the files to that person.
+  Linchpin does not yet mark such a copy as incomplete.
 - **Confirm the copy before the hosted service may erase its own.** After the
   three files are saved on the firm's server, Linchpin reads the signed PDF
   back and sends the service its fingerprint (SHA-256). If the service's copy
   differs, Linchpin keeps its files, fetches them again and, if they still
   differ, tells staff. Email does not start or stop this confirmation. While
   firm mail is off, filing and confirmation wait.
-- **Send for a colleague.** A member an administrator has linked to a
-  colleague can prepare and send requests owned by that colleague. The
-  colleague stays the named sender.
+- **Send for a colleague. This does not work in this build.** The design lets
+  a member an administrator has linked to a colleague prepare and send requests
+  owned by that colleague. Linchpin refuses that send, and no screen offers the
+  choice of colleague. The person who sends a request is named in it and gets
+  the staff copy.
 
 ## Limits
 
@@ -108,13 +116,14 @@ The free plan has ten sends each month for the whole firm.
 
 | What | Where | How long |
 |---|---|---|
-| Signed PDF, signing certificate, audit log | The firm's server, encrypted | Until staff delete them |
+| Signed PDF, signing certificate page, audit log | The firm's server, encrypted | Until staff delete them |
 | Unsent drafts | The firm's server, encrypted | 30 days after the last save |
 | PDF and signature images of a filed request | Signing service | Erased after the firm's server confirms the exact signed file |
 | Signing record of a filed request (title, message, names, email and IP addresses, times, audit log) | Signing service | Erased 3 days after that confirmation |
 | Declined, expired or cancelled request | Signing service | PDF and record erased 3 days after the firm's server gets the final status. If it never gets it, 30 days after the request ends |
 | Completed request that the firm's server never confirms | Signing service | **Not erased** |
-| Backups of the signing service | LawyerLabs | 7 days. The newest backup is kept if there is no newer one |
+| Backups of the signing service | LawyerLabs | 7 days. If backups fail, the newest good backup is kept until a new one replaces it |
+| Account, registration and audit records | LawyerLabs | Not decided |
 
 A document that was uploaded but never sent, or a request that still waits with
 no end date, is not erased by these rules. The service keeps random IDs, the
@@ -136,29 +145,35 @@ the backup was made.
 
 ## The seal on signed PDFs
 
-*Draft wording. Not approved, and not yet shown in the product.*
+This is the notice for a firm before its first send. *The wording is approved
+for now. It is still a draft until publication review. The product does not
+show it yet.*
 
-> Linchpin adds a seal to each signed PDF. The seal shows if the file is
-> changed later. It uses Linchpin's own certificate, so Adobe Reader may warn
-> that it cannot check the signature. Signers are identified only by the link
-> sent to their email. Linchpin does not check who they are. Do not use Sign
-> for wills, powers of attorney or other documents that the law excludes. You
-> decide whether an electronic signature suits each document.
+> Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Adobe Reader may show a warning about the seal. Signers use a link sent to their email address. Linchpin does not check their identity. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.
+
+The signed-copy email is to carry a shorter text about the seal. It does not do
+so yet.
 
 ## Privacy
 
-*Placeholder. LawyerLabs has not approved privacy or terms wording.*
+LawyerLabs has not published terms or a privacy statement for Sign. This
+section describes the design. It is not a privacy statement.
 
-> [PLACEHOLDER] To register for Sign, LawyerLabs receives the administrator's
-> email address, the installation's ID and the accepted terms version. To send
-> a document for signature, the signing service receives the PDF, the title and
-> message, each signer's name and email address, and an ID for the sender.
-> [PLACEHOLDER: retention periods. Erasure after filing is not live yet.]
+- To register a firm, LawyerLabs receives the administrator's email address,
+  the installation's ID and credential, and the accepted terms version. It
+  keeps the account status, dates, monthly use and records of account actions.
+- To send a document, the signing service receives the PDF, the title and
+  message, each signer's name and email address, and a random ID for the
+  sender. It records signing times and IP addresses.
+- The firm's own outgoing email sends invitations and completed copies.
+- [Where records are kept](#where-records-are-kept-and-for-how-long) lists how
+  long the signing service keeps documents and records.
 
 ## If something goes wrong
 
 | What staff see | What to do |
 |---|---|
+| A completed copy went without all its files | Download them from **Filed records** and send them to that person. |
 | Sign's copy is not the same as the saved one | Keep the saved files. Download and check them, then contact Linchpin. Do not delete the record. |
 | The hosted copy is gone and Linchpin has no saved copy | Look in the completion emails and your backups. Contact Linchpin. |
 | The monthly limit is reached | Send again on the date shown. Requests already sent keep working. |

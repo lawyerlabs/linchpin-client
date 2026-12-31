@@ -319,8 +319,10 @@ recipient received it. After loss of a response, use **Check status**; do not
 create a fresh request to work around an unknown result. For an accepted Send,
 **Send pending invitations** attempts only invitations not started previously.
 Never resend an uncertain invitation without reconciliation. Signers can sign in
-any order. Signing in sequence needs a paid Sign plan. The app emails completed
-copies to each signer and the owner. Live delivery is not qualified. These settings are not installed-Windows qualification evidence.
+any order. Signing in sequence needs a paid Sign plan. The app emails the
+signed PDF to each signer. It emails the sender the signed PDF, signing
+certificate page and audit log, if they fit in one message. Live delivery is
+not qualified. These settings are not installed-Windows qualification evidence.
 
 ## Record (optional)
 

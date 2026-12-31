@@ -153,8 +153,9 @@ is no built-in server.
 - **Sign** — PDF preparation in the browser, rendered page preview and field
 placement (placement is not yet verified as page-accurate). Sending is
 available only with a configured hosted service and mail. Signing in
-sequence needs a paid Sign plan. Signers and the owner get a completed
-copy by email. Live delivery is not qualified.
+sequence needs a paid Sign plan. Signers get the signed PDF by email. The
+sender also gets the signing certificate page and audit log, if they fit.
+Live delivery is not qualified.
 - **Auth and Admin** — firm sign-in, and administration pages in the
 browser application.
 
