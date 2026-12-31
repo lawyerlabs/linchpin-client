@@ -97,13 +97,14 @@ made.
 Setup prepares Sign when the stack has the Share device. It contacts no Sign
 service for a new installation.
 
-**This build has no registration screen.** A new installation cannot activate
-Sign yet. Sign also needs outgoing email, which you set up on **Admin > Email**.
+An administrator registers the firm on **Admin > Signing** with an emailed
+six-digit code. Set up email first. **Registration is not open yet.** See
+[Activation](../../docs/features/document-signing.md#activation).
 
 Sign keeps each signed PDF, signing certificate page and audit log on your server.
-The backup includes these filed records. **It does not include Sign drafts, or
-requests that are not filed yet.** Keep your own backups. Linchpin cannot
-recover a record that you lose after the signing service erases its copy.
+The backup includes these records, Sign drafts, and requests that are not filed
+yet. Keep your own backups. Linchpin cannot recover a record that you lose after
+the signing service erases its copy.
 
 ## Operate
 
@@ -130,8 +131,7 @@ docker compose run --rm backup check
 The first backup shows the recovery key once. Keep the key apart from the server and the backup
 files. Copy the backup files to another place.
 
-A backup of 0.1.1 includes recordings, transcripts, their key and the speech model. **A backup
-that 0.1.0 made has no recordings.**
+A backup of 0.1.1 includes recordings, transcripts, their key, the speech model and Sign data.
 
 Know these limits:
 
@@ -171,28 +171,6 @@ reported by its `show` command.
 /path/to/candidate/linchpin-stack update . /path/to/candidate/release.json --approve RELEASE_NAME
 ```
 
-**On the first update from 0.1.0, make a new backup as soon as the update is complete.** The
-backup that the update makes comes from 0.1.0, so it has no recordings.
-
-### Turn on Record after an update from 0.1.0
-
-An update changes the images only. It does not run setup, and it keeps the files of the installed
-folder. First complete the update. Then, in the installed folder, take the two setup files from
-the new candidate and run setup:
-
-```sh
-cp -p desktop-setup.py desktop-setup.py.before-0.1.1
-cp -p compose.desktop.yaml compose.desktop.yaml.before-0.1.1
-cp /path/to/candidate/desktop-setup.py /path/to/candidate/compose.desktop.yaml .
-docker compose run --rm init
-docker compose restart app
-./linchpin-stack check .
-```
-
-Do not do this with the 0.1.0 images: 0.1.0 does not start if the model is absent. Setup turns
-Record on for all staff, unless `app.json` already has a `capture` setting. Then make a new
-backup.
-
 ## Restore on a new computer
 
 **Warning:** The restored Linchpin takes the name and address of the old one. If the old computer
@@ -226,8 +204,8 @@ the backup**, with its `SHA256SUMS`, `SHA256SUMS.sig` and your trusted `bundle-p
 6. Sign in. Access that you removed after the backup is active again, so remove it again. Then
    make a new backup.
 
-A restore of a 0.1.0 backup has no recordings. Update to 0.1.1, then follow
-[Turn on Record after an update from 0.1.0](#turn-on-record-after-an-update-from-010).
+**Warning:** If the backup has Sign data, Sign mail is paused after the restore. Before you let
+staff send, follow [Sign mail after a restore](DESKTOP.md#sign-mail-after-a-restore).
 
 Keep the pre-update archive for its original release. If the Auth schema changes, an older
 release needs its matching database from a compatible backup or rollback copy.

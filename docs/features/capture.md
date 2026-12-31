@@ -9,11 +9,14 @@ Status: Built, not released. Last updated 2026-12-31.
   another app.
 - **Get a transcript.** The firm's server transcribes the recording. No audio
   or text leaves the server.
-- **Keep or delete.** Staff can open and search their transcripts. They can
-  delete their own recordings.
+- **Keep or delete.** Staff open **Recordings** to open and search their
+  transcripts. **Delete**, then **Delete now**, removes the audio and the
+  transcript for good.
 - **Try again.** If a transcription fails, the list has **Try again**.
-- **Choose how long audio is kept.** The default is 90 days. The period applies
-  only to audio that has a full transcript. Transcripts stay until the owner
+- **Choose how long audio is kept.** Each person chooses on **Settings**, then
+  **My recordings**: **Forever**, **30 days**, **90 days** or **1 year**. The
+  default is 90 days. A shorter time deletes older audio when you save. The
+  period applies only to audio that has a full transcript. Transcripts stay until the owner
   deletes the recording. If a transcription failed, in all or in part, the
   audio is kept. It stays until it is transcribed or its owner deletes it.
 

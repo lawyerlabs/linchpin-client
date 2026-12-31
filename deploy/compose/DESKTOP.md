@@ -125,7 +125,10 @@ To remove a key, delete it from `.env` and from `keys` in
 ## Record
 
 Guided setup turns Record (Capture) on for every staff member. Each person sees
-only their own recordings. It transcribes English only.
+only their own recordings. It transcribes English only. Each person can delete
+their recordings on **Recordings**, and choose how long to keep audio on
+**Settings**, then **My recordings**. If a transcription fails, select **Try
+again**. No other speech model is part of 0.1.1.
 
 Setup downloads the `openai/whisper-tiny` speech model (154 MB) from
 `huggingface.co`. Allow HTTPS to `huggingface.co` and `*.hf.co`. If this
@@ -150,8 +153,11 @@ firm's approval first.
 Setup prepares Sign when the stack has the Share device. It has the service
 addresses built in. It contacts neither service for a new installation.
 
-**This build has no registration screen.** A new installation cannot activate
-Sign yet. See [Document signing](../../docs/features/document-signing.md#activation).
+An administrator then registers the firm on **Admin > Signing** with an emailed
+six-digit code. See
+[Activation](../../docs/features/document-signing.md#activation).
+**Registration is not open yet.** It opens when the approved terms and privacy
+statement are set on the server.
 
 - **Warning:** Sign needs the Share device. If you left Share for later, setup
   does not add Sign. It says so. Add the Share device first.
@@ -438,8 +444,8 @@ delete it, and do not copy it while Linchpin runs. Use [a backup](#back-up-and-r
 
 ## Back up and restore
 
-**Warning:** The backup does not include Sign drafts or Sign requests that are not filed yet. A
-restored Linchpin does not file a request that was not filed at the time of the backup.
+**Warning:** A restore has only what was saved at the time of the backup. Sign requests sent after
+the backup are not in its history. See [Sign mail after a restore](#sign-mail-after-a-restore).
 
 **Warning:** Ask staff to stop and save all recordings before a backup. Audio that the browser has
 not sent yet is not in the backup.
@@ -461,7 +467,9 @@ docker compose up -d
 - Filed signed records (signed PDFs, signing certificate pages and audit logs) are included, with the key that
   opens them, `data/app-state/draft.key`. Backups from earlier Linchpin versions do not have them.
   Make a new backup after an update. An earlier version cannot restore the new backup.
-- Sign drafts and Sign requests that are not filed yet are not included.
+- Format 6 also includes Sign drafts, Sign requests that are not filed yet, their send history,
+  and the Sign registration record. The record has the administrator email and no code. A restore
+  does not send a code or move an account.
 - This version makes backups of format 6. They include recordings, transcripts, their key and the
   speech model. Older formats have no recordings, and `restore` says so before you confirm. A
   version before 0.1.1 cannot read format 6.
@@ -494,10 +502,35 @@ identity. Access that was removed after the backup is active again after a resto
 If a restore stops, run it again. Until it finishes, setup and backup refuse to run. Linchpin does
 not start on half-restored data. If you ran `docker compose up -d`, run `docker compose stop` first.
 
+### Sign mail after a restore
+
+A restore of a backup with Sign data pauses Sign mail. Mail that was sent after the backup can be
+missing from the send history. While mail is paused, Sign cannot send. It can still check requests
+and file completed documents. Invitations, completed copies and notices wait. Sign-in mail is not
+paused. **Do not change the mail settings.**
+
+**Warning:** If you resume without this check, a person can get the same message again.
+
+1. Note the backup file name and time that `restore` shows.
+2. Compare the deliveries on your mail server since that time with the send history in Sign.
+3. If deliveries are missing from the history, restore a backup that has them. If you cannot
+   account for the mail, leave Sign mail paused.
+4. When the history is complete, run:
+
+   ```sh
+   docker compose stop
+   docker compose run --rm backup resume-sign-mail
+   ```
+
+   For a signed release, stop with `./linchpin-stack stop .` instead.
+
+5. Type `reconciled`.
+6. Start Linchpin: `docker compose up -d`. For a signed release, use `./linchpin-stack start .`.
+
 ## Limitations
 
-- Sign needs the licensing and signing services that LawyerLabs operates. A new
-  installation cannot activate Sign yet. See [Add Sign](#add-sign).
+- Sign needs the licensing and signing services that LawyerLabs operates.
+  Registration is not open yet. See [Add Sign](#add-sign).
 - Sign can send to one signer, or to several signers at the same time. Signing in
   sequence needs a paid Sign plan. Sign reads it from the licensing service.
 - Share uses the Free plan until `LINCHPIN_LICENCE_KEYS` gives it an `lp2-` key and a paid receipt is presented. See [Use a paid Share plan](#use-a-paid-share-plan).
