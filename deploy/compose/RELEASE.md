@@ -6,7 +6,7 @@
 
 ## What you need
 
-- Docker Engine 28.1 or later and Docker Compose on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
+- Docker Engine 29 or later and Docker Compose 2.24.4 or later on Linux, or inside WSL on Windows. Docker must use the containerd image store. To check it, run `docker info`. The driver type must be `io.containerd.snapshotter.v1`.
 - An x86-64 computer.
 - A stack folder of the [guided setup](DESKTOP.md) or of the [test stack](DEV.md).
 - A signed release file.
