@@ -133,7 +133,7 @@ impl Flow {
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
-                "sending_suspended" | "owner_required" | "seal_acknowledgment_required" => "not_sent",
+                "sending_suspended" | "owner_required" | "seal_acknowledgment_required" | "service_busy" => "not_sent",
                 "unsupported_pdf_form" | "signed_pdf" => "rejected",
                 // The service accepted the request in each of these. The page unlocks nothing.
                 "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled" => "send_accepted",
@@ -175,6 +175,7 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
                 | "seal_acknowledgment_required"
                 | "unsupported_pdf_form"
                 | "signed_pdf"
+                | "service_busy"
         )
     };
     valid.then_some(code)
@@ -529,5 +530,16 @@ mod tests {
         flow.send_started();
         flow.observed("plan_check_unavailable");
         assert!(flow.editable());
+    }
+    #[test]
+    fn a_busy_service_leaves_the_request_unsent_and_ready_for_review() {
+        let reply = serde_json::json!({"error": "service_busy"});
+        assert_eq!(send_code(503, &reply), Some("service_busy"));
+        let mut flow = Flow::default();
+        flow.saved("id".into(), "rev".into(), "draft".into());
+        flow.send_started();
+        flow.observed("service_busy");
+        assert!(flow.saved.as_ref().is_some_and(|saved| saved.status == "not_sent"));
+        assert!(flow.editable() && flow.reviewable());
     }
 }

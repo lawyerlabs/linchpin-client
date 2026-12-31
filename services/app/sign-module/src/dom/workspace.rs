@@ -958,7 +958,10 @@ fn status_message(code: &str) -> &'static str {
             "Nothing was sent. This PDF already contains a digital signature. Keep the signed copy and choose the unsigned original for a new request."
         }
         "seal_acknowledgment_required" => "Nothing was sent. Review the request and acknowledge the seal notice before sending.",
-        "rejected" => "Sending was rejected. Edit and save a fresh revision before reviewing again.",
+        "rejected" => {
+            "Nothing was sent. Sign could not accept this request. The PDF may be damaged or too large to check. Choose another copy of the PDF, or ask your administrator."
+        }
+        "service_busy" => "Nothing was sent. Sign is busy. Review the request and try again in a few minutes.",
         "sequential_unavailable" => "Sequential sending for multiple recipients is unavailable. Edit the request and save before review.",
         "plan_check_unavailable" => "The plan check did not finish. Nothing was sent. Review the request and try again.",
         _ => "Send outcome is unknown. Do not send again; use Check status.",
