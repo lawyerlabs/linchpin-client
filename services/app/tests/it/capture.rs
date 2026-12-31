@@ -332,6 +332,8 @@ async fn the_admin_page_shows_plain_reasons_and_never_the_internal_error() {
     pages.push((admin_message(unavailable(&crashed)).await, "stopped each time it checked the speech model"));
 
     let trial = dir.path().join("trial");
+    linchpin_sealed_store::ensure_private_dir(&trial).unwrap();
+    linchpin_sealed_store::ensure_private_dir(&trial.join("staff")).unwrap();
     std::fs::create_dir_all(trial.join("staff/another-person")).unwrap();
     std::fs::write(trial.join("staff/another-person/capture.sqlite"), "").unwrap();
     pages.push((admin_message(unavailable(&trial)).await, "trial recordings that are not encrypted"));
@@ -341,6 +343,8 @@ async fn the_admin_page_shows_plain_reasons_and_never_the_internal_error() {
     pages.push((admin_message(unavailable(&file)).await, "cannot use the recording folder"));
 
     let keyless = dir.path().join("keyless");
+    linchpin_sealed_store::ensure_private_dir(&keyless).unwrap();
+    linchpin_sealed_store::ensure_private_dir(&keyless.join("staff")).unwrap();
     std::fs::create_dir_all(keyless.join("staff/another-person/audio")).unwrap();
     std::fs::write(keyless.join("staff/another-person/audio/sealed.bin"), "x").unwrap();
     pages.push((admin_message(unavailable(&keyless)).await, "cannot use the recording key"));

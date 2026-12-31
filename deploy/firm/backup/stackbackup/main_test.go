@@ -61,6 +61,10 @@ func put(t *testing.T, s *stack, name, content string, mode fs.FileMode) {
 	if err := os.WriteFile(path, []byte(content), mode); err != nil {
 		t.Fatal(err)
 	}
+	// The umask of the caller must not change the mode under test.
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func useStack(t *testing.T, s *stack) {
