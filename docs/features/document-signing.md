@@ -149,7 +149,7 @@ This is the notice for a firm before its first send. *The wording is approved
 for now. It is still a draft until publication review. The product does not
 show it yet.*
 
-> Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Adobe Reader may show a warning about the seal. Signers use a link sent to their email address. Linchpin does not check their identity. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.
+> Linchpin seals each completed PDF so you can detect later changes. The seal uses Linchpin's own self-signed certificate. Do not use Sign for wills, powers of attorney or other documents that the law excludes. You decide whether an electronic signature suits each document.
 
 The signed-copy email is to carry a shorter text about the seal. It does not do
 so yet.
