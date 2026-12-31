@@ -306,6 +306,10 @@ mod tests {
             entitlement_expires_at: None,
             modules: None,
         };
+        let sign = PlanSnapshot { limit: Some(10), remaining: Some(9), ..snapshot.clone() };
+        let html = render_plan_result(PlanProduct::Sign, Ok(sign));
+        assert!(html.contains("1 of 10 used this month"), "{html}");
+
         let html = render_plan_result(PlanProduct::Share, Ok(snapshot));
         assert!(!html.contains("Included"), "{html}");
         assert!(html.contains("1 of 5 used this month"), "{html}");

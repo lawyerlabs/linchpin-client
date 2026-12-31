@@ -700,8 +700,8 @@ impl PlanExchange for StubPlan {
         Ok(PlanSnapshot {
             plan: linchpin_auth_client::plan::PlanKind::Free,
             used: 2,
-            limit: matches!(product, PlanProduct::Sign).then_some(5),
-            remaining: matches!(product, PlanProduct::Sign).then_some(3),
+            limit: matches!(product, PlanProduct::Sign).then_some(10),
+            remaining: matches!(product, PlanProduct::Sign).then_some(8),
             resets_at: 9_999_999_999,
             observed_at: 1_000_000,
             entitlement_expires_at: None,
