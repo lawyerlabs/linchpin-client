@@ -1,0 +1,75 @@
+"""Check the packager and fail-closed installer without touching Docker state."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+COMPOSE = Path(__file__).resolve().parent.parent
+
+
+class ReleaseBundle(unittest.TestCase):
+    def test_bundle_contains_pinned_compose_and_no_build_context(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            manifest = work / "manifest.json"
+            envelope = work / "envelope.json"
+            output = work / "release.tar.gz"
+            raw = json.dumps({"schema": 4, "release_id": "v0.1.0"})
+            manifest.write_text(raw)
+            envelope.write_text('{\n  "manifest": ' + raw + ',\n  "signature": "stub"\n}')
+            # This test stubs the binary only. The signed rehearsal exercises its real verifier.
+            command = [sys.executable, COMPOSE / "make-release-bundle.py", "/bin/true",
+                       manifest, envelope, output, "--rehearsal"]
+            subprocess.run(command, check=True)
+            with tarfile.open(output) as archive:
+                prefix = "linchpin-v0.1.0-linux-x86_64-rehearsal/"
+                names = [name.removeprefix(prefix) for name in archive.getnames()]
+                self.assertFalse(any(name.endswith(("Dockerfile", "compose.build.yaml")) for name in names))
+                self.assertNotIn(b"compose.build.yaml", archive.extractfile(prefix + ".env").read())
+                self.assertEqual(archive.extractfile(prefix + "release.json").read(), envelope.read_bytes())
+                self.assertTrue(archive.getmember(prefix + "linchpin-stack").mode & 0o111)
+                for filename in ("compose.yaml", "compose.desktop.yaml"):
+                    body = archive.extractfile(prefix + filename).read()
+                    official = [line for line in body.splitlines() if b"image: " in line and b"${" not in line]
+                    self.assertTrue(official)
+                    for line in official:
+                        self.assertRegex(line, rb"@sha256:[a-f0-9]{64}$")
+            output.unlink()
+            manifest.write_text(raw.replace("v0.1.0", "v0.1.1"))
+            failure = subprocess.run(command, capture_output=True, text=True)
+            self.assertIn("exact attested manifest", failure.stderr)
+            self.assertFalse(output.exists())
+
+    @unittest.skipIf(os.getuid() == 0, "signed setup intentionally refuses root")
+    def test_setup_refuses_unsigned_entry_and_classic_store(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            (work / "setup.sh").write_bytes((COMPOSE / "setup.sh").read_bytes())
+            (work / "release.json").touch()
+            (work / ".env").touch()
+            docker = work / "docker"
+            docker.write_text("""#!/bin/sh
+case "$*" in
+    info) exit 0 ;;
+    "compose version --short") echo 2.24.4 ;;
+    "version --format"*) echo 29.0.0 ;;
+    "info --format"*) echo classic ;;
+    *) exit 99 ;;
+esac
+""")
+            docker.chmod(0o755)
+            env = {"PATH": f"{work}:{os.environ['PATH']}"}
+            for args, message in (([], "--signed RELEASE_NAME"), (["--signed", "v0.1.0"], "containerd image store")):
+                result = subprocess.run(["sh", work / "setup.sh", *args], env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((work / "data").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

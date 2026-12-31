@@ -46,3 +46,43 @@ A pull request that changes the workflow does the same steps with a registry in 
 - The images are for x86-64 only.
 - The `tailscale` image is a [candidate](../../deploy/firm/edge/README.md). `linchpin-stack` downloads and checks it, but the stack files select the Tailscale image that runs.
 - The `app` image has no Draft editor. See [Dev images](dev-images.md#draft-editor).
+
+## Package the Linux x86-64 download
+
+Use the exact source commit of the release-image workflow and a current GitHub CLI with
+`gh attestation verify`. The packager checks that the attested tool and manifest come from the
+release-image workflow at that commit. It checks that the signed envelope contains those exact
+manifest bytes and that the tool accepts its signature.
+
+From the source checkout, after the owner signs the release manifest:
+
+```sh
+python3 deploy/compose/make-release-bundle.py ./linchpin-stack manifest.json envelope.json \
+  linchpin-v0.1.0-linux-x86_64.tar.gz
+sha256sum linchpin-v0.1.0-linux-x86_64.tar.gz > SHA256SUMS
+openssl pkeyutl -sign -inkey /path/to/distribution-key.pem -rawin \
+  -in SHA256SUMS -out SHA256SUMS.sig
+```
+
+Use an owner-controlled Ed25519 distribution key. Give operators its public key through a trusted
+channel separate from the download. The distribution signature covers the archive before
+extraction, including the tool and Compose files. The release envelope signature covers the
+Linchpin image digests. Local-only qualification can use `--rehearsal` with a disposable build
+and signing key. That mode omits GitHub attestation checks and marks the archive as a rehearsal.
+
+Ship the archive, checksum and detached signature together. Follow
+[the Linux bundle instructions](../../deploy/compose/LINUX-BUNDLE.md) on a separate test installation.
+Test the new bundle on a new Linux x86-64 stack and test an update on a prior signed installation
+with a verified encrypted backup. Rehearse failed and interrupted updates and record the version
+that recovered. Install a release with the Compose files from that release. Apply Compose
+changes only with release-specific migration instructions that preserve the data and recovery
+files. The candidate establishes support for 0.1.0 on Linux x86-64 when qualified. For other
+platforms or versions, see their separate support and qualification records.
+
+The download points to official registry images by digest. It carries no repackaged Tailscale,
+NGINX, or Linchpin image layers. Before approving publication, check the image and bundled-file
+notices, dependency licence obligations and LawyerLabs authorization for the `ee/` components.
+Include a release notice with supported versions, Compose or dependency changes and any required
+action. A security notice should state the affected and fixed release IDs, what users should do
+and how they can verify the replacement bundle. Test delivery privately before sending a
+production notice.
