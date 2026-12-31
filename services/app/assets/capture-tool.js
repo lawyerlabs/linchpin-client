@@ -147,6 +147,8 @@ export function mountRecorder(tool, shell) {
     if (closed || !busy) return;
     const message = error?.name === 'NotAllowedError'
       ? 'Microphone access was denied. Allow access in your browser and try again.'
+      : error?.name === 'NotFoundError'
+      ? 'No microphone was found. Connect a microphone, then try again.'
       : error?.status === 507
       ? 'Your storage for recordings is full. Delete recordings that you do not need, then try again.'
       : recording
@@ -179,7 +181,9 @@ export function mountRecorder(tool, shell) {
     refresh();
   }
   new MutationObserver(() => { if (!tool.hidden) showFirmNotice(); }).observe(tool, {attributes: true, attributeFilter: ['hidden']});
-  if (!supported) status.textContent = 'This browser cannot record. Use a current Chrome or Edge.';
+  // A browser gives no microphone to a page that did not come over a secure connection.
+  if (!globalThis.isSecureContext) status.textContent = 'Recording needs a secure connection. Open Linchpin at its address that starts with https://.';
+  else if (!supported) status.textContent = 'This browser cannot record. Use a current Chrome or Edge.';
   else if (!tool.hidden) showFirmNotice();
   consent.addEventListener('change', refresh);
   record.addEventListener('click', async () => {
