@@ -59,10 +59,11 @@ func requireSpace(required, available uint64) error {
 }
 
 const (
-	manifestName = "linchpin-backup.json"
-	format       = "linchpin-staff-backup"
-	version      = 5
-	maxManifest  = 64 << 10
+	manifestName          = "linchpin-backup.json"
+	format                = "linchpin-staff-backup"
+	formatWithMailLineage = "linchpin-staff-backup-mail-lineage"
+	version               = 6
+	maxManifest           = 64 << 10
 )
 
 // volumes are the stack's data folders, in archive order. A restore writes them in this order and
@@ -91,20 +92,45 @@ var firstVolumes = []string{"setup-data", "auth-state", "app-state", "share-stat
 // secondVolumes are the folders of an archive of version 2, from before the shared mail setting.
 var secondVolumes = slices.DeleteFunc(slices.Clone(volumes), func(volume string) bool { return volume == "mail-config" })
 
-// appStateFiles and records, the folder of the filed Sign records, are all that a backup has of
-// app-state. draft.key encrypts the records, so they go together. Sign drafts and the pending
-// sends, which are in the drafts, stay out (ADR 0017, decision 1).
-var appStateFiles = []string{"firm-settings.bin", "firm.key", "draft.key"}
+// Sign drafts hold outstanding requests and their send ledger. The same key opens
+// the drafts and the filed records.
+var appStateFiles = []string{"firm-settings.bin", "firm.key", signKey, signRegistration, signRegistrationRequired}
 
-const records = "records"
+const (
+	records                  = "records"
+	signDrafts               = "drafts"
+	signKey                  = "draft.key"
+	signRegistration         = "registration.json"
+	signRegistrationRequired = "sign-registration-required"
+	signRecoveryVersion      = 6
+)
+
+func inSignDrafts(name string) bool {
+	return name == signDrafts || strings.HasPrefix(name, signDrafts+"/")
+}
+
+// captured is the folder of Capture: the recordings, the transcripts and the key that opens them.
+// An archive before captureVersion does not have it.
+const (
+	captured       = "capture"
+	captureLock    = captured + "/lock"
+	captureKey     = captured + "/capture.key"
+	captureVersion = 6
+)
+
+// inCapture reports whether a path below app-state is Capture data.
+func inCapture(name string) bool { return name == captured || strings.HasPrefix(name, captured+"/") }
 
 // manifest is the first record of an archive.
 type manifest struct {
-	Format   string `json:"format"`
-	Version  int    `json:"version"`
-	Created  string `json:"created"`
-	Hostname string `json:"hostname"`
-	Image    string `json:"image"`
+	Format        string            `json:"format"`
+	Version       int               `json:"version"`
+	Created       string            `json:"created"`
+	Hostname      string            `json:"hostname"`
+	Image         string            `json:"image"`
+	SignRecovery  bool              `json:"sign_recovery,omitempty"`
+	SignMailSince *signMailSnapshot `json:"sign_mail_since,omitempty"`
+	snapshotID    string            // Digest of the validated encrypted archive, assigned by open.
 }
 
 // contents maps each archived path to its type, owner, mode and SHA-256.
@@ -120,9 +146,17 @@ func included(volume, name string) bool {
 		return name == "." || name == "assistant" || strings.HasPrefix(name, "assistant/")
 	}
 	if volume == "app-state" && name != "." {
+		if inCapture(name) {
+			// The app makes the lock again. A temporary file is what a stopped write left.
+			return name != captureLock && !strings.HasPrefix(path.Base(name), ".tmp-")
+		}
+		if inSignDrafts(name) {
+			// An interrupted write leaves a temporary file, never a committed draft.
+			return !strings.HasPrefix(path.Base(name), ".tmp-")
+		}
 		return slices.Contains(appStateFiles, name) || name == records || strings.HasPrefix(name, records+"/")
 	}
-	return !(volume == "setup-data" && (name == marker || name == setupLock))
+	return !(volume == "setup-data" && (name == marker || name == setupLock || path.Join(volume, name) == signMailProvenance))
 }
 
 // walk calls visit for each included folder and regular file, and refuses every other file type.
@@ -275,12 +309,17 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	if err != nil {
 		return m, nil, err
 	}
-	if err = json.Unmarshal(head, &m); err != nil || m.Format != format {
+	if err = json.Unmarshal(head, &m); err != nil || (m.Format != format && m.Format != formatWithMailLineage) {
 		return m, nil, errors.New("this file is not a Linchpin backup")
+	}
+	if (m.Format == formatWithMailLineage) != (m.SignMailSince != nil) ||
+		(m.SignMailSince != nil && (m.Version < signRecoveryVersion || !m.SignRecovery ||
+			!m.SignMailSince.valid() || !snapshotNotAfter(m.SignMailSince.Created, m.Created))) {
+		return m, nil, errors.New("the backup has invalid Sign mail reconciliation history")
 	}
 	volumes := volumes
 	switch m.Version {
-	case version:
+	case version, 5:
 		volumes = archiveVolumes
 		// Version 3 is from before the filed records. Versions 3 and 4 have no installed apps.
 	case 4, 3:
@@ -295,6 +334,7 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 	// The bundled service and the package share one store, independent of activation.
 	var draftRecords bool
 	var draftRoot string
+	var signData bool
 	for {
 		header, err = archive.Next()
 		if err == io.EOF {
@@ -309,11 +349,40 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 			relative = "."
 		}
 		if !fs.ValidPath(name) || !slices.Contains(volumes, volume) || !included(volume, relative) ||
-			header.Mode != header.Mode&0o777 || found[name] != "" {
+			header.Mode != header.Mode&0o777 || found[name] != "" ||
+			(volume == "app-state" && ((m.Version < captureVersion && inCapture(relative)) ||
+				(m.Version < signRecoveryVersion && (inSignDrafts(relative) ||
+					relative == signRegistration || relative == signRegistrationRequired)))) {
 			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
 		}
 		if (name == "apps" || name == assistantFolder) && header.Typeflag != tar.TypeDir {
 			return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
+		}
+		if m.Version >= signRecoveryVersion && volume == "app-state" {
+			switch relative {
+			case signKey:
+				if header.Typeflag != tar.TypeReg || header.Size != 32 || (header.Mode&0o077 != 0 || header.Mode&0o400 == 0) {
+					return m, nil, errors.New("invalid app-state/draft.key type, size or permissions")
+				}
+			case signRegistration:
+				// The private local record holds an email address and an access history flag.
+				if header.Typeflag != tar.TypeReg || header.Size == 0 || header.Size > 4096 ||
+					header.Mode&0o077 != 0 || header.Mode&0o400 == 0 {
+					return m, nil, errors.New("invalid app-state/registration.json type, size or permissions")
+				}
+			case signRegistrationRequired:
+				if header.Typeflag != tar.TypeReg || header.Size != 0 {
+					return m, nil, errors.New("invalid app-state/sign-registration-required marker")
+				}
+			case signDrafts, records:
+				if header.Typeflag != tar.TypeDir {
+					return m, nil, fmt.Errorf("the backup has an entry that is not permitted: %q", header.Name)
+				}
+			default:
+				if header.Typeflag == tar.TypeReg && (inSignDrafts(relative) || strings.HasPrefix(relative, records+"/")) {
+					signData = true
+				}
+			}
 		}
 		if volume == "draft-state" && header.Typeflag == tar.TypeReg && path.Base(relative) != "lock" {
 			if path.Base(relative) == "key" {
@@ -362,6 +431,9 @@ func readArchive(in io.Reader, identity age.Identity, target *os.Root, to owner)
 		if volume != "apps" && found[volume] == "" {
 			return m, nil, fmt.Errorf("the backup is incomplete: %s is missing", volume)
 		}
+	}
+	if signData && found["app-state/"+signKey] == "" {
+		return m, nil, errors.New("app-state/draft.key is missing, and it opens the Sign drafts and records")
 	}
 	if draftRecords && draftRoot == "" {
 		return m, nil, errors.New("Draft records are missing draft-state/key")

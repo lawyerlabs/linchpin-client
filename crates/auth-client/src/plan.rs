@@ -51,8 +51,11 @@ where
 impl PlanSnapshot {
     pub(crate) fn validate(self, product: PlanProduct) -> Result<Self, PlanError> {
         let uncapped = self.limit.is_none() && self.remaining.is_none();
-        let free =
-            (self.limit == Some(5) && self.remaining == Some(5_u64.saturating_sub(self.used))) || (matches!(product, PlanProduct::Share) && uncapped);
+        let free = match (product, self.limit) {
+            (_, Some(limit @ 5)) | (PlanProduct::Sign, Some(limit @ 10)) => self.remaining == Some(limit.saturating_sub(self.used)),
+            (PlanProduct::Share, None) => uncapped,
+            _ => false,
+        };
         let valid_plan = match self.plan {
             PlanKind::Free => free && self.entitlement_expires_at.is_none(),
             PlanKind::Active => uncapped && self.entitlement_expires_at.is_some_and(|expiry| expiry > self.observed_at),
@@ -170,6 +173,62 @@ mod tests {
                     assert!(refused, "expected refusal: {}", vector.name);
                 }
                 other => panic!("unknown expected: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn sign_accepts_ops_ten_send_free_and_expired_snapshots() {
+        // Synthetic planUsage responses captured from Ops 17f2c0d0.
+        let free =
+            r#"{"plan":"free","used":10,"limit":10,"remaining":0,"resets_at":1775001600,"observed_at":1773576000,"entitlement_expires_at":null}"#;
+        let expired = r#"{"plan":"expired","used":11,"limit":10,"remaining":0,"resets_at":1775001600,"observed_at":1773579600,"entitlement_expires_at":1773579600}"#;
+        let snapshots = [free, expired].map(|response| serde_json::from_str::<PlanSnapshot>(response).unwrap());
+        let accepted = snapshots.clone().map(|snapshot| snapshot.validate(PlanProduct::Sign).is_ok());
+        assert_eq!(accepted, [true, true], "Ops Free and Expired snapshots");
+        for snapshot in snapshots {
+            assert_eq!(snapshot.clone().validate(PlanProduct::Share), Err(PlanError::InvalidResponse));
+
+            for (limit, used, remaining, valid) in [
+                (Some(5), 2, Some(3), true),
+                (Some(5), 8, Some(0), true),
+                (Some(10), 2, Some(8), true),
+                (Some(10), 2, Some(7), false),
+                (Some(10), 11, Some(1), false),
+                (Some(10), 2, None, false),
+                (None, 2, Some(8), false),
+                (None, 2, None, false),
+                (Some(9), 2, Some(7), false),
+            ] {
+                let candidate = PlanSnapshot { limit, used, remaining, ..snapshot.clone() };
+                assert_eq!(candidate.clone().validate(PlanProduct::Sign).is_ok(), valid, "{limit:?}/{used}/{remaining:?}");
+                let valid_share = matches!((limit, remaining), (Some(5), _) if valid) || (limit.is_none() && remaining.is_none());
+                assert_eq!(candidate.validate(PlanProduct::Share).is_ok(), valid_share, "{limit:?}/{used}/{remaining:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn paid_plan_requires_uncapped_usage_and_a_current_expiry() {
+        let paid = PlanSnapshot {
+            plan: PlanKind::Active,
+            used: 11,
+            limit: None,
+            remaining: None,
+            resets_at: 100,
+            observed_at: 50,
+            entitlement_expires_at: Some(51),
+            modules: None,
+        };
+        for product in [PlanProduct::Sign, PlanProduct::Share] {
+            assert!(paid.clone().validate(product).is_ok());
+            for invalid in [
+                PlanSnapshot { limit: Some(10), remaining: Some(0), ..paid.clone() },
+                PlanSnapshot { remaining: Some(0), ..paid.clone() },
+                PlanSnapshot { entitlement_expires_at: Some(50), ..paid.clone() },
+                PlanSnapshot { entitlement_expires_at: None, ..paid.clone() },
+            ] {
+                assert_eq!(invalid.validate(product), Err(PlanError::InvalidResponse));
             }
         }
     }

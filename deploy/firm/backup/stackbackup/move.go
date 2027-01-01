@@ -17,13 +17,7 @@ import (
 // staging has the copy until it is complete and checked. The programs do not see it.
 const staging, checked = ".moving", ".moving/complete"
 
-// byMove is the content of the marker of a move. The marker of a restore is empty.
 const byMove = "move\n"
-
-func (s *stack) moving() bool {
-	content, err := os.ReadFile(filepath.Join(s.data, "setup-data", marker))
-	return err == nil && string(content) == byMove
-}
 
 // move copies the whole data of an earlier stack from its Docker volumes to the data folders. The
 // volumes do not change, so a person can go back to them. After an interruption, the same command
@@ -48,7 +42,11 @@ func (s *stack) move() error {
 		return err
 	}
 	defer release()
-	if !s.moving() || !s.exists(checked) {
+	resuming, err := s.recoveryOwnedBy(byMove)
+	if err != nil {
+		return err
+	}
+	if !resuming || !s.exists(checked) {
 		used, err := s.used()
 		if err != nil {
 			return err
@@ -77,8 +75,10 @@ func (s *stack) copyEarlier() error {
 	if err := os.RemoveAll(filepath.Join(s.data, staging)); err != nil {
 		return err
 	}
-	if err := errors.Join(os.WriteFile(filepath.Join(s.data, "setup-data", marker), []byte(byMove), 0o600), os.Mkdir(filepath.Join(s.data, staging), 0o700),
-		s.sync("setup-data"), s.sync(".")); err != nil {
+	if err := s.startRecovery(byMove); err != nil {
+		return err
+	}
+	if err := errors.Join(os.Mkdir(filepath.Join(s.data, staging), 0o700), s.sync(".")); err != nil {
 		return err
 	}
 	from, err := os.OpenRoot(s.earlier)
@@ -104,6 +104,9 @@ func (s *stack) copyEarlier() error {
 // place renames each folder of the copy, in the order of volumes: no program can start before all its
 // data is in place. A folder that is not in the copy any more is already in its place.
 func (s *stack) place() error {
+	if err := s.startRecovery(byMove); err != nil {
+		return err
+	}
 	replace := func(name string) error {
 		from, to := filepath.Join(s.data, staging, name), filepath.Join(s.data, name)
 		if _, err := os.Lstat(from); errors.Is(err, fs.ErrNotExist) {
@@ -111,7 +114,7 @@ func (s *stack) place() error {
 		}
 		return errors.Join(os.RemoveAll(to), os.Rename(from, to), s.sync(filepath.Dir(name)))
 	}
-	// setup-data keeps the marker, so only its content moves.
+	// Keep the setup lock in place while replacing this folder’s content.
 	folder := filepath.Join(s.data, staging, "setup-data")
 	entries, err := os.ReadDir(folder)
 	if err != nil {
@@ -145,11 +148,8 @@ func (s *stack) place() error {
 			}
 		}
 	}
-	// The marker goes first. Without it, what remains of the copy is not used again.
-	if err = os.Remove(filepath.Join(s.data, "setup-data", marker)); err == nil {
-		err = s.sync("setup-data")
-	}
-	if err != nil {
+	// Without the marker, what remains of the copy is not used again.
+	if err = s.finishRecovery(byMove); err != nil {
 		return err
 	}
 	return os.RemoveAll(filepath.Join(s.data, staging))
@@ -164,7 +164,7 @@ func (s *stack) sync(name string) error {
 	return errors.Join(folder.Sync(), folder.Close())
 }
 
-// all includes each file, also the Sign drafts that a backup leaves out.
+// all includes each file in the earlier installation.
 func all(volume, name string) bool {
 	return !(volume == "setup-data" && (name == marker || name == setupLock))
 }

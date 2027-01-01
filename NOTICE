@@ -26,6 +26,14 @@ upstream WordCraft source, which is not included in this repository.
 
 Third-party material
 
+The guided setup downloads the openai/whisper-tiny speech model from Hugging Face
+onto the firm's own server, at revision 169d4a4341b33bc18d8881c4b69c2e104e1cc0af.
+Linchpin does not include, redistribute or mirror the model. Its Hugging Face model
+card states Apache-2.0; OpenAI's repository states that Whisper's code and model
+weights are under the MIT License, Copyright (c) 2022 OpenAI:
+https://huggingface.co/openai/whisper-tiny
+https://github.com/openai/whisper/blob/main/LICENSE
+
 Linchpin Share uses unmodified ring 0.17.14 (Apache-2.0 AND ISC) and
 base64 0.23.1 (MIT OR Apache-2.0) to verify signed plan receipts.
 Preserve the upstream licence and notice files in distributions:

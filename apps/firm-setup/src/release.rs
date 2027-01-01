@@ -123,6 +123,9 @@ pub struct Manifest {
     #[serde(default)]
     pub channel: Option<String>,
     pub images: Vec<Image>,
+    /// A guarded bundle must use the guarded Compose topology. Older verifiers reject the field.
+    #[serde(default)]
+    pub recovery_guard: bool,
     /// Signed Windows update payloads; schema 3 only.
     #[serde(default)]
     pub payloads: Vec<Payload>,
@@ -312,6 +315,7 @@ impl Manifest {
         self.product == "linchpin"
             && valid_id(&self.release_id)
             && (1..=MAX_REVISION).contains(&self.revision)
+            && (!self.recovery_guard || self.schema == 5)
             && self.images.len() == roles.len()
             && self.images.iter().zip(roles).all(|(image, role)| image.valid_for(role, repository))
             && self.attachments_valid()

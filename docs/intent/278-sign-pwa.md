@@ -37,7 +37,9 @@ the operator wants; the spec is [docs/specs/sign-pwa.md](../specs/sign-pwa.md).
   drafts expire after 30 days. Drafts are encrypted at rest in the firm
   stack. A deleted or expired draft cannot be recovered.
 - **Success:** A synthetic send works end to end. The sixth free send is
-  refused before dispatch. Recovery after a lost response does not dispatch
+  refused before dispatch. (Superseded 2026-12-31: Free Sign now gives
+  ten accepted sends each UTC calendar month in both modes, so the eleventh is
+  refused.) Recovery after a lost response does not dispatch
   again. An uncertain send stays blocked after a restart. Direct requests obey
   the same rules. A non-administrator member can send. A granted member can
   send for a named colleague and for nobody else. A synthetic two-signer

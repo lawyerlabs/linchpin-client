@@ -58,6 +58,7 @@ const APP_ROLLBACK: &str = "app-rollback";
 /// In the rollback folder: the signed release that the copied data belongs to. It exists only
 /// while the copy is complete.
 const COPIED: &str = "copied-release.json";
+const RESTORED: &str = "restored-release.json";
 const COPIED_FROM: &str = "copied-from.json";
 const VARIABLE_PREFIX: &str = "LINCHPIN_RELEASE_";
 const START: Duration = Duration::from_secs(300);
@@ -74,13 +75,15 @@ const SERVICES: [(&str, &[&str]); 8] = [
     ("auth", &["auth", "admin-link"]),
     ("share", &["share"]),
     (INIT, &[INIT]),
-    ("backup", &["backup", "restore"]),
+    ("backup", &["backup", "restore", GUARD_INIT]),
     ("plugins", &["plugins"]),
     ("draft", &["draft"]),
     ("canlii", &["canlii"]),
 ];
 /// The guided setup has its own image. In the test stack, this service uses the image of `auth`.
 const INIT: &str = "init";
+const GUARD_INIT: &str = "guard-init";
+const GUARD_COMMAND: &str = "watch-guard";
 /// These must be in the stack, and Compose must report them as healthy.
 const REQUIRED: [&str; 5] = ["app", "auth", "plugins", "draft", "canlii"];
 /// A firm can have a stack without Share. If the service is in the stack, it must also be healthy.
@@ -99,6 +102,7 @@ const DATA: [(&str, &str); 6] = [
 ];
 /// The arguments of `auth` and `app` in the stack files. `CONFIG` is the path of the configuration.
 const CONFIG: &str = "CONFIG";
+const ADMIN_LINK: [&str; 4] = ["/opt/linchpin/bin/auth-server", "bootstrap-link", "--config", "/instance/config/auth.json"];
 const AUTH: [&str; 5] = ["/opt/linchpin/bin/auth-server", "serve", "--config", CONFIG, "--admission"];
 const APP: [&str; 3] = ["/opt/linchpin/bin/linchpin-app", "--config", CONFIG];
 /// The start commands of `plugins` and `draft`. The program can also come from the signed image.
@@ -116,6 +120,45 @@ exec /opt/linchpin/bin/share-server serve \
   --sender-management-config /instance/config/senders.json \
   --staff-config /instance/config/staff.json
 "#;
+/// Only this wrapper from the guided setup may precede a checked service command.
+const RESTORE_GUARD: &str = r#"if [ ! -x /instance/restore-guard ]; then
+  echo "Cannot read the Linchpin restore status." >&2
+  exit 1
+fi
+exec 9</instance/restore-guard
+if ! flock -sn 9; then
+  echo "Linchpin recovery or offline backup is running. Wait for it to finish." >&2
+  exit 1
+fi
+if [ -e /instance/restore-guard/.restore-incomplete ] || [ -L /instance/restore-guard/.restore-incomplete ]; then
+  echo "A restore or a move of data did not finish. Run that command again." >&2
+  exit 1
+fi
+previous=
+if [ -r /instance/restore-guard/ready ]; then
+  read -r previous </instance/restore-guard/ready || previous=
+fi
+for attempt in 1 2 3 4 5 6 7 8; do
+  if [ -e /instance/restore-guard/.restore-incomplete ] || [ -L /instance/restore-guard/.restore-incomplete ]; then
+    break
+  fi
+  if [ -r /instance/restore-guard/ready ] &&
+     read -r current </instance/restore-guard/ready &&
+     [ -n "$current" ] && [ "$current" != "$previous" ]; then
+    case "$1" in
+      /opt/linchpin/bin/linchpin-app|/opt/linchpin/bin/auth-server)
+        executable=$1
+        shift
+        exec "$executable" --recovery-guard /instance/restore-guard "$@" 9<&-
+        ;;
+    esac
+    exec "$@"
+  fi
+  sleep 1
+done
+echo "Linchpin could not verify that recovery is complete. Check docker compose logs guard-init." >&2
+exit 1
+"#;
 /// Writable, but never copied: the vault key must not be beside the keys that it opens, and the
 /// other folders each hold the plain-text key of one plugin in memory.
 const NOT_COPIED: [(&str, &str); 4] = [
@@ -132,15 +175,14 @@ type VerifyPackage = fn(&[u8]) -> Result<Package, linchpin_app_package::Error>;
 #[derive(Clone, Copy)]
 enum Place {
     Release,
+    GuardedRelease,
     Apps,
 }
 
 /// The other Compose fields that a service can have. They change neither its program nor the place
 /// of its files. Each other field is refused, because it could do that.
-const HARMLESS: [&str; 20] = [
-    "cap_drop",
+const HARMLESS: [&str; 15] = [
     "cpus",
-    "depends_on",
     "environment",
     "extra_hosts",
     "healthcheck",
@@ -148,23 +190,26 @@ const HARMLESS: [&str; 20] = [
     "init",
     "logging",
     "mem_limit",
-    "network_mode",
     "networks",
     "pids_limit",
     "ports",
     "profiles",
     "pull_policy",
-    "read_only",
     "restart",
     "security_opt",
-    "user",
 ];
 
 /// The rights that `init`, `backup` and `restore` of the guided setup need, because the files of the
 /// stack have more than one owner. With other rights, a service could mount or change other files.
 const OWNER_RIGHTS: [&str; 5] = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"];
 
-// `cp`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
+// SPACE refuses a disk that cannot hold the copy, with 1 % and 10 MiB to spare. It first removes an
+// old copy, which SAVE also does.
+const SPACE: &str = "set -eu; rm -rf /rollback/data
+used=$(du -skc /live/*/); need=$(printf '%s\\n' \"$used\" | tail -n 1 | cut -f 1)
+free=$(df --output=avail -k /rollback); free=$(printf '%s\\n' \"$free\" | tail -n 1 | tr -d ' ')
+test \"$free\" -gt $((need + need / 100 + 10240))";
+// `cp`, `df`, `du`, `find` and `diff` are in the release images. Every step checks all folders before it changes one.
 // SAVE refuses a symbolic link in the data, because the files behind it are not copied.
 // `sync -f` waits only for the disk of that folder. A plain `sync` also waits for each other disk.
 const SAVE: &str = "set -eu; rm -rf /rollback/data; mkdir -m 700 /rollback/data
@@ -175,6 +220,38 @@ const RESTORE: &str = "set -eu
 for live in /live/*; do test -d \"/rollback/data/${live##*/}\"; done
 for live in /live/*; do copy=/rollback/data/${live##*/}; find \"$live/\" -mindepth 1 -delete; cp -a \"$copy/.\" \"$live/\"; diff -r --no-dereference \"$copy/\" \"$live/\" >/dev/null; done
 for live in /live/*; do sync -f \"$live/\"; done";
+// Hold the same directory lock as the service entrypoints and archive operations. The lock lives
+// in the container so a disconnected or killed installer cannot release it mid-copy.
+const COPY_GUARD_LOCK: &str = r#"set -eu
+guard=/restore-guard
+exec 9<"$guard"
+flock -xn 9
+legacy=/setup-data/.restore-incomplete
+test ! -e "$legacy" && test ! -L "$legacy" || exit 1
+marker="$guard/.restore-incomplete"
+"#;
+const COPY_GUARD_OWNER: &str = r#"release=/rollback/copied-release.json
+if [ -f /rollback/restored-release.json ]; then release=/rollback/restored-release.json; fi
+release_hash=$(sha256sum <"$release")
+binding_hash=$(sha256sum </rollback/copied-from.json)
+digest=$(printf '%s\n' "$release_hash" "$binding_hash" | sha256sum)
+operation="linchpin-stack-rollback ${digest%% *}"
+"#;
+const COPY_GUARD_RESTORE: &str = r#"if [ -e "$marker" ] || [ -L "$marker" ]; then
+    test ! -L "$marker" && test -f "$marker" && test "$(cat -- "$marker")" = "$operation" || exit 1
+else
+    temporary=$(mktemp "$guard/.rollback.XXXXXXXX")
+    printf '%s\n' "$operation" >"$temporary"
+    mv -T -- "$temporary" "$marker"
+fi
+sync -f "$guard"
+"#;
+const CLEAR_GUARD: &str = r#"if [ -e "$marker" ] || [ -L "$marker" ]; then
+    test ! -L "$marker" && test -f "$marker" && test "$(cat -- "$marker")" = "$operation" || exit 1
+    rm -- "$marker"
+fi
+sync -f "$guard"
+"#;
 const DISCARD: &str = "set -eu; rm -rf /rollback/data";
 const BACKUP_CONTAINER: &str = "linchpin-stack-backup";
 
@@ -186,6 +263,7 @@ pub enum Error {
     NotApproved,
     /// The stack folder or its Compose configuration does not fit this release.
     Stack(&'static str),
+    GuardRequired,
     AlreadyInstalled,
     NotInstalled,
     Busy,
@@ -197,6 +275,8 @@ pub enum Error {
     Images,
     /// The encrypted pre-update backup could not be created and verified.
     Backup,
+    /// The rollback copy does not fit on the disk, or the space could not be checked.
+    Space,
     /// The installed release is not healthy, so a rollback would have no safe target.
     Unhealthy,
     /// The first start failed. The data from before the installation is back.
@@ -220,6 +300,7 @@ impl std::fmt::Display for Error {
             Self::Release => "The release file is absent, not valid, withdrawn, or not newer than the last accepted release. Nothing changed.",
             Self::NotApproved => "The approved release name is not the name in the release file. Nothing changed.",
             Self::Stack(reason) => return write!(f, "The stack folder does not fit this release: {reason}. Nothing changed."),
+            Self::GuardRequired => "The release and this folder must both use the same signed recovery guard. Use the matching signed bundle and its Compose files. Nothing changed.",
             Self::AlreadyInstalled => "A release is already installed. Use update.",
             Self::NotInstalled => "No release is installed in this folder. Use install.",
             Self::Busy => "Another install or update is active in this folder.",
@@ -227,6 +308,7 @@ impl std::fmt::Display for Error {
             Self::Interrupted => "An earlier install or update did not finish. Run recover.",
             Self::Images => "The images could not be downloaded and checked. The running services did not change.",
             Self::Backup => "The encrypted pre-update backup could not be created and verified. Check the saved backup key and free space in backups/. The previous release and its data are in service.",
+            Self::Space => "There is not enough free disk space for the rollback copy of the data, or it could not be checked. Free space on the disk of the stack folder, then update again. The new backup is in backups/. The previous release and its data are in service.",
             Self::Unhealthy => "The installed release is not healthy. Repair it before an update.",
             Self::Start => "The release did not start correctly. The services are stopped, and the data from before the installation is back.",
             Self::Copy => "The data could not be copied before the installation. The services are stopped. The data did not change.",
@@ -314,14 +396,17 @@ impl Stack {
     /// Download and check the images of a release, and pin them in a stack that has no release yet.
     /// Then the guided setup, or a restore, runs from the signed images.
     pub fn prepare_setup(&self, release: &Path, approved: &str, engine: &mut impl ImageEngine) -> Result<(), Error> {
+        let (envelope, release) = self.approve(release, approved)?;
+        if release.manifest().recovery_guard {
+            self.signed_project(&release)?;
+        }
         let _lock = self.lock()?;
         if self.installed()?.is_some() {
             return Err(Error::AlreadyInstalled);
         }
-        if self.copy_is_complete()? {
+        if self.copy_is_complete()? || self.rollback_ready()? {
             return Err(Error::Interrupted);
         }
-        let (envelope, release) = self.approve(release, approved)?;
         self.signed_project(&release)?;
         self.prepare(&envelope, &release, engine)?;
         self.pin(&release)
@@ -329,21 +414,24 @@ impl Stack {
 
     /// Install the first release in a stack that setup prepared and that holds no release yet.
     pub fn install(&self, release: &Path, approved: &str, engine: &mut impl ImageEngine) -> Result<(), Error> {
+        let (envelope, release) = self.approve(release, approved)?;
+        if release.manifest().recovery_guard {
+            self.signed_project(&release)?;
+        }
         let _lock = self.lock()?;
         if self.installed()?.is_some() {
             return Err(Error::AlreadyInstalled);
         }
-        if self.copy_is_complete()? {
+        if self.copy_is_complete()? || self.rollback_ready()? {
             return Err(Error::Interrupted);
         }
-        let (envelope, release) = self.approve(release, approved)?;
         self.project(&release)?;
         self.prepare(&envelope, &release, engine)?;
         let project = self.project(&release)?;
         let (live, image) = (project.data()?, image(&release, "auth").ok_or(Error::Release)?);
         self.pin(&release)?;
         // Setup already made data in this stack. A release that fails must not change it.
-        if self.stop_services(&release).is_err() || self.save(&envelope, &live, image).is_err() {
+        if self.stop_services(&release).is_err() || self.save(&envelope, &live, image, release_copy_place(&release)).is_err() {
             self.forget_copy()?;
             self.unpin()?;
             return Err(Error::Copy);
@@ -368,26 +456,40 @@ impl Stack {
             _ => File::open(self.records()).and_then(|records| records.sync_all()).map_err(|_| Error::Interrupted)?,
         }
         self.stop_services(release).map_err(|_| Error::Interrupted)?;
-        self.copy(RESTORE, live, image, Place::Release).map_err(|_| Error::Interrupted)?;
-        self.forget_copy()?;
+        self.copy(RESTORE, live, image, release_copy_place(release)).map_err(|_| Error::Interrupted)?;
         self.unpin()?;
+        if release.manifest().recovery_guard {
+            self.commit_rollback()?;
+            self.finish_rollback(release, live)?;
+        }
+        self.forget_copy()?;
         let _ = self.copy(DISCARD, live, image, Place::Release);
         Ok(())
     }
 
     /// Replace the installed release with a newer one, or return to the installed release.
     pub fn update(&self, release: &Path, approved: &str, engine: &mut impl ImageEngine) -> Result<Updated, Error> {
+        let (envelope, candidate) = self.approve(release, approved)?;
+        let guarded = candidate.manifest().recovery_guard;
+        if self.installed()?.ok_or(Error::NotInstalled)?.manifest().recovery_guard != guarded {
+            return Err(Error::GuardRequired);
+        }
+        if guarded {
+            self.signed_project(&candidate)?;
+        }
         let _lock = self.lock()?;
         let previous = self.installed()?.ok_or(Error::NotInstalled)?;
+        if previous.manifest().recovery_guard != guarded {
+            return Err(Error::GuardRequired);
+        }
         let previous_envelope = read_bounded(&self.records().join(INSTALLED))?;
         let generation = match journal::status(&self.records()).map_err(|_| Error::Interrupted)? {
-            _ if self.app_change_is_pending() => return Err(Error::Interrupted),
+            _ if self.app_change_is_pending() || self.rollback_ready()? => return Err(Error::Interrupted),
             Status::Empty => 1,
             Status::Terminal { outcome: journal::Terminal::Succeeded | journal::Terminal::VerifiedRollback, binding, .. } => binding.generation + 1,
             _ => return Err(Error::Interrupted),
         };
         self.apps_fit()?;
-        let (envelope, candidate) = self.approve(release, approved)?;
         if candidate.manifest().revision <= previous.manifest().revision {
             return Err(Error::Release);
         }
@@ -440,7 +542,15 @@ impl Stack {
                 Ok(Updated::ManualRecovery)
             };
         }
-        let saved = self.save(&previous_envelope, &live, &image).is_ok();
+        // The backup can be on the same disk, so look at the space after it is written.
+        if self.check_space(&live, &image).is_err() {
+            return if self.start(&previous).is_ok() && self.healthy(&previous, Instant::now() + HEALTH) == Ok(true) {
+                Err(Error::Space)
+            } else {
+                Ok(Updated::ManualRecovery)
+            };
+        }
+        let saved = self.save(&previous_envelope, &live, &image, release_copy_place(&previous)).is_ok();
         let outcome = if saved {
             let verified = |reference: &str| VerifiedIdentity { binding: binding.clone(), reference: reference.to_owned(), verified: true };
             Driver::new(self.records(), project.name.clone()).apply(
@@ -463,6 +573,17 @@ impl Stack {
         let result = match outcome {
             Outcome::Succeeded => Updated::Succeeded,
             Outcome::RolledBack => Updated::RolledBack,
+            Outcome::RollbackReady => {
+                if self.open_rollback(&previous, &live).is_err()
+                    || self.start(&previous).is_err()
+                    || self.healthy(&previous, Instant::now() + HEALTH) != Ok(true)
+                    || journal::verify_rollback(&self.records()).is_err()
+                {
+                    return Ok(Updated::ManualRecovery);
+                }
+                self.drop_rollback_receipt()?;
+                Updated::RolledBack
+            }
             _ if effects.applied => return Ok(Updated::ManualRecovery),
             // The data and the pinned images did not change, so the previous release can start. Its
             // data then changes, so the copy must not replace it later.
@@ -482,6 +603,11 @@ impl Stack {
     pub fn recover(&self) -> Result<Recovered, Error> {
         let _lock = self.lock()?;
         outcome::clear(&self.records()).map_err(|_| Error::Storage)?;
+        if self.rollback_ready()? {
+            let release = published(&read_bounded(&self.records().join(ROLLBACK).join(RESTORED))?, self.verify)?;
+            let live = self.copied_data(&self.project(&release)?)?;
+            return self.recover_committed_rollback(&release, &live);
+        }
         let copied = self.copy_is_complete()?;
         let Some(installed) = self.installed()? else {
             if copied {
@@ -504,6 +630,9 @@ impl Stack {
         if restore {
             self.record(&envelope)?;
             self.restore(&release, &live, image).map_err(|_| Error::Unhealthy)?;
+            if release.manifest().recovery_guard {
+                return self.recover_committed_rollback(&release, &live);
+            }
         } else {
             // The update did not change the data.
             self.remove_stopped(&release).and_then(|()| self.start(&release)).map_err(|_| Error::Unhealthy)?;
@@ -519,14 +648,78 @@ impl Stack {
         Ok(Recovered::Installed)
     }
 
+    fn rollback_ready(&self) -> Result<bool, Error> {
+        self.records().join(ROLLBACK).join(RESTORED).try_exists().map_err(|_| Error::Storage)
+    }
+
+    /// Persist that the old data and pins are back. Recovery must never replay the copy after this.
+    fn commit_rollback(&self) -> Result<(), Error> {
+        let rollback = self.records().join(ROLLBACK);
+        fs::rename(rollback.join(COPIED), rollback.join(RESTORED)).and_then(|()| File::open(&rollback)?.sync_all()).map_err(|_| Error::Storage)
+    }
+
+    fn drop_rollback_receipt(&self) -> Result<(), Error> {
+        let rollback = self.records().join(ROLLBACK);
+        fs::remove_file(rollback.join(RESTORED)).and_then(|()| File::open(&rollback)?.sync_all()).map_err(|_| Error::Storage)
+    }
+
+    fn open_rollback(&self, release: &VerifiedRelease, live: &Data) -> Result<(), Error> {
+        let guard = self.directory.join("data/restore-guard");
+        if !guard.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
+            return Err(Error::Interrupted);
+        }
+        match guard.join(".restore-incomplete").symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return File::open(&guard).and_then(|directory| directory.sync_all()).map_err(|_| Error::Interrupted);
+            }
+            Ok(metadata) if metadata.is_file() => (),
+            _ => return Err(Error::Interrupted),
+        }
+        self.copy(CLEAR_GUARD, live, image(release, "auth").ok_or(Error::Release)?, Place::GuardedRelease).map_err(|_| Error::Interrupted)
+    }
+
+    fn finish_rollback(&self, release: &VerifiedRelease, live: &Data) -> Result<(), Error> {
+        self.open_rollback(release, live)?;
+        self.drop_rollback_receipt()
+    }
+
+    fn recover_committed_rollback(&self, release: &VerifiedRelease, live: &Data) -> Result<Recovered, Error> {
+        let Some(installed) = self.installed()? else {
+            self.unpin()?;
+            self.finish_rollback(release, live)?;
+            return Ok(Recovered::NotInstalled);
+        };
+        if identity(&installed) != identity(release) {
+            return Err(Error::Interrupted);
+        }
+        self.pin(release)?;
+        journal::clear(&self.records()).map_err(|_| Error::Storage)?;
+        self.open_rollback(release, live)?;
+        self.start(release).map_err(|_| Error::Unhealthy)?;
+        if self.healthy(release, Instant::now() + HEALTH) != Ok(true) {
+            return Err(Error::Unhealthy);
+        }
+        self.drop_rollback_receipt()?;
+        let _ = self.copy(DISCARD, live, image(release, "auth").ok_or(Error::Release)?, Place::Release);
+        self.recover_apps(release)?;
+        self.start_apps(release)?;
+        Ok(Recovered::Installed)
+    }
+
     /// Copy the data of the stopped services, then record that the copy is complete and which
     /// release can use it.
-    fn save(&self, release: &[u8], live: &Data, image: &str) -> Result<(), PullError> {
+    fn save(&self, release: &[u8], live: &Data, image: &str, place: Place) -> Result<(), PullError> {
         self.forget_copy().map_err(|_| PullError)?;
-        self.copy(SAVE, live, image, Place::Release)?;
+        self.copy(SAVE, live, image, place)?;
         let from = serde_json::to_vec(live).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED_FROM), &from).map_err(|_| PullError)?;
         replace(&self.records().join(ROLLBACK).join(COPIED), release).map_err(|_| PullError)
+    }
+
+    /// Whether the disk of the stack folder can hold the rollback copy.
+    fn check_space(&self, live: &Data, image: &str) -> Result<(), PullError> {
+        self.forget_copy().map_err(|_| PullError)?;
+        self.copy(SPACE, live, image, Place::Release)
     }
 
     /// Create an encrypted archive through the stack's existing backup service. The command
@@ -571,8 +764,12 @@ impl Stack {
     fn restore(&self, release: &VerifiedRelease, live: &Data, image: &str) -> Result<(), PullError> {
         self.stop_services(release)?;
         self.remove_stopped(release)?;
-        self.copy(RESTORE, live, image, Place::Release)?;
-        self.start(release)
+        self.copy(RESTORE, live, image, release_copy_place(release))?;
+        if release.manifest().recovery_guard {
+            self.pin(release).and_then(|()| self.commit_rollback()).map_err(|_| PullError)
+        } else {
+            self.start(release)
+        }
     }
 
     /// Start the installed release and check it.
@@ -610,6 +807,9 @@ impl Stack {
 
     fn settled_release(&self) -> Result<VerifiedRelease, Error> {
         let release = self.installed()?.ok_or(Error::NotInstalled)?;
+        if self.rollback_ready()? {
+            return Err(Error::Interrupted);
+        }
         match journal::status(&self.records()) {
             Ok(Status::Empty | Status::Terminal { outcome: journal::Terminal::Succeeded | journal::Terminal::VerifiedRollback, .. }) => Ok(release),
             _ => Err(Error::Interrupted),
@@ -668,16 +868,86 @@ impl Stack {
             .map_err(|_| Error::Stack("Docker Compose cannot read it with these images"))?;
         let mut project: Project = serde_json::from_slice(&output).map_err(|_| Error::Stack("its Compose configuration is not supported"))?;
         project.fixed = fixed_part(&output).ok_or(Error::Stack("its Compose configuration is not supported"))?;
+        if release.manifest().recovery_guard != project.services.contains_key(GUARD_INIT) {
+            return Err(Error::GuardRequired);
+        }
         for (role, services) in SERVICES {
             for name in services {
                 match (project.services.get(*name), image(release, role)) {
                     (Some(service), Some(image)) if service.image.as_deref() == Some(image) => (),
-                    (Some(service), Some(_)) if *name == INIT && service.image.as_deref() == self::image(release, "auth") => (),
+                    (Some(service), Some(_))
+                        if *name == INIT
+                            && !project.services.contains_key(GUARD_INIT)
+                            && service.image.as_deref() == self::image(release, "auth") => {}
                     (Some(_), _) => return Err(Error::Stack("a Linchpin service does not use the signed image")),
                     (None, image) if REQUIRED.contains(name) && (*name != "draft" || image.is_some()) => {
                         return Err(Error::Stack("a Linchpin service is absent"));
                     }
                     (None, _) => (),
+                }
+            }
+        }
+        match project.services.get(GUARD_INIT) {
+            Some(guard)
+                if guard.entrypoint.as_deref().is_none_or(|entrypoint| entrypoint != ["/opt/linchpin/bin/linchpin-backup"])
+                    || guard.command.as_deref().is_none_or(|command| command != [GUARD_COMMAND]) =>
+            {
+                return Err(Error::Stack("the restore guard does not have the command of the guided setup"));
+            }
+            Some(guard) if !guard.has_guard_permissions(&self.directory) => {
+                return Err(Error::Stack("the restore guard does not have the restricted permissions of the guided setup"));
+            }
+            None if project.services.values().any(Service::has_restore_guard) => {
+                return Err(Error::Stack("the restore guard service is absent"));
+            }
+            Some(_)
+                if ["app", "auth", "admin-link", SHARE, "plugins", INIT]
+                    .iter()
+                    .filter_map(|name| project.services.get(*name))
+                    .any(|service| !service.has_restore_guard()) =>
+            {
+                return Err(Error::Stack("a Linchpin service does not use the restore guard of the guided setup"));
+            }
+            Some(_)
+                if project.services.get(INIT).is_some_and(|init| {
+                    init.command.as_deref().is_none_or(|command| command != ["/usr/bin/python3", "/instance/desktop-setup.py"])
+                }) =>
+            {
+                return Err(Error::Stack("the installer does not have the command of the guided setup"));
+            }
+            Some(_) if project.services.get("admin-link").is_some_and(|link| link.command.as_deref().is_none_or(|command| command != ADMIN_LINK)) => {
+                return Err(Error::Stack("the admin link does not have the command of the guided setup"));
+            }
+            _ => (),
+        }
+        if release.manifest().recovery_guard {
+            let guard = self.directory.join("data/restore-guard");
+            for name in ["app", "auth", "admin-link", SHARE, "plugins", "edge", "share-edge", INIT] {
+                let service = project.services.get(name).ok_or(Error::Stack("a guarded desktop service is absent"))?;
+                let starts_after_guard =
+                    if name == INIT { service.starts_after("edge") && service.starts_after("share-edge") } else { service.starts_after(GUARD_INIT) };
+                if !service.has_restore_guard() || !starts_after_guard || !service.guard_bind(&guard, "/instance/restore-guard", true) {
+                    return Err(Error::Stack("a desktop service does not wait for and read the shared recovery guard"));
+                }
+            }
+            for name in ["backup", "restore"] {
+                let service = project.services.get(name).ok_or(Error::Stack("a guarded backup or restore service is absent"))?;
+                if service.network_mode.as_deref() != Some("service:net")
+                    || !service.starts_after("net")
+                    || service.depends_on.as_object().is_none_or(|dependencies| dependencies.len() != 1)
+                    || !service.guard_bind(&guard, "/data/restore-guard", false)
+                    || match name {
+                        "backup" => {
+                            service.entrypoint.as_deref().is_none_or(|entrypoint| entrypoint != ["/opt/linchpin/bin/linchpin-backup"])
+                                || service.command.as_deref().is_none_or(|command| command != ["create"])
+                        }
+                        _ => {
+                            service.entrypoint.as_deref().is_none_or(|entrypoint| entrypoint != ["/opt/linchpin/bin/linchpin-backup", "restore"])
+                                || service.command.is_some()
+                        }
+                    }
+                {
+                    return Err(Error::Stack("backup and restore must use the shared recovery guard without starting staff services"));
                 }
             }
         }
@@ -827,7 +1097,7 @@ impl Stack {
     /// Run one copy step as root in a container with no network, because the services own their files.
     fn copy(&self, script: &str, live: &Data, image: &str, place: Place) -> Result<(), PullError> {
         let rollback = self.records().join(match place {
-            Place::Release => ROLLBACK,
+            Place::Release | Place::GuardedRelease => ROLLBACK,
             Place::Apps => APP_ROLLBACK,
         });
         match fs::DirBuilder::new().mode(0o700).create(&rollback) {
@@ -860,7 +1130,31 @@ impl Stack {
         for (name, folder) in &live.folders {
             command.arg("--mount").arg(format!("type=bind,source={folder},target=/live/{name}"));
         }
-        command.args(["--entrypoint", "/bin/sh", image, "-c", script]);
+        let guarded = match place {
+            Place::GuardedRelease => {
+                let guard = self.directory.join("data/restore-guard");
+                if !guard.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
+                    return Err(PullError);
+                }
+                let guard = guard.to_str().filter(|path| !path.contains(',')).ok_or(PullError)?;
+                command.arg("--mount").arg(format!("type=bind,source={guard},target=/restore-guard"));
+                let setup = self.directory.join("data/setup-data");
+                if !setup.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
+                    return Err(PullError);
+                }
+                let setup = setup.to_str().filter(|path| !path.contains(',')).ok_or(PullError)?;
+                command.arg("--mount").arg(format!("type=bind,source={setup},target=/setup-data,readonly"));
+                Some(if script == RESTORE {
+                    format!("{COPY_GUARD_LOCK}{COPY_GUARD_OWNER}{COPY_GUARD_RESTORE}{script}")
+                } else if script == CLEAR_GUARD {
+                    format!("{COPY_GUARD_LOCK}{COPY_GUARD_OWNER}{script}")
+                } else {
+                    format!("{COPY_GUARD_LOCK}test ! -e \"$marker\" && test ! -L \"$marker\" || exit 1\n{script}")
+                })
+            }
+            _ => None,
+        };
+        command.args(["--entrypoint", "/bin/sh", image, "-c", guarded.as_deref().unwrap_or(script)]);
         let result = self.run(command, COPY).map(drop);
         if result.is_err() {
             // After a timeout, only the Docker command has ended. If this also fails, the next copy
@@ -991,6 +1285,10 @@ impl Effects for Cutover<'_> {
         self.stack.restore(self.previous, self.live, self.image)
     }
 
+    fn rollback_needs_restart(&self) -> bool {
+        self.previous.manifest().recovery_guard
+    }
+
     fn previous_health(&mut self, _: &Binding, _: &Intent, deadline: Instant) -> Result<bool, PullError> {
         self.stack.healthy(self.previous, deadline)
     }
@@ -1031,6 +1329,14 @@ struct Service {
     tmpfs: Vec<String>,
     #[serde(default)]
     cap_add: Vec<String>,
+    #[serde(default)]
+    cap_drop: Vec<String>,
+    #[serde(default)]
+    read_only: bool,
+    network_mode: Option<String>,
+    user: Option<String>,
+    #[serde(default)]
+    depends_on: serde_json::Value,
     #[serde(flatten)]
     other: BTreeMap<String, IgnoredAny>,
 }
@@ -1166,7 +1472,8 @@ impl Project {
         if !self.secrets.is_empty() || !self.configs.is_empty() {
             return Err(Error::Stack("services can use only folders, tmpfs and Docker volumes in memory"));
         }
-        if self.services.iter().any(|(name, service)| {
+        // The restore guard's narrower permissions were checked in signed_project.
+        if self.services.iter().filter(|(name, _)| name.as_str() != GUARD_INIT).any(|(name, service)| {
             !service.cap_add.iter().all(|right| [INIT, "backup", "restore"].contains(&name.as_str()) && OWNER_RIGHTS.contains(&right.as_str()))
         }) {
             return Err(Error::Stack("a service has rights that the tool does not support"));
@@ -1310,10 +1617,56 @@ impl NamedVolume {
 }
 
 impl Service {
+    fn starts_after(&self, dependency: &str) -> bool {
+        self.depends_on.get(dependency).is_some_and(|value| {
+            value.get("condition").and_then(serde_json::Value::as_str) == Some("service_started")
+                && value.get("required").is_none_or(|required| required.as_bool() == Some(true))
+        })
+    }
+
+    fn guard_bind(&self, source: &Path, target: &str, read_only: bool) -> bool {
+        let mut mounts = self.volumes.iter().filter(|volume| Path::new(&volume.target).starts_with(target));
+        matches!(mounts.next(), Some(volume)
+            if volume.target == target && volume.kind == "bind" && Path::new(&volume.source) == source && volume.read_only == read_only)
+            && mounts.next().is_none()
+    }
+
+    fn has_guard_permissions(&self, directory: &Path) -> bool {
+        self.cap_add == ["DAC_OVERRIDE"]
+            && self.cap_drop == ["ALL"]
+            && self.read_only
+            && self.network_mode.as_deref() == Some("none")
+            && self.user.as_deref() == Some("0:0")
+            && self.tmpfs.is_empty()
+            && self.volumes.len() == 3
+            && [
+                ("compose.yaml", "/stack.yaml", true),
+                ("data/setup-data", "/data/setup-data", true),
+                ("data/restore-guard", "/data/restore-guard", false),
+            ]
+            .iter()
+            .all(|(source, target, read_only)| {
+                let source = directory.join(source);
+                self.volumes.iter().any(|volume| {
+                    volume.kind == "bind" && Path::new(&volume.source) == source && volume.target == *target && volume.read_only == *read_only
+                })
+            })
+    }
+
+    fn has_restore_guard(&self) -> bool {
+        matches!(self.entrypoint.as_deref(), Some([shell, option, script, name])
+            if shell == "/bin/sh" && option == "-ec" && name == "restore-guard" && script.replace("$$", "$") == RESTORE_GUARD)
+    }
+
+    /// A guided restore guard runs the command unchanged after checking recovery.
+    fn startup_command(&self) -> Vec<&String> {
+        self.entrypoint.iter().filter(|_| !self.has_restore_guard()).chain(&self.command).flatten().collect()
+    }
+
     /// Read the configuration that the service uses. The command must be exactly `expected`, so that
     /// there is no doubt which file that is.
     fn configuration<T: DeserializeOwned>(&self, expected: &[&str]) -> Option<T> {
-        let command: Vec<&String> = self.entrypoint.iter().chain(&self.command).flatten().collect();
+        let command = self.startup_command();
         if command.len() != expected.len() || !command.iter().zip(expected).all(|(part, expected)| *expected == CONFIG || part == expected) {
             return None;
         }
@@ -1322,7 +1675,7 @@ impl Service {
     }
 
     fn starts_share(&self) -> bool {
-        let command: Vec<&String> = self.entrypoint.iter().chain(&self.command).flatten().collect();
+        let command = self.startup_command();
         // Compose writes each `$` of the text as `$$`.
         matches!(command.as_slice(), [shell, option, text] if *shell == "/bin/sh" && *option == "-c" && text.replace("$$", "$") == SHARE_START)
     }
@@ -1354,6 +1707,10 @@ impl Service {
         }
         Some((&volume.target, place))
     }
+}
+
+fn release_copy_place(release: &VerifiedRelease) -> Place {
+    if release.manifest().recovery_guard { Place::GuardedRelease } else { Place::Release }
 }
 
 fn image<'a>(release: &'a VerifiedRelease, role: &str) -> Option<&'a str> {

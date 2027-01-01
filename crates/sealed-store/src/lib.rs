@@ -172,6 +172,59 @@ pub fn acquire_state_lock(state_dir: &Path) -> Result<StateLock, StoreError> {
     }
 }
 
+/// Desktop services reopen this guard so their lifetime lock stays out of exec'd
+/// children, including conversion and mail processes.
+pub struct RecoveryGuard {
+    _lock: StateLock,
+    directory: std::path::PathBuf,
+}
+
+impl RecoveryGuard {
+    /// Consume the guard arguments inserted by the desktop launcher. Older
+    /// binaries reject the leading option before opening their configuration.
+    pub fn for_args(args: &[std::ffi::OsString]) -> Result<(Option<Self>, &[std::ffi::OsString]), StoreError> {
+        if !args.first().is_some_and(|argument| argument == "--recovery-guard") {
+            return Ok((None, args));
+        }
+        let (path, rest) = args[1..].split_first().ok_or_else(|| StoreError::Io("missing recovery guard path".into()))?;
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return Err(StoreError::Io("recovery guard must have an absolute path".into()));
+        }
+        Ok((Some(Self::at(path)?), rest))
+    }
+
+    fn at(path: &Path) -> Result<Self, StoreError> {
+        let file = File::open(path).map_err(io)?;
+        if !file.metadata().map_err(io)?.is_dir() {
+            return Err(StoreError::Io("recovery guard is not a directory".into()));
+        }
+        match file.try_lock_shared() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => return Err(StoreError::InUse),
+            Err(std::fs::TryLockError::Error(e)) => return Err(io(e)),
+        }
+        let guard = Self { _lock: StateLock { _file: file }, directory: path.to_owned() };
+        if guard.marker_present(".restore-incomplete")? {
+            return Err(StoreError::Io("restore or move is incomplete".into()));
+        }
+        Ok(guard)
+    }
+
+    /// Reads a marker while the service lock excludes recovery writers. A dangling
+    /// symlink still counts as a marker.
+    pub fn marker_present(&self, name: &str) -> Result<bool, StoreError> {
+        if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+            return Err(StoreError::Io("invalid recovery marker name".into()));
+        }
+        match std::fs::symlink_metadata(self.directory.join(name)) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(io(e)),
+        }
+    }
+}
+
 /// Creates `dir` at mode 0700 (Unix) if it does not exist, then verifies
 /// no group or other bits are set. Refuses if any g/o permission bits are set.
 pub fn ensure_private_dir(dir: &Path) -> Result<(), StoreError> {
@@ -371,6 +424,48 @@ pub fn sync_dir(_dir: &Path) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::acquire_state_lock;
+    #[cfg(target_os = "linux")]
+    use super::{File, RecoveryGuard, StoreError};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recovery_handoff_rereads_pause_and_keeps_the_lock_out_of_children() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().canonicalize().unwrap();
+        let launcher = RecoveryGuard::at(&path).unwrap();
+        assert!(!launcher.marker_present("sign-mail-paused").unwrap());
+
+        let writer = File::open(&path).unwrap();
+        assert!(matches!(writer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(launcher);
+        writer.try_lock().unwrap();
+        assert!(matches!(RecoveryGuard::at(&path), Err(StoreError::InUse)));
+        std::fs::write(path.join(".restore-incomplete"), b"").unwrap();
+        std::os::unix::fs::symlink("missing", path.join("sign-mail-paused")).unwrap();
+        writer.unlock().unwrap();
+        assert!(RecoveryGuard::at(&path).is_err());
+        std::fs::remove_file(path.join(".restore-incomplete")).unwrap();
+
+        let args = ["--recovery-guard".into(), path.clone().into_os_string(), "--config".into(), "app.json".into()];
+        let (service, remaining) = RecoveryGuard::for_args(&args).unwrap();
+        assert_eq!(remaining, &args[2..]);
+        assert!(RecoveryGuard::for_args(&args[..1]).is_err());
+        let service = service.unwrap();
+        assert!(service.marker_present("sign-mail-paused").unwrap());
+        assert!(matches!(writer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-ec", r#"for fd in /proc/$$/fd/*; do test "$(readlink "$fd")" != "$1"; done"#, "check-fds"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(child.success(), "the sandbox child inherited the recovery directory");
+        drop(service);
+        writer.try_lock().unwrap();
+        writer.unlock().unwrap();
+
+        std::fs::remove_file(path.join("sign-mail-paused")).unwrap();
+        assert!(!RecoveryGuard::at(&path).unwrap().marker_present("sign-mail-paused").unwrap());
+    }
 
     #[test]
     fn dropping_the_lock_releases_it_while_a_copy_of_the_file_is_open() {

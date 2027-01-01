@@ -19,6 +19,7 @@ fn response(ok: bool, error: Option<RenderError>) -> Object {
             &JsValue::from_str("error"),
             &JsValue::from_str(match error {
                 RenderError::Encrypted => "Encrypted",
+                RenderError::UnsupportedForm => "UnsupportedForm",
                 RenderError::Unreadable => "Unreadable",
                 RenderError::TooLarge => "TooLarge",
                 RenderError::NoPages => "NoPages",
@@ -38,6 +39,9 @@ pub fn worker_open(bytes: Uint8Array, max_bytes: u32) -> JsValue {
         Ok(cache) => {
             let value = response(true, None);
             let _ = Reflect::set(&value, &JsValue::from_str("page_count"), &JsValue::from_f64(cache.page_count as f64));
+            if let Some(has_form) = cache.has_interactive_form() {
+                let _ = Reflect::set(&value, &JsValue::from_str("has_interactive_form"), &JsValue::from_bool(has_form));
+            }
             CACHE.with(|slot| *slot.borrow_mut() = Some(cache));
             value.into()
         }

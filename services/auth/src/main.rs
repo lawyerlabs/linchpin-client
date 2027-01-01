@@ -21,6 +21,13 @@ const USAGE: &str = "usage: auth-server bootstrap --data-dir DIR --admin-email E
 
 fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let (_recovery_guard, args) = match linchpin_sealed_store::RecoveryGuard::for_args(&args) {
+        Ok(guard_and_args) => guard_and_args,
+        Err(error) => {
+            eprintln!("Auth cannot take the recovery guard: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     match args.first().and_then(|arg| arg.to_str()) {
         Some("bootstrap") => bootstrap(&args[1..], false),
         Some("fresh-init") => bootstrap(&args[1..], true),

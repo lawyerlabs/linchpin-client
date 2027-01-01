@@ -88,10 +88,12 @@ In scope:
 3. Progress for each signer, shown to staff.
 4. Completion: file the signed PDF, the signing certificate and the audit log
    in the firm stack.
-5. Completed-copy email to each signer, the owner, and the sender if different.
+5. Completed-copy email to each signer, and one staff copy to the sender, who is
+   also the owner.
 6. Owner notice when a signer declines or a link expires.
 7. Staff list, download and delete filed records.
-8. Linked members send and follow requests for a colleague.
+8. Linked members send and follow requests for a colleague. **Deferred: not part
+   of 0.1.1.**
 9. The hosted contract changes that these need.
 10. Live delivery qualification on the hosted staging stack.
 
@@ -156,7 +158,10 @@ All new code goes in `services/app/`, outside `ee/` (ADR 0024 decision 8).
 3. **Mail ledger.** Replace the fixed `invitations` array with a ledger of
    entries keyed by `(kind, slot)`:
    - `invitation`, slot 0–9 (one per signer);
-   - `completed_copy`, slot 0–9 for signers, `owner`, and `sender`;
+   - `completed_copy`, slot 0–9 for signers, `owner`, and `sender`. The staff
+     copy uses `owner`. The code also has `sender`, which it uses only when the
+     sender's mailbox differs from the owner's. A current send does not produce
+     that case;
    - `owner_notice`, one per closing event (`declined`, `expired`, `cancelled`).
 
    Each entry holds `reserved_at`, `attempts`, `outcome`
@@ -226,7 +231,7 @@ firm mail setting (`mail_file`, or the earlier `sign.mail`):
 |---|---|---|---|
 | Invitation (unchanged) | Signer | Snapshot subject and message, link, safety text | — |
 | Next-signer invitation | Signer N | Same as invitation | — |
-| Completed copy | Each signer, owner, sender if not owner | Title, firm (no line if the firm has no name), owner, last signing time (no line if a signer's time is unknown) | Signed PDF, if the message fits the 16 MiB cap; otherwise a line telling the reader to ask the owner |
+| Completed copy | Each signer, and the sender (also the owner) | Title, firm (no line if the firm has no name), owner, last signing time (no line if a signer's time is unknown) | Signed PDF, if the message fits the 16 MiB cap; otherwise a line telling the reader to ask the owner. The staff copy also has the signing certificate page and audit log, if they fit |
 | Owner notice | Owner | Title, which signer, what happened (declined, expired, cancelled) | — |
 
 Retry rules:
@@ -293,6 +298,10 @@ settings do not apply to them.
   qualified, the provider copy must stay. The feature page must say this.
 
 ### Acting for a colleague
+
+**Deferred: not part of 0.1.1 (decided 2026-12-31).** This section is a record
+of the design. Auth has the policy below. The app refuses a submission whose
+owner is not the signed-in user. Each person sends their own requests.
 
 Auth (policy version 4, operator review before merge):
 
@@ -440,7 +449,8 @@ send. The hosted service already validates and records them.
 
 These items were approved and are not built (checked on 2026-12-26):
 
-- The sender who is not the owner does not get the owner notice.
+- The sender who is not the owner does not get the owner notice. This case needs
+  a send for a colleague, which is deferred.
 - The poller does not back off after a hosted failure.
 - The draft record of a filed request is not removed.
 - The filed record has no destination and no artifact size. It has no
@@ -467,7 +477,7 @@ Through the highest available seam, with relational assertions (rule 28):
   no link or body in the ledger or logs.
 - **Auth:** a linked member can send and read for the owner; an unlinked member,
   a revoked link and an inactive owner are refused; `member_link_used` is written.
-- **Routes:** a linked member's send carries owner and actor to the stub hosted
+- **Routes (deferred with sending for a colleague):** a linked member's send carries owner and actor to the stub hosted
   service; record download is `no-store`; delete needs confirmation; an
   unlinked member gets `not_found`.
 - **Hosted (private):** see the companion specification.
@@ -498,7 +508,7 @@ One PR per row, in this order. Rows 3 and 4 can run in parallel.
 | 4 | linchpin-client | Mail ledger and new mail kinds | 1 |
 | 5 | linchpin-client | Poller, sequential invitations, owner notices | 1, 3, 4 |
 | 6 | linchpin-client | Filed records and record routes | 2, 5 |
-| 7 | linchpin-client | Send for a colleague in routes and relay | 2 |
+| 7 | linchpin-client | Send for a colleague in routes and relay (deferred, not part of 0.1.1) | 2 |
 | 8 | linchpin-client | Browser UI (front end) | 5, 6, 7 |
 | 9 | linchpin-ops | Staging qualification run and evidence | 3, 5, 6 |
 | 10 | linchpin-client | Feature page and Sign PWA spec update | 9 |

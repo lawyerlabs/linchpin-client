@@ -18,6 +18,7 @@ from rehearse_release import COMPOSE, bad, run
 
 class Guided(rehearse_release.Rehearsal):
     schema = 5
+    recovery_guard = True
     compose_dir = COMPOSE
     roles = tuple(role for role in rehearse_release.ROLES if role != "draft")
     services = ("app", "auth", "share", "plugins", "canlii")
@@ -42,7 +43,8 @@ class Guided(rehearse_release.Rehearsal):
         for name, value in {"COMPOSE_PROJECT_NAME": self.project, "RUN_UID": user.st_uid, "RUN_GID": user.st_gid}.items():
             text = re.sub(rf"(?m)^{name}=.*$", f"{name}={value}", text)
         text = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", text)
-        settings.write_text(text + f"SHARE_NETWORK={self.args.share_network}\n")
+        # No rehearsal downloads the speech model.
+        settings.write_text(text + f"SHARE_NETWORK={self.args.share_network}\nLINCHPIN_MODEL_DOWNLOAD=off\n")
         (self.stack / "rehearsal.yaml").write_text(pilot.OVERLAY)
         (self.stack / "device.py").write_text(pilot.DEVICE)
         (self.stack / "canlii.py").write_text(pilot.CANLII)
@@ -81,8 +83,8 @@ class Guided(rehearse_release.Rehearsal):
         shutil.copytree(backups, self.stack / "backups", dirs_exist_ok=True)
         self.tool("prepare", self.stack, release, "--approve", name)
         pilot.in_terminal(self.stack, ["restore"], [("(not shown):", self.key), ("Type yes:", "yes")])
-        # Of the app folder, a backup has only the firm settings and the filed Sign records with their key.
-        kept = ("app-state/firm-settings.bin", "app-state/firm.key", "app-state/draft.key", "app-state/records")
+        kept = ("app-state/firm-settings.bin", "app-state/firm.key", "app-state/draft.key", "app-state/records",
+                "app-state/drafts", "app-state/sign-registration-required", "app-state/registration.json")
         restored = self.data()
         for path in set(before) | set(restored):
             if not path.startswith("app-state/") or path.startswith(kept):

@@ -52,6 +52,7 @@ def digest(value):
 class Rehearsal:
     """The test stack of dev-setup.py."""
     schema = 4
+    recovery_guard = False
     roles = ROLES
     services = ("app", "auth", "plugins", "draft", "canlii")
     folders = ("auth-state", "plugins-state", "draft-state")
@@ -100,7 +101,8 @@ class Rehearsal:
         manifest = self.work / f"{name}.manifest.json"
         manifest.write_text(json.dumps({
             "schema": self.schema, "product": "linchpin", "release_id": name, "revision": revision, "release_type": "feature",
-            "state": "published", "channel": "stable", "images": images}))
+            "state": "published", "channel": "stable", "images": images,
+            **({"recovery_guard": True} if self.recovery_guard else {})}))
         envelope = self.work / f"{name}.json"
         envelope.write_text(run(self.args.signer, "-key-id", KEY_ID, str(manifest),
                                 env={"LINCHPIN_RELEASE_SIGNING_KEY": SEED}) + "\n")

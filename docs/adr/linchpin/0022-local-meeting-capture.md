@@ -120,6 +120,9 @@ decisions 4, 5, 7 and 8 for Linchpin Web.
    the person who searches; there is no plain index.
 3. **Backup.** The firm backup does not include recordings, as with Sign drafts.
    A lost disk loses them.
+
+   **Amended (2026-12-31):** the guided setup's backup (archive format 6)
+   includes recordings, transcripts, their key and the speech model.
 4. **Parts.** The browser sends a complete WebM Opus file each minute and
    repeats an upload until the server has it. If the browser is lost, the server
    keeps the parts that arrived, and says that the recording was interrupted. A
@@ -128,11 +131,34 @@ decisions 4, 5, 7 and 8 for Linchpin Web.
    arrive. Stop does not wait for it. A restart continues the work. A failed part
    does not lose the others and can be tried again. The words are English only.
 6. **Consent.** Staff confirm permission before each recording. A firm admin can
-   add the firm's own text in Settings, under Recording (open question 5).
+   add the firm's own text on Admin > Recording (open question 5).
    Linchpin ships no legal text of its own.
 7. **Retention.** Each person chooses how long audio is kept. The default is 90
    days. Transcripts stay until the person deletes the recording (open question
    7).
+
+   **Amended (2026-12-31):** only audio with a finished transcript expires. A
+   recording whose transcription failed, in all or in part, keeps its audio
+   until it is transcribed or its owner deletes it, so that the period never
+   destroys the only copy of what was said.
 8. **Agents.** `capture-mcp` cannot read these encrypted recordings.
-9. **Trial data.** The app does not start if the recording folder holds the
-   unencrypted database of the trial. It does not delete or convert it.
+9. **Trial data.** Capture is unavailable while the recording folder holds the
+   unencrypted database of the trial. The app does not delete or convert it.
+
+   **Amended (2026-12-31):** this used to stop the whole app. See rule 10.
+10. **A fault in Capture does not stop Linchpin (added 2026-12-31).** The app
+    opens the folder at start and checks the model in the background with one
+    second of silence, so that a damaged model is found before a recording
+    needs it. The states are loading, ready and unavailable, with a reason.
+    While Capture is unavailable, new recordings are refused with 503 (the
+    browser ends a recording on 404), lists and deletion work where the folder
+    can be used, and waiting parts are not marked as failed. It checks again
+    each minute. Ready is final until a restart, so that a later error does not
+    take Record away from a person who is recording.
+11. **The key is not replaced (added 2026-12-31).** When recordings exist and
+    `capture.key` does not, Capture is unavailable. A new key could not open
+    them.
+12. **No crash loop (added 2026-12-31).** The app counts on disk the part it
+    is about to transcribe. After three deaths on one part, it marks the part as
+    failed and keeps the audio. A requested stop (Ctrl-C or SIGTERM) takes the
+    count back. The model check is counted in the same way.

@@ -27,7 +27,7 @@ services:
     image: ${LINCHPIN_IMAGE}
     user: "0:0"  # As the Tailscale image.
     init: true
-    entrypoint: [python3, /device.py]
+    command: [python3, /device.py]
     volumes: [./device.py:/device.py:ro]
   share-edge: *device
   # The proxy finds this server in place of CanLII, so no test can call CanLII.
@@ -261,7 +261,8 @@ def recovery_key(output):
     return re.search(r"AGE-SECRET-KEY-1[A-Z0-9]+", output)[0]
 
 
-# Each stored file with its owner, mode and content. The two lock files are empty and are not data.
+# Each stored file with its owner, mode and content. The lock files are empty and are not data.
+# Each start writes a new restore-guard/ready, so a backup leaves it out.
 INVENTORY = """
 import hashlib, os
 for folder, directories, files in os.walk("/data"):
@@ -271,7 +272,7 @@ for folder, directories, files in os.walk("/data"):
     for path in [folder] + [os.path.join(folder, file) for file in files]:
         info = os.stat(path)
         content = hashlib.sha256(open(path, "rb").read()).hexdigest() if os.path.isfile(path) else ""
-        if path not in ("/data/setup-data/.install.lock", "/data/app-state/lock"): print(path, info.st_uid, info.st_gid, oct(info.st_mode), content)
+        if path not in ("/data/setup-data/.install.lock", "/data/app-state/lock", "/data/app-state/capture/lock", "/data/restore-guard/ready"): print(path, info.st_uid, info.st_gid, oct(info.st_mode), content)
 """
 
 
@@ -455,7 +456,8 @@ def unpack(download, directory, project, overlay=OVERLAY):
     settings = re.sub(r"(?m)^RUN_UID=.*$", f"RUN_UID={os.getuid()}", settings)
     settings = re.sub(r"(?m)^RUN_GID=.*$", f"RUN_GID={os.getgid()}", settings)
     settings = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", settings)
-    settings = settings.rstrip() + f"\nSHARE_NETWORK={free_range()}\n"
+    # No rehearsal downloads the speech model.
+    settings = settings.rstrip() + f"\nSHARE_NETWORK={free_range()}\nLINCHPIN_MODEL_DOWNLOAD=off\n"
     (stack / ".env").write_text(settings)
     (stack / "rehearsal.yaml").write_text(overlay)
     (stack / "device.py").write_text(DEVICE)

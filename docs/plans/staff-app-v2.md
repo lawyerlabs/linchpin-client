@@ -66,7 +66,7 @@ Rule 8 in `AGENTS.md` prefers one issue for each PR. The PR must say that the ow
   paragraph and each "(Shown)".
 - Firm details: remove "Firm name (Editable)". Keep the field and the "Unavailable" message.
 - Signing: "Linchpin sets the filing destination." and "Email: Ready" or "Email: Not ready".
-- Plan: "Linchpin has not connected your licence yet. Contact support.", "0 of 5 used this month",
+- Plan: "Linchpin has not connected your licence yet. Contact support.", "0 of 10 used this month",
   no repeated Share row, and the receipt form in a closed "Advanced" section.
 - Share: remove `share-empty-add` and its script. Keep one labelled file control that works by keyboard.
 

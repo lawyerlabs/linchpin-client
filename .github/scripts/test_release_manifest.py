@@ -14,6 +14,7 @@ class ReleaseManifest(unittest.TestCase):
         made = release.manifest("v1.2.3", "security", reversed(self.lines))
         # The order of the digests does not matter. The order of the images does.
         self.assertEqual(made["schema"], 5)
+        self.assertIs(made["recovery_guard"], True)
         self.assertEqual([image["role"] for image in made["images"]], list(release.ROLES))
         self.assertNotIn("draft", [image["role"] for image in made["images"]])
         self.assertEqual(len(made["images"]), 8)

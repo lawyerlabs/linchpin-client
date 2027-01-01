@@ -1,11 +1,11 @@
 use super::ui::{Button, Message, field};
-use super::{AppState, NOSNIFF, Shell, admin_gate, exact_origin, gate, html_escape, identity, navigation, page, session_tag};
+use super::{AppState, NOSNIFF, Shell, admin_gate, exact_origin, html_escape, identity, navigation, page, session_tag};
 use axum::{
     Form, Router,
     extract::State,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
-    routing::get,
+    routing::{get, post},
 };
 
 pub(super) fn routes(state: AppState) -> Router<AppState> {
@@ -17,6 +17,7 @@ pub(super) fn routes(state: AppState) -> Router<AppState> {
         .route("/app/capture/tool.js", get(tool_script))
         .route("/app/capture/notice", get(notice))
         .route("/app/admin/recording", get(admin_recording).post(save_notice).layer(axum::extract::DefaultBodyLimit::max(16 * 1024)))
+        .route("/app/admin/recording/retry", post(retry_model))
         .nest("/app/capture/api", api)
 }
 
@@ -38,8 +39,50 @@ async fn notice(State(s): State<AppState>, headers: HeaderMap) -> Response {
     }
 }
 
+/// What the administrator sees for each problem: what is wrong, and what to do.
+fn advice(problem: crate::capture::Problem) -> (&'static str, &'static str) {
+    use crate::capture::Problem;
+    match problem {
+        Problem::Model => (
+            "Linchpin cannot use the speech model.",
+            "On the server, open the Linchpin folder and run <code>docker compose run --rm init</code>. When setup ends, select Try again.",
+        ),
+        Problem::ModelStops => (
+            "Linchpin stopped each time it checked the speech model.",
+            "The server may not have enough memory. Add memory or replace the model. Then delete the file <code>model-check</code> in the recording folder, and select Try again.",
+        ),
+        Problem::Folder => (
+            "Linchpin cannot use the recording folder.",
+            "Check that the drive is connected, has free space and lets Linchpin write to it. Check that no other copy of Linchpin uses the folder. Then select Try again.",
+        ),
+        Problem::Key => (
+            "Linchpin cannot use the recording key.",
+            "Saved recordings cannot be opened without it. Ask the person who installed Linchpin to restore <code>capture.key</code> from a backup. Then select Try again.",
+        ),
+        Problem::TrialRecordings => (
+            "The recording folder holds trial recordings that are not encrypted.",
+            "Move them out of the recording folder. The server log shows where they are. Then select Try again.",
+        ),
+        Problem::Service => (
+            "Linchpin could not start the recording service.",
+            "Restart Linchpin. If this message stays, ask the person who installed Linchpin to read the server log.",
+        ),
+    }
+}
+
 fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
-    let state = if s.capture.is_some() { "Record is set up on this server." } else { "Record is not set up on this server." };
+    use crate::capture::Health;
+    let state = match s.capture.as_ref().map(crate::capture::Capture::health) {
+        None => "Record is not set up on this server.",
+        Some(Health::Ready) => "Record is set up on this server.",
+        Some(Health::Loading) => "Record is set up on this server. Linchpin is checking the speech model.",
+        Some(Health::Unavailable(_)) => "Record is not available. Linchpin checks again each minute.",
+    };
+    let problem = s.capture.as_ref().and_then(crate::capture::Capture::problem).map_or_else(String::new, |problem| {
+        let (wrong, steps) = advice(problem);
+        let button = Button::soft("Try again").submit();
+        Message::warn(&format!("<p>{wrong}</p><p>{steps}</p><form method=\"post\" action=\"/app/admin/recording/retry\">{button}</form>")).to_string()
+    });
     let form = if s.firm_settings.is_some() {
         format!(
             "<form method=\"post\" action=\"/app/admin/recording\" data-guard>\
@@ -60,7 +103,7 @@ fn admin_recording_body(s: &AppState, notice: &str, message: &str) -> String {
     } else {
         "<p>Firm settings are not configured, so the firm cannot add its own text.</p>".to_owned()
     };
-    format!("<h1>Recording</h1><p>{state}</p>{message}{form}")
+    format!("<h1>Recording</h1><p>{state}</p>{problem}{message}{form}")
 }
 
 async fn admin_recording(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -77,6 +120,30 @@ async fn admin_recording(State(s): State<AppState>, headers: HeaderMap) -> Respo
         &headers,
         &session_tag(&token),
     )
+}
+
+async fn retry_model(State(s): State<AppState>, headers: HeaderMap) -> Response {
+    let (token, _) = match admin_gate(&s, &headers).await {
+        Ok(t) => t,
+        Err(r) => return *r,
+    };
+    if !exact_origin(&headers, &s.expected_hostname) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(capture) = &s.capture else { return StatusCode::NOT_FOUND.into_response() };
+    let message = if capture.retry_model() {
+        Message::info("Linchpin will check again now. Reload this page in a moment to see the result.")
+    } else if capture.problem().is_none() {
+        Message::good("Record is ready.")
+    } else {
+        Message::bad("Linchpin could not start the check. Restart Linchpin and try again.")
+    }
+    .focused()
+    .to_string();
+    let notice = firm_notice(&s).await.ok().flatten().unwrap_or_default();
+    let main = admin_recording_body(&s, &notice, &message);
+    let response = page(StatusCode::OK, "Recording", "/app/admin/recording", &Shell::read(&s).await.signed_in(&token), &main);
+    navigation(response, &headers, &session_tag(&token))
 }
 
 #[derive(serde::Deserialize)]
@@ -106,16 +173,36 @@ async fn save_notice(State(s): State<AppState>, headers: HeaderMap, Form(form): 
 }
 
 async fn frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
-    let (token, _) = match gate(&s, &headers).await {
+    let (token, user_id, _) = match identity(&s, &headers).await {
         Ok(identity) => identity,
         Err(r) => return *r,
     };
     let shell = Shell::read(&s).await.signed_in(&token);
-    let main = match &s.capture {
-        None => "<h1>Recordings</h1><p>Recordings are not available yet.</p>",
-        Some(_) => include_str!("../../assets/capture-workspace.html"),
-    };
-    navigation(page(StatusCode::OK, "Recordings", "capture", &shell, main), &headers, &session_tag(&token))
+    let main = workspace(s.capture.clone(), user_id).await;
+    navigation(page(StatusCode::OK, "Recordings", "capture", &shell, &main), &headers, &session_tag(&token))
+}
+
+/// The list of recordings. While Record does not work, a person who has recordings can still
+/// reach and delete them, without the button that starts a new one.
+async fn workspace(capture: Option<crate::capture::Capture>, user_id: String) -> String {
+    const NONE: &str = "<h1>Recordings</h1><p>Recordings are not available yet.</p>";
+    const WORKSPACE: &str = include_str!("../../assets/capture-workspace.html");
+    let Some(capture) = capture else { return NONE.to_owned() };
+    match capture.health() {
+        crate::capture::Health::Unavailable(_) => {}
+        _ => return WORKSPACE.to_owned(),
+    }
+    if !matches!(tokio::task::spawn_blocking(move || capture.has_recordings(&user_id)).await, Ok(Ok(true))) {
+        return NONE.to_owned();
+    }
+    let parts = WORKSPACE.split_once("<!-- new-recording -->").and_then(|(before, rest)| {
+        let (_, after) = rest.split_once("<!-- /new-recording -->")?;
+        Some((before, after))
+    });
+    match parts {
+        Some((before, after)) => format!("{before}{after}"),
+        None => WORKSPACE.to_owned(),
+    }
 }
 
 const RETENTION: [(i64, &str); 4] = [(0, "Forever"), (30, "30 days"), (90, "90 days"), (365, "1 year")];

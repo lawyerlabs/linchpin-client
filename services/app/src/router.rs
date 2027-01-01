@@ -86,6 +86,7 @@ mod research;
 mod search;
 mod share_sent;
 pub(crate) mod sign;
+mod signing;
 pub(crate) mod ui;
 
 /// Abstraction over session exchange so tests can inject a stub without
@@ -268,6 +269,7 @@ pub struct SignState {
     pub drafts: Option<Arc<crate::sign_drafts::DraftStore>>,
     pub mail: Option<Arc<dyn linchpin_sendmail::MailTransport>>,
     pub records: Option<Arc<crate::sign_records::RecordStore>>,
+    pub registration: Option<Arc<crate::sign_registration::Registrar>>,
 }
 
 impl SignState {
@@ -275,6 +277,21 @@ impl SignState {
     pub(crate) fn mail_on(&self) -> Option<&dyn linchpin_sendmail::MailTransport> {
         self.mail.as_deref().filter(|mail| mail.is_on())
     }
+}
+
+async fn registration_state(s: &AppState, user: &str) -> crate::sign_registration::SignState {
+    use crate::sign_registration::SignState;
+    let Some(sign) = &s.sign else { return SignState::NotRegistered };
+    let mail_on = sign.mail_on().is_some();
+    let Some(registration) = sign.registration.clone() else {
+        return if mail_on { SignState::Ready { email: None, allowance: None } } else { SignState::EmailNeeded { email: None } };
+    };
+    let user = user.to_owned();
+    tokio::task::spawn_blocking(move || registration.state(&user, mail_on)).await.unwrap_or(SignState::Unavailable)
+}
+
+fn staff_sign_available(sign: &SignState) -> bool {
+    sign.registration.as_ref().is_none_or(|registration| registration.staff_may_use())
 }
 
 impl AppState {
@@ -342,7 +359,8 @@ pub fn routes_with_assistant_admin(
         .route("/app/admin/firm/lawyer/remove", get(firm_details::remove_confirm).post(firm_details::remove).layer(DefaultBodyLimit::max(4096)))
         .route("/app/admin/plan", get(admin_plan))
         .route("/app/admin/onboarding", get(onboarding::show))
-        .route("/app/admin/signing", get(admin_signing))
+        .route("/app/admin/signing", get(admin_signing).post(signing::submit).layer(DefaultBodyLimit::max(4096)))
+        .route("/app/admin/signing/confirm", get(signing::confirm_action))
         .route("/app/admin/sharing", get(admin_sharing))
         .route("/app/admin/email", get(admin_email))
         .route("/app/admin/ai", get(ai::settings))
@@ -617,7 +635,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
     if shell.convert {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/convert\"><strong>Convert a file to text</strong><span>Get the text from a PDF or Word file</span></a></li>");
     }
-    if shell.capture {
+    if shell.record {
         tasks.push_str("<li><a class=\"workspace-item\" href=\"/app/capture\" data-open-tool=\"record\"><strong>Record a meeting</strong><span>Record, transcribe and find what was said</span></a></li>");
     }
     let tasks = if tasks.is_empty() { tasks } else { format!("<ul class=\"workspace-items\">{tasks}</ul>") };
@@ -715,16 +733,14 @@ async fn sign_frame(State(s): State<AppState>, headers: HeaderMap) -> Response {
         Err(r) => return *r,
     };
     let shell = Shell::read(&s).await.signed_in(&token);
-    let response = match &s.sign {
-        None => page(StatusCode::OK, "Sign", "sign", &shell, SIGN_UNAVAILABLE),
-        Some(_) => page(
-            StatusCode::OK,
-            "Sign",
-            "sign",
-            &shell,
-            &SIGN_WORKSPACE.replace("<!-- plugins -->", &plugin_pages::tools_entry(&shell, "sign", "Sign")),
-        ),
+    let main = match &s.sign {
+        Some(sign) if staff_sign_available(sign) => SIGN_WORKSPACE
+            .replace("<!-- plugins -->", &plugin_pages::tools_entry(&shell, "sign", "Sign"))
+            .replace("<!-- seal notice -->", &Message::warn(signing::SEAL_NOTICE).to_string()),
+        Some(_) => format!("<h1>Request signatures</h1>{}", Message::info("Sign is not ready. Ask your administrator.")),
+        None => SIGN_UNAVAILABLE.to_owned(),
     };
+    let response = page(StatusCode::OK, "Sign", "sign", &shell, &main);
     navigation(response, &headers, &session_tag(&token))
 }
 
@@ -786,6 +802,9 @@ fn sign_front(s: &AppState, headers: &HeaderMap, post: bool) -> Result<(Arc<Sign
     }
     let Some(session) = session_cookie(headers) else { return Err(Box::new(api_error(StatusCode::UNAUTHORIZED, "signed_out"))) };
     let Some(sign) = s.sign.clone() else { return Err(Box::new(missing(&Shell::guest()))) };
+    if !staff_sign_available(&sign) {
+        return Err(Box::new(api_error(StatusCode::SERVICE_UNAVAILABLE, "sign_not_ready")));
+    }
     Ok((sign, session))
 }
 
@@ -1196,6 +1215,8 @@ struct Shell {
     finance: bool,
     time: bool,
     capture: bool,
+    /// The Record tool: Capture is set up and not known to be unavailable.
+    record: bool,
     /// In-process first-party tools the staff admission layer has made available.
     app_tools: Vec<AppTool>,
     app_destinations: Vec<AppDestination>,
@@ -1218,6 +1239,7 @@ impl Shell {
             finance: false,
             time: false,
             capture: false,
+            record: false,
             app_tools: Vec::new(),
             app_destinations: Vec::new(),
             convert: false,
@@ -1237,6 +1259,7 @@ impl Shell {
             finance: menu::shown().finance,
             time: menu::shown().time,
             capture: s.capture.is_some(),
+            record: s.capture.as_ref().is_some_and(|c| !matches!(c.health(), crate::capture::Health::Unavailable(_))),
             app_tools: if menu::shown().time { vec![TIME_TOOL] } else { Vec::new() },
             app_destinations: Vec::new(),
             convert: s.convert.is_some(),
@@ -1302,7 +1325,7 @@ async fn read_tls(s: &AppState) -> TlsStatus {
 }
 
 async fn read_destination(s: &AppState, headers: &HeaderMap) -> (DestinationStatus, Option<u64>) {
-    if s.sign.is_none() {
+    if s.sign.as_ref().is_none_or(|sign| !staff_sign_available(sign)) {
         (DestinationStatus::NotConfigured, None)
     } else {
         match sign::destination_view(s, headers).await {
@@ -1353,16 +1376,26 @@ async fn admin_section(s: AppState, headers: HeaderMap, current: &str, title: &s
 
 async fn admin_signing(State(s): State<AppState>, headers: HeaderMap) -> Response {
     // Gate first so denied sessions do not trigger page_state reads.
-    let (token, _) = match admin_gate(&s, &headers).await {
+    let (token, user) = match admin_gate(&s, &headers).await {
         Ok(t) => t,
         Err(r) => return *r,
     };
-    let shell = Shell::read(&s).await.signed_in(&token);
-    let (destination, destination_checked_at) = read_destination(&s, &headers).await;
-    let invite = read_firm_settings(&s).await;
-    let body = sign_section_html(&s, &destination, destination_checked_at, &invite);
-    let main = format!("<h1>Signing</h1>{body}");
-    navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), &headers, &session_tag(&token))
+    signing_page(&s, &headers, &token, &user, signing::Feedback::default(), false).await
+}
+
+async fn signing_page(s: &AppState, headers: &HeaderMap, token: &str, user: &str, feedback: signing::Feedback<'_>, change: bool) -> Response {
+    let (shell, registration) = tokio::join!(Shell::read(s), registration_state(s, user));
+    let shell = shell.signed_in(token);
+    let (destination, destination_checked_at) = read_destination(s, headers).await;
+    let invite = read_firm_settings(s).await;
+    let registration = if s.sign.as_ref().and_then(|sign| sign.registration.as_ref()).is_some() {
+        signing::section(&registration, feedback, change)
+    } else {
+        String::new()
+    };
+    let body = sign_section_html(s, &destination, destination_checked_at, &invite);
+    let main = format!("<h1>Signing</h1>{registration}{body}");
+    navigation(page(StatusCode::OK, "Signing", "/app/admin/signing", &shell, &main), headers, &session_tag(token))
 }
 
 async fn admin_sharing(State(s): State<AppState>, headers: HeaderMap) -> Response {
@@ -1937,7 +1970,10 @@ fn sign_section_html(
 ) -> String {
     let (name, mail) = match (&s.sign, destination) {
         (None, _) | (_, DestinationStatus::NotConfigured) => {
-            let invite = invite_html(invite, None, None);
+            let invite = format!(
+                "<details class=\"reveal\"><summary>Invitation email</summary>{}</details>",
+                invitation_editor(invite, None, None, Button::soft("Save invitation text"))
+            );
             return format!("<section class=\"card\"><p>Sign is not set up on this server.</p>{invite}</section>");
         }
         (_, DestinationStatus::NotPermitted) => ("Not permitted for this account.".to_owned(), "Unavailable"),
@@ -1950,7 +1986,10 @@ fn sign_section_html(
         Some(t) => format!(" Checked {}.", time_html(t)),
         None => String::new(),
     };
-    let invite = invite_html(invite, None, None);
+    let invite = format!(
+        "<details class=\"reveal\"><summary>Invitation email</summary>{}</details>",
+        invitation_editor(invite, None, None, Button::soft("Save invitation text"))
+    );
     format!(
         "<section class=\"card\">\
          <p>Linchpin sets the filing destination.</p>\
@@ -1961,6 +2000,15 @@ fn sign_section_html(
 /// Invitation form with a synthetic preview of the saved text. After a refusal,
 /// `typed` is what the admin typed and `error` is the reason; the preview still shows the saved text.
 fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>, typed: Option<(&str, &str)>, error: Option<&str>) -> String {
+    invitation_editor(read, typed, error, Button::main("Save invitation text"))
+}
+
+fn invitation_editor(
+    read: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
+    typed: Option<(&str, &str)>,
+    error: Option<&str>,
+    save: Button,
+) -> String {
     use crate::invite_template::{DEFAULT_MESSAGE, DEFAULT_SUBJECT, Fields, MESSAGE_MAX_CHARS, SUBJECT_MAX_CHARS, fill};
     let error_html = error.map_or(String::new(), |why| Message::bad(&html_escape(why)).id("invite-error").to_string());
     let aria = if error.is_some() { " aria-describedby=\"invite-error invite-fields\"" } else { " aria-describedby=\"invite-fields\"" };
@@ -2027,7 +2075,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
          <form method=\"post\" action=\"/app/admin/sign/invitation/reset\" data-guard>\
          <p>{reset_to_default}</p></form>\
          <h3 id=\"h-invite-preview\">Preview (synthetic values)</h3>\
-         <pre aria-labelledby=\"h-invite-preview\">{}</pre>",
+         <pre class=\"document-text\" aria-labelledby=\"h-invite-preview\">{}</pre>",
         html_escape(&preview),
         subject_field = field(
             "invite-subject",
@@ -2047,7 +2095,7 @@ fn invite_html(read: &Result<crate::firm_settings::FirmSettings, FirmReadError>,
             ),
             ""
         ),
-        save_invitation_text = Button::main("Save invitation text").submit(),
+        save_invitation_text = save.submit(),
         reset_to_default = Button::quiet("Reset to default").submit()
     )
 }
@@ -2405,7 +2453,7 @@ fn page(status: StatusCode, title: &str, current: &str, shell: &Shell, main: &st
         more_tools = format!("<ul class=\"rail-tools\" aria-label=\"Tools\">{buttons}</ul>");
     }
     let tools = match current {
-        _ if shell.tag.is_some() => tool_strip(shell.capture, app_tools),
+        _ if shell.tag.is_some() => tool_strip(shell.record, app_tools),
         // The Draft editor loads as its own page, which would end a recording, so it has no Record.
         "draft-item" => tool_strip(false, app_tools),
         _ => String::new(),
@@ -2588,6 +2636,7 @@ mod shell_tests {
     async fn admitted_app_placements_require_a_signed_in_shell() {
         let mut shell = Shell::guest();
         shell.capture = true;
+        shell.record = true;
         shell.app_destinations.push(AppDestination { id: "first-party-app", href: "/app/example", label: "Example & notes" });
         shell.app_tools.push(AppTool {
             id: "example",

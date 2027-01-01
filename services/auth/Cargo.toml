@@ -30,6 +30,7 @@ sha2 = { workspace = true }
 zeroize = { workspace = true }
 # Mail transport and recipient policy shared with other services (#278).
 linchpin-sendmail = { path = "../../crates/sendmail" }
+linchpin-sealed-store.workspace = true
 # Notice message `Date` header and body timestamps (calendar math, rule 12).
 chrono = { workspace = true }
 # WebAuthn (MPL-2.0, unmodified; plan D5): defaults off, no attestation trust
