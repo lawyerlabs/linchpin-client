@@ -17,9 +17,14 @@ pub const MAX_WIDTH_PX: u32 = 2048;
 /// Maximum number of rendered pages held in the LRU cache per open document.
 pub const CACHE_CAPACITY: usize = 4;
 
+/// Guidance for Sign's local and hosted interactive-form refusals.
+pub const UNSUPPORTED_FORM_MESSAGE: &str =
+    "This PDF has interactive form fields. Use a PDF copy with the completed values visible on the page and no interactive fields.";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RenderError {
     Encrypted,
+    UnsupportedForm,
     Unreadable,
     TooLarge,
     NoPages,
@@ -33,6 +38,7 @@ impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Encrypted => "This PDF is encrypted. Remove the password and choose it again.",
+            Self::UnsupportedForm => UNSUPPORTED_FORM_MESSAGE,
             Self::Unreadable => "This PDF could not be read.",
             Self::TooLarge => "This PDF is too large to open here.",
             Self::NoPages => "This PDF has no pages.",
@@ -119,6 +125,38 @@ impl PageCache {
         Ok(Self { parsed, lru: Vec::with_capacity(CACHE_CAPACITY), page_count: n, page_dims })
     }
 
+    /// Inspect the parsed form and annotation objects, without altering the input PDF.
+    /// An unresolved object or exhausted inspection budget is not a clean bill.
+    pub fn has_interactive_form(&self) -> Option<bool> {
+        use pdf::syntax::object::{Array, Dict, MaybeRef, Name};
+        let xref = self.parsed.xref();
+        let catalogue = xref.get::<Dict<'_>>(xref.root_id())?;
+        if catalogue.contains_key(b"AcroForm") {
+            let form = catalogue.get::<Dict<'_>>(b"AcroForm")?;
+            if form.contains_key(b"XFA") || (form.contains_key(b"Fields") && form.get::<Array<'_>>(b"Fields")?.raw_iter().next().is_some()) {
+                return Some(true);
+            }
+        }
+        // A widget may exist on a page even if the form dictionary does not list it.
+        let mut budget = 10_000_u32;
+        for page in self.parsed.pages().iter() {
+            if !page.raw().contains_key(b"Annots") {
+                continue;
+            }
+            for annotation in page.raw().get::<Array<'_>>(b"Annots")?.raw_iter() {
+                budget = budget.checked_sub(1)?;
+                let annotation = match annotation {
+                    MaybeRef::Ref(reference) => xref.get::<Dict<'_>>(reference.into())?,
+                    MaybeRef::NotRef(object) => object.into_dict()?,
+                };
+                if annotation.get::<Name<'_>>(b"Subtype")?.as_ref() == b"Widget" {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
+    }
+
     /// Render page `index` (0-based) at `width_px` device pixels, capped at [`MAX_WIDTH_PX`].
     /// Returns a cached copy when the same page and width were rendered recently.
     pub fn render(&mut self, index: usize, width_px: u32) -> Result<Page, RenderError> {
@@ -170,11 +208,15 @@ mod tests {
 
     /// A one-page US Letter PDF with a black square, built with correct xref offsets.
     fn letter_pdf() -> Arc<Vec<u8>> {
+        letter_with_objects("", "")
+    }
+
+    fn letter_with_objects(entries: &str, page_entries: &str) -> Arc<Vec<u8>> {
         let content = b"0 0 0 rg 72 72 144 144 re f";
         let objs = [
-            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Catalog /Pages 2 0 R {entries} >>"),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>".to_owned(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {page_entries} >>"),
             format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), String::from_utf8_lossy(content)),
         ];
         let mut out = b"%PDF-1.4\n".to_vec();
@@ -190,6 +232,19 @@ mod tests {
         }
         out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         Arc::new(out)
+    }
+
+    #[test]
+    fn sign_preflight_detects_forms_without_changing_the_document() -> Result<(), RenderError> {
+        let ordinary = letter_pdf();
+        let interactive = letter_with_objects("/Acro#46orm << /Fields [<< /FT /Tx /T (Name) /V (Sample value) >>] >>", "");
+        let inert = letter_with_objects("/AcroForm << /Fields [] >>", "/Annots [<< /Subtype /Text /Contents (Note) >>]");
+        let orphan_widget = letter_with_objects("", "/Annots [<< /Subtype /Widget /FT /Tx /V (Sample value) >>]");
+        assert_eq!(open(ordinary)?.has_interactive_form(), Some(false));
+        assert_eq!(open(interactive)?.has_interactive_form(), Some(true));
+        assert_eq!(open(inert)?.has_interactive_form(), Some(false));
+        assert_eq!(open(orphan_widget)?.has_interactive_form(), Some(true));
+        Ok(())
     }
 
     #[test]

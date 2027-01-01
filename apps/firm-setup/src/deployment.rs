@@ -7,6 +7,7 @@ use crate::release::VerifiedRelease;
 #[path = "deployment/tests.rs"]
 mod tests;
 
+#[derive(Clone)]
 struct ImageInput<'a> {
     pub role: &'a str,
     pub reference: String,

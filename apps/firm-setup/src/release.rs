@@ -14,9 +14,10 @@ pub(crate) mod tests;
 const DOMAIN_V2: &[u8] = b"linchpin-release-v2\0";
 const DOMAIN_V3: &[u8] = b"linchpin-release-v3\0";
 const DOMAIN_V4: &[u8] = b"linchpin-release-v4\0";
+const DOMAIN_V5: &[u8] = b"linchpin-release-v5\0";
 pub(crate) const MAX_ENVELOPE_BYTES: usize = 16 * 1024;
 const MAX_REVISION: u64 = (1 << 53) - 1;
-// The normal firm-stack build accepts schemas 3 and 4; retired schemas are rejected
+// The normal firm-stack build accepts schemas 3, 4 and 5; retired schemas are rejected
 // before release validation.
 const MIN_SCHEMA: u64 = 3;
 const CHANNEL: &str = "stable";
@@ -36,11 +37,16 @@ const ACCEPTED_SCHEMA: u64 = MIN_SCHEMA;
 const PILOT_REPOSITORY: &str = "ghcr.io/lawyerlabs/linchpin-pilot/";
 pub(crate) const IMAGE_ROLES: [&str; 6] = ["app", "auth", "share", "init", "backup", "tailscale"];
 pub(crate) const IMAGE_ROLES_V4: [&str; 9] = ["app", "auth", "share", "init", "backup", "tailscale", "plugins", "draft", "canlii"];
+/// Schema 5 drops the bundled `draft` image: Draft is an optional package, not a
+/// firm-stack image. `plugins` and `canlii` stay. This is a subset of schema 4's
+/// roles, so schema-4 `.env` image lines remain recognised on update.
+pub(crate) const IMAGE_ROLES_V5: [&str; 8] = ["app", "auth", "share", "init", "backup", "tailscale", "plugins", "canlii"];
 
 fn image_roles_for_schema(schema: u64) -> Option<&'static [&'static str]> {
     match schema {
         2 | 3 => Some(&IMAGE_ROLES),
         4 => Some(&IMAGE_ROLES_V4),
+        5 => Some(&IMAGE_ROLES_V5),
         _ => None,
     }
 }
@@ -113,10 +119,13 @@ pub struct Manifest {
     pub revision: u64,
     pub release_type: ReleaseType,
     pub state: ReleaseState,
-    /// Signed channel; schemas 3 and 4, absent from schema 2.
+    /// Signed channel; schemas 3, 4 and 5, absent from schema 2.
     #[serde(default)]
     pub channel: Option<String>,
     pub images: Vec<Image>,
+    /// A guarded bundle must use the guarded Compose topology. Older verifiers reject the field.
+    #[serde(default)]
+    pub recovery_guard: bool,
     /// Signed Windows update payloads; schema 3 only.
     #[serde(default)]
     pub payloads: Vec<Payload>,
@@ -177,7 +186,7 @@ impl VerifiedRelease {
     }
 
     /// Whether the Windows setup can start every service of this release. It cannot start the plugin
-    /// service yet, so it must refuse schema 4 before it changes anything.
+    /// service yet, so it must refuse schemas 4 and 5 before it changes anything.
     pub fn windows_can_start(&self) -> bool {
         self.image_roles() == IMAGE_ROLES
     }
@@ -187,7 +196,7 @@ impl VerifiedRelease {
     }
 }
 
-/// Verify the normal firm-stack release: schema 3 or 4 on the configured channel. Older schemas and other channels fail closed.
+/// Verify the normal firm-stack release: schema 3, 4 or 5 on the configured channel. Older schemas and other channels fail closed.
 pub fn verify_envelope(raw: &[u8]) -> Result<VerifiedRelease, VerifyError> {
     require_configured(verify_with_keys(raw, KEYS)?, CHANNEL)
 }
@@ -285,6 +294,7 @@ fn verify_with_keys_at(raw: &[u8], keys: &[Key], repository: &str) -> Result<Ver
         2 => DOMAIN_V2,
         3 => DOMAIN_V3,
         4 => DOMAIN_V4,
+        5 => DOMAIN_V5,
         _ => return Err(VerifyError::Manifest),
     };
     let mut message = Vec::with_capacity(domain.len() + manifest.len());
@@ -305,13 +315,15 @@ impl Manifest {
         self.product == "linchpin"
             && valid_id(&self.release_id)
             && (1..=MAX_REVISION).contains(&self.revision)
+            && (!self.recovery_guard || self.schema == 5)
             && self.images.len() == roles.len()
             && self.images.iter().zip(roles).all(|(image, role)| image.valid_for(role, repository))
             && self.attachments_valid()
     }
 
-    /// Schemas 3 and 4 carry a signed channel. Only schema 3 carries payloads, as an exact,
+    /// Schemas 3, 4 and 5 carry a signed channel. Only schema 3 carries payloads, as an exact,
     /// ordered allowlist: Linchpin has no Windows program (ADR 0015). Schema 2 has neither.
+    /// Schema 5 is schema 4 without the bundled `draft` image; its strictness is unchanged.
     fn attachments_valid(&self) -> bool {
         match self.schema {
             3 => {
@@ -319,7 +331,7 @@ impl Manifest {
                     && self.payloads.len() == PAYLOAD_ROLES_V3.len()
                     && self.payloads.iter().zip(PAYLOAD_ROLES_V3).all(|(payload, role)| payload.valid_for(role))
             }
-            4 => self.channel.as_deref().is_some_and(valid_id) && self.payloads.is_empty(),
+            4 | 5 => self.channel.as_deref().is_some_and(valid_id) && self.payloads.is_empty(),
             _ => self.channel.is_none() && self.payloads.is_empty(),
         }
     }

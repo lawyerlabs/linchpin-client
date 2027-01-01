@@ -46,8 +46,10 @@ def main():
     if signed.get("manifest") != release or b'\n  "manifest": ' + manifest + b',\n  "signature": ' not in envelope:
         parser.error("the envelope must embed the exact attested manifest from release-signer")
     version = release.get("release_id", "")
-    if release.get("schema") != 4 or not re.fullmatch(r"v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", version):
-        parser.error("expected a versioned schema 4 release")
+    if release.get("schema") != 5 or not re.fullmatch(r"v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}", version):
+        parser.error("expected a versioned schema 5 release")
+    if release.get("recovery_guard") is not True:
+        parser.error("the release manifest must require the recovery guard")
     if not args.rehearsal:
         for artifact in (args.tool, args.manifest):
             subprocess.run([

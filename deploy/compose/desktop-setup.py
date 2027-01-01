@@ -3,7 +3,7 @@
 It connects the Tailscale devices, asks for the settings, prepares the
 data folders, reuses the offline Auth bootstrap, sets up Share and
 prints the first administrator's link. A repeated run continues, adds Share or
-Sign, or adds or changes the mail settings.
+Sign, adds or changes the mail settings, or downloads the speech model again.
 """
 
 import base64
@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -36,6 +37,7 @@ SHARE_STATE = Path("/instance/share-state")
 PLUGINS = Path("/instance/plugins")
 PLUGINS_STATE = Path("/instance/plugins-state")
 DRAFT = Path("/instance/draft")
+DRAFT_STATE = Path("/instance/draft-state")
 # A plugin backend reads the folder with its name, and its proxy the folder with "-tls". Both are parts of the
 # plugin configuration, so a backup has them. LegalX is optional: compose.legalx.yaml adds it to the stack.
 CANLII, LEGALX = "canlii", "legalx"
@@ -47,8 +49,6 @@ APP_DOWNLOADS, APP_STATUS = Path("/instance/app-downloads"), Path("/instance/app
 # The services write to these. Setup only makes them private.
 SERVICE_FOLDERS = (*(Path("/instance") / name for name in ("plugins-vault-key", "draft-state", "draft-package")),
                    APPS, APP_PACKAGES, APP_DOWNLOADS, APP_STATUS)
-# The signed Draft package of this image, and the folder where the plugin service reads it.
-SHIPPED_PACKAGE, DRAFT_PACKAGE = Path("/opt/linchpin/draft-package"), Path("/instance/draft-package")
 UID, GID = (int(os.environ.get(name, 10001)) for name in ("RUN_UID", "RUN_GID"))
 TAILNET_SOCKET = "/run/linchpin-tailscale/tailscaled.sock"
 SHARE_TAILNET_SOCKET = "/run/linchpin-share-tailscale/tailscaled.sock"
@@ -57,6 +57,24 @@ SHARE_SERVER = "/opt/linchpin/bin/share-server"
 # Tailscale passes connections for any port of the staff device to 127.0.0.1. Nothing may
 # listen there, so that Tailscale Serve, which names the device, is the only way in.
 LOOPBACK = "127.0.0.2"
+# Linchpin's hosted services. .env can name others, and a saved address stays. licensing.lawyerxlabs.com
+# stays live for the deployments that have it saved.
+LICENCE_ORIGIN = "https://licensing.linchpinpractice.com"
+SIGN_ORIGIN = "https://sign-api.linchpinpractice.com"
+# Record (Capture) turns speech into text on this computer. The app has no network for it, so setup downloads
+# the model, at a fixed revision. Each file has its size in bytes and its SHA-256.
+MODEL_ORIGIN = "https://huggingface.co"
+MODEL_PATH = "/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af"
+MODEL_FILES = {
+    "config.json": (1983, "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98"),
+    "tokenizer.json": (2480466, "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566"),
+    "model.safetensors": (151061672, "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395"),
+}
+# The setting that setup writes. The paths are the ones that the app sees.
+CAPTURE = {"data_dir": "/instance/app-state/capture", "model_dir": "/instance/config/models/whisper-tiny"}
+# Free space that must remain on the disk after the download.
+DISK_MARGIN = 256 * 1024 * 1024
+ATTEMPTS, TIMEOUT = 3, 60
 # Seconds between two "Still waiting" messages.
 WAIT_NOTICE = 30
 AUTH_ORIGIN = f"https://{LOOPBACK}:8443"
@@ -173,7 +191,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("Another Linchpin setup is running.")
-        if (SETUP / ".restore-incomplete").exists():
+        guard = Path("/instance/restore-guard")
+        if (SETUP / ".restore-incomplete").exists() or (guard / ".restore-incomplete").exists():
             sys.exit("A restore or a move of data did not finish. Run that command again.")
         try:
             guide()
@@ -295,7 +314,58 @@ def confirm_new():
         sys.exit("Nothing was changed.")
 
 
+def check_draft_transition():
+    """Check restored identities before setup could mint replacements or change manifest paths."""
+    path = PLUGINS / "plugins.json"
+    current = json.loads(path.read_text()).get("draft") if path.exists() else None
+    if not current:
+        if any(DRAFT_STATE.iterdir()):
+            sys.exit("Draft data exists without its plugin settings. Restore them together.")
+        return
+    if current.get("manifest_file") == "/instance/app-packages/draft/manifest.json":
+        return
+    if (current.get("manifest_file"), current.get("signature_file")) != (
+            "/instance/draft-package/manifest.json", "/instance/draft-package/manifest.sig"):
+        sys.exit("Draft has custom manifest paths. Preserve the installation and review its configuration before migration.")
+    try:
+        config = json.loads((DRAFT / "draft.json").read_text())
+        ids = json.loads((SETUP / "deployment.json").read_text())
+        auth = (APP / "auth-installation-id").read_text().strip()
+        if (ids["draft_installation_id"] != config["product_installation_id"] or auth != config["auth_installation_id"]
+                or config["state_dir"] != "/instance/state" or config["listen"] != f"{LOOPBACK}:8785"
+                or config["plugins_origin"] != f"http://{LOOPBACK}:8784"
+                or config["auth_origin"] != AUTH_ORIGIN or config.get("template_assistant")):
+            sys.exit("Draft has different identities, storage or connections. Keep the original stopped and review before migration.")
+        for key in (PLUGINS / "draft-access.credential", DRAFT / "staff.credential", APP / "draft-staff.credential"):
+            if key.is_symlink() or not re.fullmatch(rb"[0-9a-f]{64}", key.read_bytes()):
+                sys.exit("Restore the original Draft credentials before migration.")
+        if (DRAFT / "draft-access.credential").read_bytes() != (PLUGINS / "draft-access.credential").read_bytes():
+            sys.exit("The restored Draft and Plugins credentials disagree.")
+        if not any(DRAFT_STATE.iterdir()):
+            return
+        if (DRAFT_STATE / "lock").is_symlink():
+            sys.exit("Invalid Draft state lock.")
+        with (DRAFT_STATE / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            key = DRAFT_STATE / "key"
+            if not key.is_file() or key.is_symlink() or key.stat().st_mode & 0o077 or key.stat().st_size not in (32, 33):
+                sys.exit("Restore the original Draft key with owner-only permissions.")
+            if key.stat().st_size == 33:
+                with key.open("rb") as raw:
+                    if raw.read(1) != b"\x02":
+                        sys.exit("The backup needs a different Draft reader.")
+            for name in ("drafts", "contents", "proceedings", "audit", "state"):
+                folder = DRAFT_STATE / name
+                if folder.is_symlink() or not folder.is_dir():
+                    sys.exit("The Draft restore is incomplete. Keep the original backup.")
+    except BlockingIOError:
+        sys.exit("Stop the legacy Draft service before migration.")
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("Cannot verify the restored Draft state and identities. No settings have changed.")
+
+
 def guide():
+    check_draft_transition()
     licence_keys()  # A wrong value stops setup here, before anything changes.
     confirm_new()
     auth_config = AUTH / "auth.json"
@@ -324,8 +394,11 @@ def guide():
     if share_host:
         configure_share(share_host)
     configure_hosted(sign=bool(share_host))
+    wants_model = configure_capture()
     publish_app_settings()
     done()
+    if wants_model:
+        fetch_model()
 
     # setup.sh starts Linchpin after this program ends.
     script = os.environ.get("LINCHPIN_SETUP_SCRIPT") == "on"
@@ -333,7 +406,7 @@ def guide():
           + ("Linchpin starts now." if script else "Start Linchpin with this command:\n  docker compose up -d"))
     if configured:
         print("If Linchpin was already running, load the new settings:\n"
-              "  docker compose restart auth app share share-manage plugins draft canlii canlii-proxy"
+              "  docker compose restart auth app share share-manage plugins canlii canlii-proxy"
               + (" legalx legalx-proxy" if has_legalx() else ""))
     link = subprocess.run([AUTH_SERVER, "bootstrap-link", "--config", str(auth_config)],
                           capture_output=True, text=True)
@@ -857,10 +930,6 @@ def configure_plugins():
         write(folder / "ca.pem", (APP / "ca.pem").read_bytes())
     for name in ("receipt", "draft-receipt"):
         (PLUGINS_STATE / name).mkdir(exist_ok=True)
-    # The plugin service checks the signature. An image without the package leaves the folder unchanged.
-    for name in ("manifest.json", "manifest.sig"):
-        if (SHIPPED_PACKAGE / name).is_file():
-            write(DRAFT_PACKAGE / name, (SHIPPED_PACKAGE / name).read_bytes())
     access = shared_credential("draft-access.credential", PLUGINS, DRAFT)
     connection = {"auth_origin": AUTH_ORIGIN, "auth_ca_file": "/instance/config/ca.pem", "auth_installation_id": auth}
     management, staff, draft_staff = "linchpin:plugins:management", "linchpin:plugins:staff", "linchpin:draft:staff"
@@ -881,13 +950,11 @@ def configure_plugins():
         "receipt_keys": {},
         "backends": {},
         "vault_key_file": "/instance/vault-key/plugin-vault.key",
-        "draft": {"receipt_file": "/instance/state/draft-receipt/module.lm1",
-                  "manifest_file": "/instance/draft-package/manifest.json",
-                  "signature_file": "/instance/draft-package/manifest.sig",
-                  "access_credential_file": access},
         **configure_apps(connection, plugins_origin, ids),
         **current,
     }
+    # Keep the original receipt and service credentials. Only the installer publishes a manifest.
+    wanted["draft"] = {**package_files("draft", "draft"), "access_credential_file": access}
     if keys:
         wanted["receipt_keys"] = keys
     if "firm.canlii" not in wanted["backends"]:
@@ -934,57 +1001,189 @@ def enrol(origin, deployment_id, secret):
 
 
 def configure_hosted(sign=True):
-    """Connect to Linchpin's hosted services, if .env names them: licensing for the plugins, and Sign."""
-    licence_origin, sign_origin = (os.environ.get(name, "").strip().rstrip("/")
-                                   for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
+    """Prepare the connection to Linchpin's hosted services, and send nothing to them.
+
+    Sign is ready for an administrator to register in the browser. Setup enrols this deployment
+    only when .env names the licensing service, which an operator does for the plugins."""
+    named_licence, named_sign = (os.environ.get(name, "").strip().rstrip("/")
+                                 for name in ("LINCHPIN_LICENCE_ORIGIN", "LINCHPIN_SIGN_ORIGIN"))
     path = app_settings()
     current = json.loads(path.read_text())
-    if not licence_origin and not sign_origin:
-        if "licence" not in current:
-            print("\nSign is not set up, and nobody can activate External Plugins or Draft.\n"
-                  "They need the addresses of Linchpin's hosted services. See\n"
-                  "https://github.com/lawyerlabs/linchpin-client/blob/main/deploy/compose/DESKTOP.md")
-        return
-    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin or licence_origin)):
-        sys.exit("LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env are https:// and a host name.\n"
-                 "Sign needs both. External Plugins and Draft need only the first.")
-    catalogue_keys = public_keys("LINCHPIN_CATALOGUE_KEYS", lambda key: base64.b64decode(key, validate=True))
-    saved = (current.get("licence", {}).get("origin"), current["sign"].get("firm_origin"))
-    if any(old and old != new for old, new in zip(saved, (licence_origin, sign_origin))):
+    saved_licence, saved_sign = current.get("licence", {}).get("origin"), current["sign"].get("firm_origin")
+    if any(old and new and old != new for old, new in ((saved_licence, named_licence), (saved_sign, named_sign))):
         # A request that Linchpin's services already hold stays with them. Send nothing to another address.
         sys.exit("Linchpin already uses other hosted addresses. Put the earlier values back in .env, or ask Linchpin.\n"
                  "Nothing was changed.")
+    if not sign and not named_licence:
+        if not saved_sign:
+            print("\nSign is not set up, because it needs the Share device. Run this command again to add both.")
+        return
+    licence_origin = named_licence or saved_licence or LICENCE_ORIGIN
+    sign_origin = saved_sign or named_sign or SIGN_ORIGIN
+    if not all(re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?", origin) for origin in (licence_origin, sign_origin)):
+        sys.exit("LINCHPIN_LICENCE_ORIGIN and LINCHPIN_SIGN_ORIGIN in .env are https:// and a host name.")
+    catalogue_keys = public_keys("LINCHPIN_CATALOGUE_KEYS", lambda key: base64.b64decode(key, validate=True))
     ids = identifiers()
     secret_file = APP / "licence.credential"
     if not secret_file.is_file():
         write(secret_file, base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"="))
-    try:
-        enrol(licence_origin, ids["deployment_id"], secret_file.read_text())
-    except (OSError, http.client.HTTPException) as error:
-        reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else "no connection"
-        print(f"\nThe licensing service did not accept this deployment ({reason}).\n"
-              "Sign is not set up, and nobody can activate External Plugins or Draft.\n"
-              "The other parts work. To try again, run this command again.")
-        return
+    if named_licence:
+        try:
+            enrol(licence_origin, ids["deployment_id"], secret_file.read_text())
+        except (OSError, http.client.HTTPException) as error:
+            reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else "no connection"
+            print(f"\nThe licensing service did not accept this deployment ({reason}).\n"
+                  "Sign is not set up, and nobody can activate External Plugins or Draft.\n"
+                  "The other parts work. To try again, run this command again.")
+            return
     update_app(licence={"origin": licence_origin, "deployment_id": ids["deployment_id"],
                         "credential_file": "/instance/config/licence.credential"})
     current = json.loads(path.read_text())
-    if catalogue_keys:
+    # The plugin service reads the catalogue by itself, so only an operator's setting turns it on.
+    if catalogue_keys and named_licence:
         current["plugins"]["catalogue"] = {"url": f"{licence_origin}/v1/plugins/catalogue", "keys": catalogue_keys}
         write_json(path, current)
-    if not sign_origin or not sign:
+    if not sign:
         return
-    sign = {
+    if not saved_sign:
+        # The app asks an administrator to register before it calls either service. A deployment
+        # that already named the Sign service has no such file: an operator added that firm.
+        write(APP_STATE / "sign-registration-required", b"")
+    settings = {
         "firm_origin": sign_origin,
         "credential_file": credential(APP / "sign-staff.credential", "linchpin:sign:staff", ids["sign_installation_id"]),
         "installation_id": ids["sign_installation_id"],
         **current["sign"],
     }
-    write_json(path, {**current, "sign": sign})
-    print(f"\nSign is connected. Linchpin must add your firm before you can send. Give Linchpin this\n"
-          f"deployment ID. It is not a secret:\n  {ids['deployment_id']}")
+    write_json(path, {**current, "sign": settings})
+    if (APP_STATE / "sign-registration-required").is_file():
+        print("\nTo send documents for signature, an administrator registers the firm on Admin > Signing.\n"
+              "Until then, nothing is sent to Linchpin's services.")
+    else:
+        print(f"\nSign is connected. Linchpin must add your firm before you can send. Give Linchpin this\n"
+              f"deployment ID. It is not a secret:\n  {ids['deployment_id']}")
     if mail_setting() == "disabled":
         print("Sign cannot send invitations until you set up email. Run this command again to add it.")
+
+
+def configure_capture():
+    """Turn Record on, unless the settings already say something about it. Return whether it uses our model."""
+    path = app_settings()
+    current = json.loads(path.read_text())
+    if "capture" not in current:
+        current["capture"] = dict(CAPTURE)
+        write_json(path, current)
+    # An administrator can turn Record off with null, or use another model folder. Keep each choice.
+    chosen = current["capture"]
+    return isinstance(chosen, dict) and chosen.get("model_dir") == CAPTURE["model_dir"]
+
+
+def fetch_model():
+    """Put the speech model in the configuration folder. Nothing here stops setup: Record can get its model later."""
+    print("\nRecord needs a speech model to turn speech into text.", flush=True)
+    try:
+        problem = download_model(APP / "models" / "whisper-tiny")
+    except KeyboardInterrupt:
+        problem = "You stopped the download."
+    except Exception as error:
+        problem = f"Setup could not get the speech model ({error})."
+    if problem:
+        print(f"\n{problem}\nThe rest of Linchpin is not affected. Record cannot make text until it has the model.\n"
+              "To try again, run this command in the Linchpin folder:\n  docker compose run --rm init\n"
+              "Then restart Linchpin:\n  docker compose restart app")
+    else:
+        print("The speech model is ready.", flush=True)
+
+
+def matches(path, name):
+    """Whether this file is the pinned one."""
+    size, digest = MODEL_FILES[name]
+    if not path.is_file() or path.stat().st_size != size:
+        return False
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest() == digest
+
+
+def download_model(folder):
+    """Download each model file that is absent or damaged. Return what went wrong, or None."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        missing = [name for name in MODEL_FILES if not matches(folder / name, name)]
+        if not missing:
+            return None
+        if os.environ.get("LINCHPIN_MODEL_DOWNLOAD") == "off":
+            # For a test, or a computer on which a person puts the files in place.
+            return f"The download is off. The model files are not in {folder.name}."
+        parts = {name: folder / f"{name}.part" for name in missing}
+        needed = sum(max(MODEL_FILES[name][0] - (part.stat().st_size if part.is_file() else 0), 0)
+                     for name, part in parts.items()) + DISK_MARGIN
+        if (free := shutil.disk_usage(folder).free) < needed:
+            return (f"The disk has too little free space for the speech model: {free // 1_000_000} MB free, "
+                    f"{needed // 1_000_000} MB needed.")
+        for name, part in parts.items():
+            if problem := download_file(name, part):
+                return problem
+            part.replace(folder / name)
+    except OSError as error:
+        return (f"Setup could not use the model folder data/app-config/models ({error.strerror or error}). "
+                "Check the owner of the folder, and the free space.")
+    return None
+
+
+def download_file(name, part):
+    """Complete PART with the pinned file, and continue an earlier partial download. Return what went wrong, or None.
+
+    An OSError of the local disk goes to the caller."""
+    size = MODEL_FILES[name][0]
+    reason = None
+    for attempt in range(ATTEMPTS):
+        if attempt:
+            time.sleep(5 * attempt)
+        have = part.stat().st_size if part.is_file() else 0
+        if have >= size:
+            if matches(part, name):
+                return None
+            part.unlink()
+            have = 0
+        print(f"Downloading {name} ({max(size // 1_000_000, 1)} MB)...", flush=True)
+        request = urllib.request.Request(f"{MODEL_ORIGIN}{MODEL_PATH}/{name}",
+                                         headers={"User-Agent": "linchpin-setup", **({"Range": f"bytes={have}-"} if have else {})})
+        try:
+            response = urllib.request.urlopen(request, timeout=TIMEOUT)
+        except urllib.error.HTTPError as error:
+            reason = f"the server answered HTTP {error.code}"
+            if error.code == 416:
+                part.unlink(missing_ok=True)
+            continue
+        except (OSError, http.client.HTTPException, ValueError):
+            reason = "no connection"
+            continue
+        with response:
+            # A server that ignores the range sends the whole file.
+            if response.status != 206 or not response.headers.get("Content-Range", "").startswith(f"bytes {have}-"):
+                have = 0
+            shown = have * 10 // size
+            with part.open("ab" if have else "wb") as file:
+                while have <= size:
+                    try:
+                        block = response.read1(1 << 20)
+                    except (OSError, http.client.HTTPException):
+                        block = b""
+                    if not block:
+                        break
+                    file.write(block)
+                    have += len(block)
+                    if size > 10_000_000 and have * 10 // size > shown:
+                        shown = have * 10 // size
+                        print(f"  {min(shown * 10, 100)}%", flush=True)
+        if have < size:
+            reason = "the connection broke"
+        elif matches(part, name):
+            return None
+        else:
+            part.unlink()
+            reason = "the downloaded file is not the expected one"
+    return f"Setup could not download {name} from huggingface.co: {reason}."
 
 
 def migrate_legalx():

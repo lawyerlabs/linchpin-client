@@ -133,6 +133,8 @@ impl Flow {
             }
             saved.status = match status {
                 "draft" | "not_sent" | "rejected" | "allowance_exhausted" | "send_accepted" => status,
+                "sending_suspended" | "owner_required" | "seal_acknowledgment_required" | "service_busy" => "not_sent",
+                "unsupported_pdf_form" | "signed_pdf" => "rejected",
                 // The service accepted the request in each of these. The page unlocks nothing.
                 "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled" => "send_accepted",
                 "sequential_unavailable" | "plan_check_unavailable" => "draft",
@@ -161,7 +163,20 @@ pub fn send_code(http: u16, value: &serde_json::Value) -> Option<&str> {
     let valid = if (200..300).contains(&http) {
         code == "send_accepted"
     } else {
-        matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown" | "sequential_unavailable" | "plan_check_unavailable")
+        matches!(
+            code,
+            "rejected"
+                | "allowance_exhausted"
+                | "outcome_unknown"
+                | "sequential_unavailable"
+                | "plan_check_unavailable"
+                | "sending_suspended"
+                | "owner_required"
+                | "seal_acknowledgment_required"
+                | "unsupported_pdf_form"
+                | "signed_pdf"
+                | "service_busy"
+        )
     };
     valid.then_some(code)
 }
@@ -172,8 +187,15 @@ pub fn status_code(http: u16, value: &serde_json::Value) -> Option<&str> {
         matches!(code, "draft" | "not_sent" | "send_accepted" | "in_progress" | "completed" | "filed" | "declined" | "expired" | "cancelled")
     } else {
         matches!(code, "rejected" | "allowance_exhausted" | "outcome_unknown")
+            || (http == 422 && matches!(code, "unsupported_pdf_form" | "signed_pdf"))
     };
     valid.then_some(code)
+}
+
+/// The message at the monthly limit. `renewal` is the service's renewal time, already in local time.
+pub fn allowance_message(renewal: Option<&str>) -> String {
+    let when = renewal.map_or_else(|| "on the first of next month".to_owned(), |at| format!("on {at}"));
+    format!("Your firm has used its monthly Sign allowance. It renews {when}. After that, save a fresh revision and review it before sending.")
 }
 
 /// Plain-text rendering of the `lifecycle` object from a status reply.
@@ -194,8 +216,12 @@ pub fn lifecycle_text(value: &serde_json::Value) -> Option<String> {
             lines.push(format!("{}. {name} <{email}>: {state} (invitation: {invitation})", i + 1));
         }
     }
-    if let Some(attention) = lifecycle.get("attention").and_then(serde_json::Value::as_str) {
+    let attention = lifecycle.get("attention").and_then(serde_json::Value::as_str);
+    if let Some(attention) = attention {
         lines.push(format!("Needs attention: {}", attention_message(attention)));
+    }
+    if lifecycle["completed_copies"] == "incomplete" && attention != Some("copy_incomplete") {
+        lines.push(attention_message("copy_incomplete").into());
     }
     let unsent: Vec<&str> =
         lifecycle.get("unsent_copies").and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
@@ -214,8 +240,17 @@ fn attention_message(code: &str) -> &'static str {
         "filing_failed" => {
             "Everyone has signed, but the app could not file the signed documents. The app keeps trying. Do not send the request again. If this message stays for more than one hour, tell your administrator."
         }
+        "hosted_erased" => {
+            "Everyone has signed, but the signing service has already erased the documents and this server does not have all of them. The app cannot file them. Tell your administrator now, and give them the request title."
+        }
+        "copy_differs" => {
+            "The signed documents are filed here, but they do not match the files at the signing service. Keep the filed copy. Do not send the request again. Tell your administrator, and give them the request title."
+        }
+        "copy_incomplete" => {
+            "Email could not carry all the files for a completed copy. Download them from Filed records and share them securely. Give signers the signed PDF only. Keep the certificate page and audit log within your firm. Do not send the signing request again. Ask your administrator if you need help."
+        }
         "copy_not_sent" => {
-            "The signed documents are filed, but the app cannot confirm that each person got the signed copy by email. The app does not send these copies again. Ask each person listed below. If a person did not get it, download the signed document from Filed records and send it to them. For the owner, you can also use Send completed copy again. If you cannot do this, tell your administrator."
+            "The signing record is filed. Check with each person listed below before sending a copy again. You can download the files from Filed records and share them securely. Give signers the signed PDF only. For the sender, you can also use Send completed copy again. Ask your administrator if you need help."
         }
         "hosted_unavailable" => {
             "The app could not check this request with the signing service for more than 30 minutes. The signer states can be out of date. Check again later. If this message stays, tell your administrator."
@@ -236,6 +271,21 @@ pub fn mail_state(http: u16, value: &serde_json::Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_or_interactive_pdf_refusal_keeps_the_saved_revision_editable() {
+        for code in ["signed_pdf", "unsupported_pdf_form"] {
+            let reply = serde_json::json!({"error": code});
+            assert_eq!(send_code(422, &reply), Some(code));
+            assert_eq!(status_code(422, &reply), Some(code));
+            let mut flow = Flow::default();
+            flow.saved("draft".into(), "revision".into(), "draft".into());
+            flow.send_started();
+            flow.observed(code);
+            assert!(flow.editable());
+            assert_eq!(flow.saved.as_ref().map(|saved| saved.revision.as_str()), Some("revision"));
+        }
+    }
 
     #[test]
     fn review_is_bound_to_saved_revision_and_destination_and_edits_invalidate() {
@@ -344,11 +394,14 @@ mod tests {
             let value = serde_json::json!({"lifecycle": {"state": "completed", "signers": [], "attention": code}});
             lifecycle_text(&value).unwrap_or_default()
         };
-        let messages = ["recipients_mismatch", "filing_failed", "copy_not_sent", "hosted_unavailable"].map(|code| {
-            let message = text(code);
-            assert!(!message.contains(code) && message.contains("administrator"), "{message}");
-            message
-        });
+        let messages =
+            ["recipients_mismatch", "filing_failed", "copy_not_sent", "copy_incomplete", "hosted_unavailable", "hosted_erased", "copy_differs"].map(
+                |code| {
+                    let message = text(code);
+                    assert!(!message.contains(code) && message.contains("administrator"), "{message}");
+                    message
+                },
+            );
         assert!(messages[0] != messages[1] && messages[1] != messages[2] && messages[0] != messages[2]);
     }
 
@@ -477,5 +530,16 @@ mod tests {
         flow.send_started();
         flow.observed("plan_check_unavailable");
         assert!(flow.editable());
+    }
+    #[test]
+    fn a_busy_service_leaves_the_request_unsent_and_ready_for_review() {
+        let reply = serde_json::json!({"error": "service_busy"});
+        assert_eq!(send_code(503, &reply), Some("service_busy"));
+        let mut flow = Flow::default();
+        flow.saved("id".into(), "rev".into(), "draft".into());
+        flow.send_started();
+        flow.observed("service_busy");
+        assert!(flow.saved.as_ref().is_some_and(|saved| saved.status == "not_sent"));
+        assert!(flow.editable() && flow.reviewable());
     }
 }

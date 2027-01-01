@@ -319,8 +319,10 @@ recipient received it. After loss of a response, use **Check status**; do not
 create a fresh request to work around an unknown result. For an accepted Send,
 **Send pending invitations** attempts only invitations not started previously.
 Never resend an uncertain invitation without reconciliation. Signers can sign in
-any order. Signing in sequence needs a paid Sign plan. The app emails completed
-copies to each signer and the owner. Live delivery is not qualified. These settings are not installed-Windows qualification evidence.
+any order. Signing in sequence needs a paid Sign plan. The app emails the
+signed PDF to each signer. It emails the sender the signed PDF, signing
+certificate page and audit log, if they fit in one message. Live delivery is
+not qualified. These settings are not installed-Windows qualification evidence.
 
 ## Record (optional)
 
@@ -336,17 +338,30 @@ the server. Without a `capture` block, staff do not see Record.
 
 - `data_dir`: a private, writable, persistent directory for this process only. It holds encrypted
   recordings and `capture.key`. Keep them together: without the key, the recordings cannot be read.
+  If the key is missing while recordings exist, Capture is unavailable and no new key is made.
 - `model_dir`: a read-only directory with `config.json`, `tokenizer.json` and `model.safetensors` of a
   multilingual [OpenAI Whisper](https://huggingface.co/openai) model. The English-only `.en` models do
-  not work. Linchpin does not download or include a model. Compare the SHA-256 of `model.safetensors`
-  with the value that the publisher shows. The app does not start if a file is missing.
+  not work. Guided setup downloads and checks a pinned model. For a manual install, compare the
+  SHA-256 of `model.safetensors` with the value the publisher shows.
+- **Unavailable:** a missing or damaged model, or an unusable `data_dir`, does not stop the app. The
+  app checks the model at each start with one second of silence, and again each minute until it passes.
+  Until then staff cannot start a recording, saved recordings can be listed and deleted, and waiting
+  parts stay waiting. **Admin > Recording** says why.
+- **Memory:** after the app dies three times on one part, that part is marked as failed and its audio is
+  kept. After it dies three times while it checks the model, it stops checking: replace the model files,
+  or delete `data_dir/model-check`.
+- **Stop:** the app stops cleanly on SIGTERM, so `docker stop` and a restart lose no saved part and do
+  not count as a death.
 - Staff need HTTPS and a current Chrome or Edge.
-- **Backup:** the firm backup must not include `data_dir`. If its disk is lost, the recordings are lost.
-- **Space:** about 15 MB for each hour, until the audio expires. Transcripts stay until staff delete
-  them.
-- **Notice:** set the firm's own text in Settings, under Recording.
-- **Trial data:** startup refuses a `data_dir` with a `capture.sqlite` file from the trial, because it is
-  not encrypted. Move it to a safe place first.
+- **Backup:** guided stack backups in format 6 include the default recording folder, its key and the
+  model. For a manual install, stop Linchpin before backing up the whole recording folder. Keep the
+  backup private: it contains the key that opens the recordings.
+- **Space:** about 15 MB for each hour, until the audio expires. Only audio with a finished transcript
+  expires: audio of a failed transcription is kept, and counts towards the person's storage, until it
+  is transcribed or its owner deletes it. Transcripts stay until staff delete them.
+- **Notice:** set the firm's own text on **Admin > Recording**.
+- **Trial data:** Capture is unavailable while `data_dir` holds a `capture.sqlite` file from the trial,
+  because it is not encrypted. Move it to a safe place.
 
 ## Convert (optional)
 
@@ -371,8 +386,9 @@ The firm name, address, lawyers and invitation text are in two files: `firm-sett
 - If you add the block to a deployment that has settings in `sign.state_dir`, stop linchpin-app and
   move both files first. Otherwise startup refuses, so that the firm never sees empty settings.
 
-The firm backup must include both files and must not include Sign drafts. It must include the filed
-Sign records, `sign.state_dir/records/`, with the key that encrypts them, `sign.state_dir/draft.key`.
+The firm backup must include both files. It must include the filed Sign records,
+`sign.state_dir/records/`, with the key that encrypts them, `sign.state_dir/draft.key`. The guided
+setup backup also includes Sign drafts and requests that are not filed yet.
 
 ## Local model test
 

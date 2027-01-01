@@ -83,6 +83,9 @@ pub struct FirmSettings {
     /// so the audit cannot diverge from them. Names are not stored here.
     #[serde(default)]
     pub firm_name_history: Vec<FirmNameChange>,
+    /// A sender has acknowledged the first-send seal notice on this installation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_seal_acknowledged: bool,
     /// Firm default subject for Sign invitation emails. None = built-in default.
     #[serde(default)]
     pub invite_subject: Option<String>,

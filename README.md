@@ -153,15 +153,17 @@ is no built-in server.
 - **Sign** — PDF preparation in the browser, rendered page preview and field
 placement (placement is not yet verified as page-accurate). Sending is
 available only with a configured hosted service and mail. Signing in
-sequence needs a paid Sign plan. Signers and the owner get a completed
-copy by email. Live delivery is not qualified.
+sequence needs a paid Sign plan. Signers get the signed PDF by email. The
+sender also gets the signing certificate page and audit log, if they fit.
+Live delivery is not qualified.
 - **Auth and Admin** — firm sign-in, and administration pages in the
 browser application.
 
 Built, optional and not released:
 
 - **[Capture](docs/features/capture.md)** — staff record and transcribe on
-the firm's server (**Record**). The guided setup does not configure it.
+the firm's server (**Record**). The guided setup turns it on and downloads the
+speech model.
 - **[Draft](docs/features/draft.md)** — Ontario court documents. Needs its
 own licence and an administrator's approval.
 - **[External Plugins](docs/features/external-plugins.md)** — approved

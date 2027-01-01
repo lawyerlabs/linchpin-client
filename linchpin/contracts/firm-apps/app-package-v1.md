@@ -27,12 +27,12 @@ One JSON object with exactly these members. None can be absent.
 | Member | Value |
 |---|---|
 | `schema` | `1` |
-| `id` | `linchpin.finance`, `linchpin.time`, `linchpin.register` or `linchpin.assistant`. The list is closed |
+| `id` | `linchpin.draft`, `linchpin.finance`, `linchpin.time`, `linchpin.register` or `linchpin.assistant`. The list is closed |
 | `version` | Three numbers, for example `1.0.0` |
 | `revision` | An integer from 1 to 2^53-1. Each new package of the same ID has a higher one |
 | `state` | `active` or `withdrawn` |
 | `host_contract` | The host contract that the app needs. See below |
-| `module` | The licence module: `finance` for Finance, `time` for Time, `chat` for Assistant and `null` for the Register |
+| `module` | The licence module: `draft` for Draft, `finance` for Finance, `time` for Time, `chat` for Assistant and `null` for the Register |
 | `app` | `null`, or the app manifest that the administrator approves: `manifest` is its exact text, and `signature` is the base64url signature of the app plugin key |
 | `requires` | Other packages, each with `id` and its lowest `revision` |
 | `connections` | The services that the app calls: `auth`, `plugins`, `register` |
@@ -49,7 +49,7 @@ One JSON object with exactly these members. None can be absent.
 | `memory_mb` | The memory limit, from 64 to 4096 |
 
 - The lists `requires`, `connections` and `folders` are in order and have no repeats.
-- A package must name each connection that its ID has, because the gates pass all of them. Finance and Time require the Register. Time requires revision 2 or later. Assistant and the Register have no package dependencies.
+- A package must name each connection that its ID has, because the gates pass all of them. Finance and Time require the Register. Time requires revision 2 or later. Draft, Assistant and the Register have no package dependencies.
 - A package cannot name a host path, a port, a network, a user, a right or a secret. The installer sets these.
 
 ## Host contract 1
@@ -69,10 +69,13 @@ number while an app needs the old one.
 |---|---|
 | `127.0.0.2:8443` | Auth, with the certificate authority in `/instance/config/ca.pem` |
 | `127.0.0.2:8784` | The plugin service: access, licence and the list of staff |
+| `127.0.0.2:8785` | Draft |
 | `127.0.0.2:8786` | Finance |
 | `127.0.0.2:8787` | The Register |
 | `127.0.0.2:8788` | Assistant, reached from the staff namespace |
 | `127.0.0.2:8790` | Time |
+
+Draft requires the schema 5 relay. It connects only to Auth and Plugins, in that order. The command is `/opt/linchpin/bin/linchpin-draft-service /instance/config/draft.json` with no extra folders. Mount the existing `data/draft-config` read-only and `data/draft-state` writable. Reject a second service alongside bundled Draft.
 
 The Assistant entry point is `/opt/linchpin/bin/linchpin-assistant-service /instance/config/assistant.json`. The
 installer provides a dedicated credential to the staff gateway and the Assistant service. The package starts
@@ -93,7 +96,7 @@ The image must have `/bin/bash`, because the health check opens the port of the 
 
 The staff app and `linchpin-stack serve` of one computer speak through two folders. Each one writes only its own folder.
 
-- `app-downloads/request.json` has `id` (64 new random hexadecimal characters for each request), `app` (`finance` or `time`),
+- `app-downloads/request.json` has `id` (64 new random hexadecimal characters for each request), `app` (`draft`, `assistant`, `finance` or `time`),
   `package` (the SHA-256 of the signed file that the administrator approved) and `needs` (the same for each package that
   the app needs). Another member is refused. The packages are beside it.
 - `app-status/status.json` has `seen` (seconds since 1970), `request` (the last `id`), `state` (`waiting`, `installing`,

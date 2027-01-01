@@ -700,8 +700,8 @@ impl PlanExchange for StubPlan {
         Ok(PlanSnapshot {
             plan: linchpin_auth_client::plan::PlanKind::Free,
             used: 2,
-            limit: matches!(product, PlanProduct::Sign).then_some(5),
-            remaining: matches!(product, PlanProduct::Sign).then_some(3),
+            limit: matches!(product, PlanProduct::Sign).then_some(10),
+            remaining: matches!(product, PlanProduct::Sign).then_some(8),
             resets_at: 9_999_999_999,
             observed_at: 1_000_000,
             entitlement_expires_at: None,
@@ -2495,11 +2495,31 @@ mod sign_relay {
         fail_destination: Mutex<bool>,
         /// Accept each POST, with evidence that matches its request.
         accept: Mutex<bool>,
+        pdf_refusal: Mutex<Option<(&'static str, bool)>>,
     }
 
     impl FirmForward for Firm {
+        fn confirm_filed(&self, _: &str, _: &str, _: &str) -> Result<linchpin_app::firm_sign::Confirmation, FirmError> {
+            Ok(linchpin_app::firm_sign::Confirmation::Filed)
+        }
         fn send(&self, request: FirmRequest<'_>) -> Result<Reply, FirmError> {
             self.calls.lock().unwrap().push((request.method, request.submission_id.into(), request.user_id.into(), request.body.to_vec()));
+            if let Some((reason, matching)) = *self.pdf_refusal.lock().unwrap() {
+                let history = self.calls.lock().unwrap();
+                let sent =
+                    history.iter().rev().find(|(method, id, _, _)| *method == linchpin_app::firm_sign::Method::Post && id == request.submission_id);
+                let hash = match sent {
+                    Some((_, _, _, bytes)) if matching => linchpin_app::firm_sign::sha256_hex(bytes),
+                    _ => "00".repeat(32),
+                };
+                let body = serde_json::json!({
+                    "request_id": request.submission_id,
+                    "snapshot_sha256": hash,
+                    "status": "rejected",
+                    "reason": reason,
+                });
+                return Ok(Reply { status: if reason == "service_busy" { 503 } else { 400 }, body: body.to_string().into_bytes() });
+            }
             if *self.accept.lock().unwrap() {
                 let hash = linchpin_app::firm_sign::sha256_hex(request.body);
                 let body = serde_json::json!({"request_id": request.submission_id, "snapshot_sha256": hash, "status": "send_accepted", "reason": ""});
@@ -2526,7 +2546,12 @@ mod sign_relay {
         fn recipients_extended(&self, _: &str, _: &str) -> Result<linchpin_app::firm_sign::RecipientsExtended, FirmError> {
             Err(FirmError::Unknown)
         }
-        fn artifact(&self, _: &str, _: &str, _: linchpin_app::firm_sign::ArtifactKind) -> Result<linchpin_app::firm_sign::ArtifactReply, FirmError> {
+        fn artifact(
+            &self,
+            _: &str,
+            _: &str,
+            _: linchpin_app::firm_sign::ArtifactKind,
+        ) -> Result<Option<linchpin_app::firm_sign::ArtifactReply>, FirmError> {
             Err(FirmError::Unknown)
         }
     }
@@ -2549,6 +2574,7 @@ mod sign_relay {
             name: "Synthetic Destination".into(),
             fail_destination: Mutex::new(false),
             accept: Mutex::new(false),
+            pdf_refusal: Mutex::new(None),
         });
         let sign = SignState {
             exchange: auth.clone(),
@@ -2559,6 +2585,7 @@ mod sign_relay {
             drafts: None,
             mail: None,
             records: None,
+            registration: None,
         };
         let app = AppState {
             bridge: Arc::new(Stub(true)),
@@ -2595,12 +2622,142 @@ mod sign_relay {
         (app, auth, firm)
     }
 
+    #[tokio::test]
+    async fn prepared_sign_is_not_ready_and_opening_pages_does_not_contact_hosted_sign() {
+        use linchpin_app::sign_registration::{Allowance, CallError, Hosted, Registrar, Registration};
+        struct Uncalled;
+        impl Hosted for Uncalled {
+            fn register(&self, _: &str) -> Result<Registration, CallError> {
+                panic!("page opens must not register")
+            }
+            fn registration(&self) -> Result<Registration, CallError> {
+                panic!("page opens must not ask Ops before registration")
+            }
+            fn confirm(&self, _: &str) -> Result<Registration, CallError> {
+                panic!("page opens must not confirm")
+            }
+            fn move_here(&self) -> Result<Registration, CallError> {
+                panic!("page opens must not move an account")
+            }
+            fn deactivate(&self) -> Result<Registration, CallError> {
+                panic!("page opens must not turn off Sign")
+            }
+            fn allowance(&self, _: &str) -> Result<Allowance, CallError> {
+                panic!("page opens must not ask Sign before registration")
+            }
+        }
+        let dir = sign_drafts::Dir::new();
+        let (mut app, auth, firm) = mount(Err(FirmError::Unknown), &dir);
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().registration = Some(Arc::new(Registrar::new(Arc::new(Uncalled), dir.0.clone(), true)));
+        let get = |path: &str| {
+            Request::builder()
+                .uri(path)
+                .header(header::HOST, HOST)
+                .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (status, checklist) = send(app.clone(), get("/app/admin/onboarding")).await;
+        assert_eq!(status, StatusCode::OK);
+        let step = checklist.split_once("id=\"step-signing\"").unwrap().1.split_once("</summary>").unwrap().0;
+        assert!(step.contains("Not set up"));
+        let (status, admin) = send(app.clone(), get("/app/admin/signing")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!admin.contains("Synthetic Destination"));
+        let (status, staff) = send(app.clone(), get("/app/sign")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!staff.contains("id=\"sign-workspace\""));
+        let (status, _) = send(app, get("/app/sign/api/destination")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(auth.calls.lock().unwrap().is_empty() && firm.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sign_admin_confirms_the_intercepted_code_only_from_same_origin() {
+        use linchpin_app::sign_registration::{AccountState, Allowance, CallError, Hosted, OpsState, Registrar, Registration};
+        #[derive(Default)]
+        struct Licensing {
+            delivered: Mutex<Vec<&'static str>>,
+            confirmed: Mutex<bool>,
+        }
+
+        impl Licensing {
+            fn answer(&self) -> Registration {
+                Registration {
+                    state: if *self.confirmed.lock().unwrap() { OpsState::Active } else { OpsState::Pending },
+                    email: Some("admin@example.invalid".into()),
+                    expires_at: None,
+                    pending_email: None,
+                    contact: None,
+                }
+            }
+        }
+
+        impl Hosted for Licensing {
+            fn register(&self, _: &str) -> Result<Registration, CallError> {
+                self.delivered.lock().unwrap().push("482913");
+                Ok(self.answer())
+            }
+            fn registration(&self) -> Result<Registration, CallError> {
+                Ok(self.answer())
+            }
+            fn confirm(&self, code: &str) -> Result<Registration, CallError> {
+                if !self.delivered.lock().unwrap().contains(&code) {
+                    return Err(CallError::WrongCode { attempts_left: 4 });
+                }
+                *self.confirmed.lock().unwrap() = true;
+                Ok(self.answer())
+            }
+            fn move_here(&self) -> Result<Registration, CallError> {
+                Err(CallError::WrongState)
+            }
+            fn deactivate(&self) -> Result<Registration, CallError> {
+                Err(CallError::WrongState)
+            }
+            fn allowance(&self, _: &str) -> Result<Allowance, CallError> {
+                Ok(Allowance { state: AccountState::Active, limit: Some(10), used: 3, remaining: Some(7), resets_at: 1801526400 })
+            }
+        }
+
+        let dir = sign_drafts::Dir::new();
+        let (mut app, _, _) = mount(Err(FirmError::Unknown), &dir);
+        let sent = Arc::new(Licensing::default());
+        let registrar = Arc::new(Registrar::new(sent.clone(), dir.0.clone(), true));
+        registrar.register("admin@example.invalid").unwrap();
+        Arc::get_mut(app.sign.as_mut().unwrap()).unwrap().registration = Some(registrar);
+        let authenticated = || Request::builder().header(header::HOST, HOST).header(header::COOKIE, format!("__Host-auth-session={SESSION}"));
+        let page = || authenticated().uri("/app/admin/signing").body(Body::empty()).unwrap();
+        let post = |origin: &str, code: &str| {
+            authenticated()
+                .method("POST")
+                .uri("/app/admin/signing")
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("action=code&code={code}")))
+                .unwrap()
+        };
+        let (status, pending) = send(app.clone(), page()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(pending.contains("Code from the email") && !pending.contains("482913"));
+        let code = sent.delivered.lock().unwrap()[0];
+        assert_eq!(send(app.clone(), post("https://other.example.invalid", code)).await.0, StatusCode::FORBIDDEN);
+        let origin = format!("https://{HOST}");
+        let (_, wrong) = send(app.clone(), post(&origin, "000000")).await;
+        assert!(wrong.contains("Tries left: 4"));
+        assert!(!*sent.confirmed.lock().unwrap());
+        assert_eq!(send(app.clone(), post(&origin, code)).await.0, StatusCode::SEE_OTHER);
+        let (status, ready) = send(app, page()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(ready.contains("3 of 10 used") && ready.contains("data-local"));
+        assert!(*sent.confirmed.lock().unwrap());
+    }
+
     async fn saved(app: &AppState) -> (String, serde_json::Value) {
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": {"signing_order":"parallel", "recipients":[{"email":"signer@example.invalid"}]}}))).await;
         assert_eq!(created.0, StatusCode::CREATED);
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = d["id"].as_str().unwrap();
-        (id.into(), serde_json::json!({"revision": d["revision"], "destination_id":"synthetic-dest"}))
+        (id.into(), serde_json::json!({"revision": d["revision"], "destination_id":"synthetic-dest","seal_acknowledged":true}))
     }
 
     /// The whole path: only Send saves what the poller needs to invite, file and copy.
@@ -2628,10 +2785,16 @@ mod sign_relay {
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = d["id"].as_str().unwrap();
-        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let withholding = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), withholding)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.contains("seal_acknowledgment_required"));
+        assert!(firm.calls.lock().unwrap().is_empty());
+        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
 
+        assert!(settings.read().unwrap().sign_seal_acknowledged);
         let store = app.sign.as_ref().unwrap().drafts.clone().unwrap();
         let stub = Arc::new(Stub::new(vec![SignerStatus::Pending], EnvelopeState::InProgress));
         let hosted: Arc<dyn FirmForward> = stub.clone();
@@ -2653,12 +2816,39 @@ mod sign_relay {
 
         // A copy that staff send from the page has the firm name from Send, also after a name change.
         set_firm_name(&settings, "Renamed Law LLP");
-        let copy = serde_json::json!({"kind": "completed_copy", "slot": "sender"});
-        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy)).await;
+        let copy = |confirmed| serde_json::json!({"kind": "completed_copy", "slot": "sender", "confirm_duplicate": confirmed});
+        let (status, _) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(false))).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(sink.deliveries().len(), 3);
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(true))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let sent = sink.deliveries();
         assert_eq!((sent.len(), sent[3].0.as_str()), (4, "owner@example.invalid"));
         assert!(sent[3].1.contains("\r\nFirm: Synthetic Law LLP\r\nOwner: Synthetic Owner\r\n"));
+        for name in ["signing-certificate.pdf", "audit-log.pdf"] {
+            assert!(!sent[1].1.contains(name));
+            assert!(sent[2].1.contains(name));
+            assert!(sent[3].1.contains(name));
+        }
+        let audit = linchpin_app::firm_sign::ArtifactKind::AuditLog;
+        std::fs::remove_file(store.records_dir().join(id).join(audit.filename())).unwrap();
+        let (status, _) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(true))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(sink.deliveries().len(), 4);
+
+        let records = RecordStore::new(store.records_dir(), store.clone());
+        let oversized = vec![0; linchpin_sendmail::MAX_LARGE_MESSAGE_BYTES];
+        records.write_artifact(id, audit, &oversized).unwrap();
+        let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/invitations"), copy(true))).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert_eq!(body, r#"{"error":"copy_incomplete"}"#);
+        assert_eq!(sink.deliveries().len(), 4);
+        let (status, body) = send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let lifecycle = serde_json::from_str::<serde_json::Value>(&body).unwrap()["lifecycle"].clone();
+        assert_eq!(lifecycle["completed_copies"], "incomplete");
+        assert_eq!(firm.calls.lock().unwrap().iter().filter(|call| call.0 == FirmMethod::Post).count(), 1);
+
         let meta = RecordStore::new(store.records_dir(), store.clone()).read_meta(id).unwrap().unwrap();
         assert_eq!((meta.title.as_str(), meta.signers[0].name.as_str(), meta.owner_id.as_str()), ("Synthetic Lease", "Signer One", USER));
 
@@ -2744,7 +2934,7 @@ mod sign_relay {
                 let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
                 let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
                 let id = d["id"].as_str().unwrap();
-                let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+                let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
                 assert_eq!(send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await.0, StatusCode::OK);
 
                 // The background work finishes the request and sends each message once.
@@ -2786,6 +2976,107 @@ mod sign_relay {
                 assert_eq!(first.deliveries().len(), sent_first);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn sign_pdf_rejection_requires_matching_identity_and_preserves_the_pdf() {
+        for (reason, later, matching) in [
+            ("unsupported_pdf_form", false, true),
+            ("unsupported_pdf_form", false, false),
+            ("signed_pdf", false, true),
+            ("signed_pdf", true, true),
+            ("signed_pdf", true, false),
+        ] {
+            let dir = sign_drafts::Dir::new();
+            let (app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+            let (id, confirm) = saved(&app).await;
+            let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().clone();
+            let original = store.read(&id).unwrap().pdf;
+            let path = format!("/{id}/send");
+            let retry = confirm.clone();
+            let (status, body) = if later {
+                let (status, body) = send(app.clone(), draft_call("POST", &path, confirm)).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{body}");
+                assert!(body.contains("outcome_unknown"));
+                *firm.pdf_refusal.lock().unwrap() = Some((reason, matching));
+                send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await
+            } else {
+                *firm.pdf_refusal.lock().unwrap() = Some((reason, matching));
+                send(app.clone(), draft_call("POST", &path, confirm)).await
+            };
+            if matching {
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], reason);
+                let provider_calls = firm.calls.lock().unwrap().len();
+                for _ in 0..2 {
+                    let (status, body) = send(app.clone(), draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+                    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], reason);
+                }
+                let (status, reopened) = send(app.clone(), draft_call("GET", &format!("/{id}"), serde_json::Value::Null)).await;
+                assert_eq!(status, StatusCode::OK);
+                let reopened: serde_json::Value = serde_json::from_str(&reopened).unwrap();
+                assert_eq!(reopened["status"], "rejected");
+                assert_eq!(reopened["pdf_rejection"], reason);
+                assert_eq!(StatusCode::CONFLICT, send(app, draft_call("POST", &path, retry)).await.0);
+                assert_eq!(firm.calls.lock().unwrap().len(), provider_calls);
+            } else {
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert!(body.contains("outcome_unknown"));
+            }
+            assert_eq!(store.read(&id).unwrap().pdf.as_slice(), original.as_slice());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_signing_service_is_not_sent_only_for_the_matching_request() {
+        for matching in [true, false] {
+            let dir = sign_drafts::Dir::new();
+            let (app, _, firm) = mount(Err(FirmError::Unknown), &dir);
+            let (id, confirm) = saved(&app).await;
+            *firm.pdf_refusal.lock().unwrap() = Some(("service_busy", matching));
+            let (status, body) = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
+            let posts = || {
+                let calls = firm.calls.lock().unwrap();
+                calls.iter().filter(|(method, ..)| *method == linchpin_app::firm_sign::Method::Post).count()
+            };
+            assert_eq!(posts(), 1);
+            if !matching {
+                assert_eq!(status, StatusCode::CONFLICT, "{body}");
+                assert!(body.contains("outcome_unknown"));
+                continue;
+            }
+            assert_eq!((status, body.as_str()), (StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"service_busy"}"#));
+            let (status, reopened) = send(app.clone(), draft_call("GET", &format!("/{id}"), serde_json::Value::Null)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&reopened).unwrap()["status"], "not_sent");
+            assert_eq!(posts(), 1, "nothing sends the request again by itself");
+        }
+    }
+
+    #[tokio::test]
+    async fn sign_legacy_rejected_record_reopens_with_generic_status() {
+        use linchpin_app::sign_drafts::SubmissionOutcome;
+        let dir = sign_drafts::Dir::new();
+        let (app, _, _) = mount(Err(FirmError::Unknown), &dir);
+        let (id, confirm) = saved(&app).await;
+        let store = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().clone();
+        assert_eq!(send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await.0, StatusCode::CONFLICT);
+        let request = store.submission(&id, USER).unwrap().unwrap().request_id;
+        store.resolve_submission(&id, USER, &request, SubmissionOutcome::Rejected(None)).unwrap();
+
+        // The encrypted draft record has the same JSON shape as an older record without a reason.
+        let saved = store.read(&id).unwrap();
+        assert!(serde_json::to_value(&saved).unwrap()["submission"].get("pdf_rejection").is_none());
+        let (status, reopened) = send(app.clone(), draft_call("GET", &format!("/{id}"), serde_json::Value::Null)).await;
+        assert_eq!(status, StatusCode::OK);
+        let reopened: serde_json::Value = serde_json::from_str(&reopened).unwrap();
+        assert_eq!(reopened["status"], "rejected");
+        assert!(reopened.get("pdf_rejection").is_none());
+
+        let (status, body) = send(app, draft_call("GET", &format!("/{id}/status"), serde_json::Value::Null)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"], "rejected");
     }
 
     #[tokio::test]
@@ -2881,7 +3172,7 @@ mod sign_relay {
         let created = send(app.clone(), draft_call("POST", "", serde_json::json!({"pdf": "JVBERi0xLjQKJSVFT0YK", "package": package}))).await;
         let d: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = d["id"].as_str().unwrap().to_owned();
-        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest"});
+        let confirm = serde_json::json!({"revision": d["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         let reply = send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
         let reserved = app.sign.as_ref().unwrap().drafts.as_ref().unwrap().submission(&id, USER).unwrap().is_some();
         let posts = firm.calls.lock().unwrap().len();
@@ -2955,7 +3246,7 @@ mod sign_relay {
         let draft: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = draft["id"].as_str().unwrap();
         let path = format!("/{id}/send");
-        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest"});
+        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         assert_eq!(send(app.clone(), draft_call("POST", &path, confirm.clone())).await.1, r#"{"error":"outcome_unknown"}"#);
         let calls = firm.calls.lock().unwrap().clone();
         let [(FirmMethod::Post, request_id, user, body)] = calls.as_slice() else {
@@ -3037,7 +3328,7 @@ mod sign_relay {
         assert_eq!(created.0, StatusCode::CREATED);
         let draft: serde_json::Value = serde_json::from_str(&created.1).unwrap();
         let id = draft["id"].as_str().unwrap();
-        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest"});
+        let confirm = serde_json::json!({"revision": draft["revision"], "destination_id": "synthetic-dest", "seal_acknowledged": true});
         send(app.clone(), draft_call("POST", &format!("/{id}/send"), confirm)).await;
         let calls = firm.calls.lock().unwrap().clone();
         let [(FirmMethod::Post, request_id, _, body)] = calls.as_slice() else { panic!("expected one POST") };

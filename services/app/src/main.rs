@@ -176,6 +176,14 @@ fn serve() -> ExitCode {
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(log::LevelFilter::Info);
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let (recovery_guard, args) = match linchpin_sealed_store::RecoveryGuard::for_args(&args) {
+        Ok(guard_and_args) => guard_and_args,
+        Err(error) => return fail(&format!("cannot take the recovery guard: {error}")),
+    };
+    let restore_mail_paused = match recovery_guard.as_ref().map(|guard| guard.marker_present("sign-mail-paused")).transpose() {
+        Ok(paused) => paused.unwrap_or(false),
+        Err(error) => return fail(&format!("cannot check the Sign mail pause: {error}")),
+    };
     let mut config_path: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
@@ -206,6 +214,10 @@ fn serve() -> ExitCode {
     if !config.listen.ip().is_loopback() {
         return fail("listen address must be a loopback address");
     }
+    serve_config(config, restore_mail_paused)
+}
+
+fn serve_config(config: Config, restore_mail_paused: bool) -> ExitCode {
     let cred_bytes = match read_bounded(&config.service_credential_file, 256) {
         Ok(b) => b,
         Err(e) => return fail(&format!("cannot read service credential: {e}")),
@@ -310,9 +322,15 @@ fn serve() -> ExitCode {
         Ok(mail) => mail.map(Arc::new),
         Err(message) => return fail(message),
     };
+    let sign_mail = if restore_mail_paused {
+        use linchpin_sendmail::{FirmMail, MailSetting, MailSource, OffWord};
+        Some(Arc::new(FirmMail::sign(MailSource::Fixed(MailSetting::Off(OffWord::Disabled)))))
+    } else {
+        mail.clone()
+    };
     let sign = match config.sign {
         None => None,
-        Some(ref sc) => match build_sign(sc, mail.clone(), config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
+        Some(ref sc) => match build_sign(sc, sign_mail, config.licence.as_ref(), &server, &config.auth_installation_id, &auth_trust) {
             Ok(sign) => {
                 if sign.is_some() {
                     checks.sign = Some(router::CredentialCheck { checked_at: router::now_secs() });
@@ -359,6 +377,7 @@ fn serve() -> ExitCode {
         Ok(capture) => capture,
         Err(e) => return fail(&format!("capture configuration: {e}")),
     };
+    let recordings = capture.clone();
     let plugins = match config.plugins.as_ref().map(|pc| build_plugins(pc, &server, &config.auth_installation_id, &auth_trust)).transpose() {
         Ok(plugins) => plugins,
         Err(e) => return fail(&e),
@@ -421,7 +440,15 @@ fn serve() -> ExitCode {
                     let s = Arc::clone(&store);
                     let f = Arc::clone(&firm);
                     let m = Arc::clone(&mail);
-                    match tokio::task::spawn_blocking(move || linchpin_app::sign_poller::poll_once(&s, &f, &m)).await {
+                    match tokio::task::spawn_blocking(move || {
+                        if restore_mail_paused {
+                            linchpin_app::sign_poller::poll_once_during_restore_pause(&s, &f)
+                        } else {
+                            linchpin_app::sign_poller::poll_once(&s, &f, &m)
+                        }
+                    })
+                    .await
+                    {
                         Ok((checked, inv, fi, errors)) if errors > 0 => {
                             log::warn!("sign poller: checked={checked} inv={inv} filed={fi} errors={errors}")
                         }
@@ -445,13 +472,30 @@ fn serve() -> ExitCode {
             }
         };
         log::info!("listening on {}", config.listen);
-        axum::serve(listener, app).with_graceful_shutdown(shutdown()).await.expect("server");
+        axum::serve(listener, app).with_graceful_shutdown(shutdown(recordings)).await.expect("server");
     });
     ExitCode::SUCCESS
 }
 
-async fn shutdown() {
+/// Waits for Ctrl-C, or for the SIGTERM that `docker stop` sends.
+async fn shutdown(capture: Option<linchpin_app::capture::Capture>) {
+    #[cfg(unix)]
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = terminate.recv() => {}
+        },
+        Err(e) => {
+            log::warn!("cannot watch for SIGTERM: {e}");
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(unix))]
     let _ = tokio::signal::ctrl_c().await;
+    // Now, not after the last request: a slow request can outlast the time that Docker gives.
+    if let Some(capture) = capture {
+        capture.stop();
+    }
 }
 
 /// Validates the `plugins` block. Errors name the field, never a secret.
@@ -596,8 +640,12 @@ fn build_sign(
         SessionBridge::new(server.clone(), trust, credential()?, SignAdmission::AUDIENCE, issuer).map_err(|_| "cannot build Sign session bridge")?;
     let admission = SignAdmission::new(server.clone(), trust, credential()?, issuer.into(), installation_id.clone())
         .map_err(|_| "cannot build Sign admission client")?;
-    let firm_credential = load_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?;
-    let firm = firm_sign::FirmSign::new(origin, licence.deployment_id.clone(), Arc::new(firm_credential));
+    let firm_credential = Arc::new(load_credential(&licence.credential_file).map_err(|_| "cannot load firm credential")?);
+    let firm = firm_sign::FirmSign::new(origin, licence.deployment_id.clone(), Arc::clone(&firm_credential));
+    let hosted = linchpin_app::sign_registration::HostedHttp::new(&licence.origin, origin, licence.deployment_id.clone(), firm_credential)?;
+    // Desktop setup marks installs with built-in addresses, not the firms already connected by hand.
+    let required = sc.state_dir.join("sign-registration-required").try_exists().map_err(|_| "cannot read the Sign registration setting")?;
+    let registration = linchpin_app::sign_registration::Registrar::new(Arc::new(hosted), sc.state_dir.clone(), required);
     let files = ModuleFiles::load(&sc.module_dir, "sign").map_err(|_| "cannot load sign.module_dir")?;
     let drafts = Arc::new(linchpin_app::sign_drafts::DraftStore::open(&sc.state_dir).map_err(|e| format!("sign.state_dir: {e}"))?);
     let records = Arc::new(linchpin_app::sign_records::RecordStore::new(drafts.records_dir(), Arc::clone(&drafts)));
@@ -614,6 +662,7 @@ fn build_sign(
         drafts: Some(drafts),
         mail: mail.map(|mail| mail as Arc<dyn linchpin_sendmail::MailTransport>),
         records: Some(records),
+        registration: Some(Arc::new(registration)),
     }))
 }
 

@@ -92,7 +92,9 @@ throughout the check to prevent duplicate Tailscale identity use.
 
 ## Exclusions and limits
 
-- Sign drafts and requests that were not filed at backup time are excluded.
+- Sign drafts, outstanding requests and their send history are included in new
+  format 6 archives. Check draft access and the status of outstanding requests
+  after restore. Format 5 and earlier omit them.
 - Saved plugin keys are encrypted in the archive, but their vault key is not;
   re-save those keys after restore.
 - The archive is manual and user-held. This flow adds no schedule, retention,

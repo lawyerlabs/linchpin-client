@@ -859,3 +859,16 @@ async fn new_access_does_not_bring_back_an_old_publisher_grant() {
     rusqlite::Connection::open(&f.db).unwrap().execute("INSERT INTO access_grants VALUES (?1, ?2)", [DRAFT, STAFF]).unwrap();
     assert_eq!(ask(&f, STAFF).await.get("templates"), None);
 }
+
+#[tokio::test]
+async fn optional_draft_accepts_a_receipt_before_install_but_never_grants_access() {
+    let f = draft_fixture();
+    f.flags.package_absent.store(true, SeqCst);
+    f.flags.packaged_draft.store(true, SeqCst);
+    f.flags.draft_receipt_mode.store(1, SeqCst);
+    assert_eq!(f.call("GET", "/management/v1/apps/draft/receipt", ADMIN, "").await.0, 204);
+    let inventory = f.call("GET", MANAGE, ADMIN, "").await.1;
+    assert_eq!(inventory["apps"], json!([{"package": DRAFT,"activation":"active","separate":true,"absent":true}]));
+    let access = f.call("POST", ACCESS, CRED_HEX, &json!({"staff": STAFF}).to_string()).await;
+    assert_ne!(access.1["access"], true);
+}

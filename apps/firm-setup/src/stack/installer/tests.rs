@@ -76,7 +76,7 @@ fn a_request_cannot_install_another_package_than_the_approved_one() {
     // These are not requests.
     for bad in [
         Request { id: "../x".into(), ..good.clone() },
-        Request { id: id(2), app: "draft".into(), ..good.clone() },
+        Request { id: id(2), app: "unknown".into(), ..good.clone() },
         Request { id: id(2), package: "linchpin.finance 2.0.0".into(), ..good.clone() },
     ] {
         fixture.request(&bad);

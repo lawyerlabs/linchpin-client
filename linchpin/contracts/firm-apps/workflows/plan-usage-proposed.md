@@ -2,6 +2,10 @@
 
 This records the earlier local plan/usage design. For annual terms, LP2 issuance, deployment binding and firm-mode Sign, use [ADR 0016](../../../../docs/adr/linchpin/0016-annual-licensing.md) and [ADR 0015](../../../../docs/adr/linchpin/0015-firm-container-stack.md).
 
+**Note (2026-12-31):** The Sign limit of five in this record is superseded. Free
+Sign now gives ten accepted Sign sends each UTC calendar month, in single-firm mode and in hosted firm mode. Share terms are not
+changed by this note.
+
 Contract for #246 under #245, based on `0be7e8aa9`. The owner approved the
 lifecycle, recovery and permission decisions below. The technical contract
 is ready for review before #247–#250. No production receipts, provider

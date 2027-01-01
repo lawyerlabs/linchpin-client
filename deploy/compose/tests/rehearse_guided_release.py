@@ -7,6 +7,7 @@ Synthetic data and the public test key only. See RELEASE.md, Rehearse.
 
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 
@@ -16,10 +17,14 @@ from rehearse_release import COMPOSE, bad, run
 
 
 class Guided(rehearse_release.Rehearsal):
-    services = ("app", "auth", "share", "plugins", "draft", "canlii")
-    folders = ("auth-state", "app-state", "share-state", "plugins-state", "draft-state")
+    schema = 5
+    recovery_guard = True
+    compose_dir = COMPOSE
+    roles = tuple(role for role in rehearse_release.ROLES if role != "draft")
+    services = ("app", "auth", "share", "plugins", "canlii")
+    folders = ("auth-state", "app-state", "share-state", "plugins-state")
     data_root = "data"
-    bad_updates = (bad("plugins", "plugins.db"), bad("share", "share.sqlite", "share-server", "/instance/share-state"), bad("draft", "key"))
+    bad_updates = (bad("plugins", "plugins.db"), bad("share", "share.sqlite", "share-server", "/instance/share-state"),)
 
     def source(self, role):
         # The stack does not use the Tailscale image of the release yet.
@@ -29,7 +34,7 @@ class Guided(rehearse_release.Rehearsal):
         """Unzip the guided setup, with synthetic devices from an image with Python."""
         archive = self.work / "guided.zip"
         archive.unlink(missing_ok=True)
-        run(sys.executable, str(COMPOSE / "make-pilot-zip.py"), "rehearsal", self.others["init"], str(archive))
+        run(sys.executable, str(self.compose_dir / "make-pilot-zip.py"), "rehearsal", self.others["init"], str(archive))
         shutil.unpack_archive(archive, self.work / "zip")
         (self.work / "zip/linchpin-client-rehearsal").rename(self.stack)
         settings = self.stack / ".env"
@@ -38,7 +43,8 @@ class Guided(rehearse_release.Rehearsal):
         for name, value in {"COMPOSE_PROJECT_NAME": self.project, "RUN_UID": user.st_uid, "RUN_GID": user.st_gid}.items():
             text = re.sub(rf"(?m)^{name}=.*$", f"{name}={value}", text)
         text = re.sub(r"(?m)^(COMPOSE_FILE=.*)$", r"\1:rehearsal.yaml", text)
-        settings.write_text(text + f"SHARE_NETWORK={self.args.share_network}\n")
+        # No rehearsal downloads the speech model.
+        settings.write_text(text + f"SHARE_NETWORK={self.args.share_network}\nLINCHPIN_MODEL_DOWNLOAD=off\n")
         (self.stack / "rehearsal.yaml").write_text(pilot.OVERLAY)
         (self.stack / "device.py").write_text(pilot.DEVICE)
         (self.stack / "canlii.py").write_text(pilot.CANLII)
@@ -48,6 +54,9 @@ class Guided(rehearse_release.Rehearsal):
         self.tool("install", self.stack, release, "--approve", name, code=1)
         self.tool("prepare", self.stack, release, "--approve", name)
         pilot.token(pilot.in_terminal(self.stack, ["init"], pilot.ANSWERS))
+        # Register the recovery recipient before the first unattended update.
+        pilot.compose(self.stack, "stop")
+        self.key = pilot.recovery_key(pilot.in_terminal(self.stack, ["backup"], [("(not shown):", pilot.recovery_key)]))
 
     def probe(self):
         pilot.compose(self.stack, "exec", "-T", "edge", "python3", "-c", pilot.PROBE)
@@ -57,10 +66,13 @@ class Guided(rehearse_release.Rehearsal):
     def steps(self):
         (release, name), before = super().steps()
         self.probe()
+        self.restore(release, name, before)
+
+    def restore(self, release, name, before):
         revision = int(name.rsplit("-", 1)[1])
         print("Backup, then restore on a new computer")
         self.tool("stop", self.stack)
-        key = pilot.recovery_key(pilot.in_terminal(self.stack, ["backup"], [("(not shown):", pilot.recovery_key)]))
+        pilot.in_terminal(self.stack, ["backup"], [])
         backups = self.work / "backups"
         shutil.copytree(self.stack / "backups", backups)
         self.docker_compose("--profile", "*", "down", "--volumes")
@@ -70,11 +82,28 @@ class Guided(rehearse_release.Rehearsal):
         self.new_folder()
         shutil.copytree(backups, self.stack / "backups", dirs_exist_ok=True)
         self.tool("prepare", self.stack, release, "--approve", name)
-        pilot.in_terminal(self.stack, ["restore"], [("(not shown):", key), ("Type yes:", "yes")])
+        pilot.in_terminal(self.stack, ["restore"], [("(not shown):", self.key), ("Type yes:", "yes")])
+        kept = ("app-state/firm-settings.bin", "app-state/firm.key", "app-state/draft.key", "app-state/records",
+                "app-state/drafts", "app-state/sign-registration-required", "app-state/registration.json")
+        restored = self.data()
+        for path in set(before) | set(restored):
+            if not path.startswith("app-state/") or path.startswith(kept):
+                assert before.get(path) == restored.get(path), path
+
+        def plan():
+            with sqlite3.connect(self.stack / "data/share-state/share.sqlite") as db:
+                return db.execute("SELECT deployment_id, receipt, revision, clock_high_water FROM plan").fetchone()
+
+        previous = plan()
+        # Recreate configuration and empty mounts that the encrypted archive excludes.
+        pilot.in_terminal(self.stack, ["init"], [("[y/N]:", "")])
         self.tool("install", self.stack, release, "--approve", name)
-        # Of the app folder, a backup has only the firm settings and the filed Sign records with their key.
-        kept = ("app-state/firm-settings.bin", "app-state/firm.key", "app-state/draft.key", "app-state/records")
-        self.assert_in_service(revision, before, lambda name: name.startswith("app-state/") and not name.startswith(kept))
+        # Setup issues a fresh sign-in link and advances Share's clock.
+        assert (self.stack / "data/app-state/lock").read_bytes() == b""
+        current = plan()
+        assert current[:3] == previous[:3] and current[3] >= previous[3]
+        self.assert_in_service(revision, restored, lambda path: path in {
+            "app-state/lock", "auth-state/auth.db:bootstrap_links", "share-state/share.sqlite:plan"})
         self.probe()
 
 

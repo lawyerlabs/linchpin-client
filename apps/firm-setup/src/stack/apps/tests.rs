@@ -26,6 +26,7 @@ fn image_of(app: PackageId, revision: u64) -> String {
 fn description(app: PackageId, revision: u64) -> Value {
     let archive = format!("{}\n", image_of(app, revision));
     let command = match app {
+        PackageId::Draft => json!(["/opt/linchpin/bin/linchpin-draft-service", "/instance/config/draft.json"]),
         PackageId::Assistant => json!(["/opt/linchpin/bin/linchpin-assistant-service", "/instance/config/assistant.json"]),
         _ => json!([format!("/opt/linchpin/bin/linchpin-{}", app.name()), "run"]),
     };
@@ -35,9 +36,9 @@ fn description(app: PackageId, revision: u64) -> Value {
         "module": app.module(),
         "app": app.module().map(|_| json!({"manifest": format!("manifest {revision}"), "signature": "A".repeat(86)})),
         "requires": if uses_register { json!([{"id": "linchpin.register", "revision": revision}]) } else { json!([]) },
-        "connections": if uses_register { json!(["auth", "plugins", "register"]) } else { json!([]) },
+        "connections": if app == PackageId::Draft { json!(["auth","plugins"]) } else if uses_register { json!(["auth", "plugins", "register"]) } else { json!([]) },
         "service": {"image": image_of(app, revision), "archive": {"sha256": sha256_hex(archive.as_bytes()), "bytes": archive.len()},
-            "command": command, "folders": ["companies", "snapshots"], "memory_mb": 512},
+            "command": command, "folders": if app == PackageId::Draft {json!([])} else {json!(["companies", "snapshots"])}, "memory_mb": 512},
     })
 }
 
@@ -102,6 +103,15 @@ impl Fixture {
     fn books(&self) -> [String; 2] {
         FINANCE_INSTALL.map(|app| self.read(&format!("data/apps/{}/state/books", app.name())))
     }
+}
+
+#[test]
+fn bundled_draft_refuses_a_second_writer() {
+    let fixture = Fixture::installed();
+    fixture.download_package(PackageId::Draft, 1);
+    let result = fixture.stack.install_app(&fixture.path("downloads"), PackageId::Draft, Approved::Title("linchpin.draft 1.0.0"));
+    assert!(matches!(result, Err(Error::Package(message)) if message.contains("bundled Draft")));
+    assert!(!fixture.path(".release/apps/draft/installed.json").exists());
 }
 
 #[test]
@@ -441,7 +451,7 @@ fn the_apps_stop_and_start_with_linchpin() {
     assert!(at("finance stop") < at("register stop") && at("register stop") < at("--profile * stop"));
     assert_eq!(fixture.stack.start_installed(), Ok(()));
     fixture.assert_apps(1);
-    // A release update does not touch the apps, and works while they run.
+    // A release update restarts the apps without changing their versions.
     assert_eq!(fixture.update(2), Ok(Updated::Succeeded));
     assert_eq!(fixture.stack.check().map(drop), Ok(()));
     fs::remove_file(fixture.path("fake.app-finance")).unwrap();
@@ -644,4 +654,40 @@ fn register_one_uses_finance_only_settings_after_setup_on_the_old_network() {
     fs::create_dir(config).unwrap();
     fixture.stack.start_installed().unwrap();
     assert!(project().contains("/register/config-v1"));
+}
+
+#[test]
+fn draft_uses_the_retained_store_and_rolls_back_a_failed_upgrade() {
+    let fixture = Fixture::optional_draft();
+    assert!(!fixture.read(".env").contains("RELEASE_DRAFT_IMAGE"));
+    assert!(fixture.stack.apps().unwrap().is_empty());
+    for folder in ["data/draft-config", "data/draft-state"] {
+        fs::create_dir_all(fixture.path(folder)).unwrap();
+    }
+    fixture.write("data/draft-state/books", "retained");
+    let install = |revision| {
+        fixture.download_package(PackageId::Draft, revision);
+        fixture.stack.install_app(&fixture.path("downloads"), PackageId::Draft, Approved::Title(&format!("linchpin.draft {revision}.0.0")))
+    };
+    assert_eq!(install(1), Ok(()));
+    let gate = fixture.read(".release/apps/draft/gate.conf");
+    assert!(gate.contains("listen 10.197.7.56:8785; allow 10.197.7.50; deny all;"));
+    assert!(!gate.contains("8787"));
+    let compose = fixture.read(".release/apps/draft/compose.json");
+    assert!(compose.contains("data/draft-state") && compose.contains("data/draft-config"));
+    fixture.write("fake.bad-apps", &image_of(PackageId::Draft, 2));
+    assert_eq!(install(2), Err(Error::App), "{}", fixture.read("fake.log"));
+    assert_eq!(fixture.read("data/draft-state/books"), "retained");
+    assert_eq!(fixture.stack.apps().unwrap()[0].revision, 1);
+    fixture.write("fake.log", "");
+    fixture.write("fake.fail", "backup\n");
+    assert_eq!(fixture.update(2), Err(Error::Backup));
+    let log = fixture.read("fake.log");
+    let at = |step: &str| log.find(step).unwrap();
+    assert!(at("draft stop") < at("--profile * stop") && at("--profile * stop") < at("draft up"));
+    fixture.write("fake.fail", "");
+    assert_eq!(fixture.update(2), Ok(Updated::Succeeded), "{}", fixture.read("fake.log"));
+    assert_eq!(fixture.stack.remove_app(PackageId::Draft), Ok(()));
+    assert_eq!(fixture.read("data/draft-state/books"), "retained");
+    assert_eq!(install(1), Ok(()));
 }

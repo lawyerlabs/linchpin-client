@@ -16,6 +16,9 @@
 
 **Amended (2026-12-26):** [ADR 0023](0023-single-admin-console.md#amendment-one-mail-setting-for-each-firm-2026-12-26) adds mail settings in the browser.
 
+**Amended (2026-12-31):** The number in decision 9 is superseded. Free Sign now
+gives ten accepted Sign sends each UTC calendar month, in single-firm mode and in hosted firm mode.
+
 ## Context
 
 A law firm runs Linchpin Sign and Share on its own server. The firm controls its users, credentials, keys and email delivery. [`services/auth/`](../../../services/auth/README.md) is the home for the shared authentication work. Before this ADR, that documentation listed the sign-in method, the desktop flow and the network exposure as open decisions.

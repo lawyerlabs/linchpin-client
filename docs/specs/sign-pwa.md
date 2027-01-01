@@ -12,6 +12,10 @@ and [ADR 0025](../adr/linchpin/0025-sequential-signing-paid-tier-gate.md).
 Where the two differ, the lifecycle specification governs.
 Builds on [ADR 0015](../adr/linchpin/0015-firm-container-stack.md) and depends on #323 and #325.
 
+**Note (2026-12-31):** Sending for a colleague is deferred and is not part of
+0.1.1. The app refuses a submission whose owner is not the signed-in user. User
+stories that need such a send (32 for send, 34 and 35) are deferred.
+
 ## Problem statement
 
 **Note (2026-12-26):** This states the problem before the work. The desktop Sign app is
@@ -135,7 +139,7 @@ draft or submission owner as the target's `auth_user_id`.
 | `sign.draft.list` | read | `sign_installation` | List drafts the caller owns or acts for |
 | `sign.draft.delete` | mutation | `sign_draft` with owner | Delete an unsent draft |
 | `sign.submission.send` | mutation | `sign_submission` with owner | Send from a draft through the Linchpin API |
-| `sign.submission.read` | read | `sign_submission` with owner | Read the recorded outcome; owner, sender and linked members |
+| `sign.submission.read` | read | `sign_submission` with owner | Read the recorded outcome; the sender, who is also the owner |
 
 ### Draft store (firm-side)
 
@@ -165,8 +169,8 @@ draft or submission owner as the target's `auth_user_id`.
   work as today, per firm (#325).
 - Recovery reads the outcome by request ID through `linchpin-app`, after a
   `sign.submission.read` check for the owner. The Linchpin API trusts the
-  firm stack for the user decision (ADR 0015 §4), so read access for owner,
-  sender and linked members is decided by Auth through `linchpin-app`.
+  firm stack for the user decision (ADR 0015 §4), so Auth decides read access
+  through `linchpin-app`. The app also requires the reader to be the owner.
 - An accepted send deletes the draft PDF. An uncertain send keeps the draft
   blocked, and the page shows it as blocked.
 
@@ -224,9 +228,9 @@ draft or submission owner as the target's `auth_user_id`.
 - For staff Sign operations whose target carries an owner, Auth allows the
   call when the caller is the owner, or holds a live link to the owner and
   both members are active. Otherwise it denies with `not_permitted`.
-  This includes `sign.submission.send` and `sign.submission.read` (ADR 0024
-  decision 4, policy version 4): a linked member can send and read outcomes
-  for a colleague, with the owner remaining the named sender.
+  The Auth rule includes `sign.submission.send` and `sign.submission.read`
+  (ADR 0024 decision 4, policy version 4). The app does not use a link for
+  these two: sending for a colleague is deferred.
 - Creating, revoking and using a link writes Auth audit events. A decision
   made through a link reports both the caller and the owner.
 - This changes policy for `linchpin:sign:staff`, so the policy version
@@ -260,9 +264,9 @@ draft or submission owner as the target's `auth_user_id`.
   and actor recorded; encrypted at rest; persists across restart; no call to
   the Linchpin API before Send. Prior art: `services/app/tests/it`.
 - **Send relay:** with a stub Linchpin API — full send; PDF removed after an
-  accepted send; the sixth free send refused before dispatch; lost-response
+  accepted send; the eleventh free send refused before dispatch; lost-response
   recovery makes no second dispatch; an uncertain send stays blocked after a
-  restart; linked member sends for a colleague; unlinked member refused.
+  restart; unlinked member refused. A linked member's send is deferred.
 - **Linchpin API:** owner and actor stored and returned; direct calls with a
   valid firm credential follow the same rules. Prior art: `staff_test.go`,
   `submissions_test.go`, `native_client_test.go`, and #325's tests.

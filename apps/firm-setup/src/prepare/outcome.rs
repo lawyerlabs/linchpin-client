@@ -8,7 +8,7 @@
 //! storage primitive, not evidence of confirmation or a pull by itself. The
 //! coordinator must call `begin_for` before any pull and publish the actual checked result.
 
-use crate::release::{IMAGE_ROLES, IMAGE_ROLES_V4, VerifiedRelease};
+use crate::release::{IMAGE_ROLES, IMAGE_ROLES_V4, IMAGE_ROLES_V5, VerifiedRelease};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -197,9 +197,9 @@ fn valid_terminal(terminal: &Terminal, expected: &[&str]) -> bool {
         && roles.iter().zip(expected).all(|(actual, expected)| actual == expected)
 }
 
-// Read-back has no schema: a complete record is valid under either role list.
+// Read-back has no schema: a complete record is valid under any supported role list.
 fn valid_terminal_readback(terminal: &Terminal) -> bool {
-    valid_terminal(terminal, &IMAGE_ROLES) || valid_terminal(terminal, &IMAGE_ROLES_V4)
+    valid_terminal(terminal, &IMAGE_ROLES) || valid_terminal(terminal, &IMAGE_ROLES_V4) || valid_terminal(terminal, &IMAGE_ROLES_V5)
 }
 
 fn read_record(directory: &Path) -> Result<Option<Record>, Error> {

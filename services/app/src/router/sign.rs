@@ -111,6 +111,8 @@ struct DraftView<'a> {
     id: &'a str,
     revision: &'a str,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pdf_rejection: Option<firm_sign::PdfRejection>,
 }
 
 /// Every state after acceptance stays `send_accepted`: the document is gone and the request
@@ -133,8 +135,12 @@ fn draft_state(submission: Option<&Submission>) -> &'static str {
     }
 }
 
+fn rejected_pdf(submission: Option<&Submission>) -> Option<firm_sign::PdfRejection> {
+    submission.filter(|submission| submission.status == SubmissionStatus::Rejected).and_then(|submission| submission.pdf_rejection)
+}
+
 fn view(d: &Draft) -> DraftView<'_> {
-    DraftView { id: &d.id, revision: &d.revision, status: draft_state(d.submission.as_ref()) }
+    DraftView { id: &d.id, revision: &d.revision, status: draft_state(d.submission.as_ref()), pdf_rejection: rejected_pdf(d.submission.as_ref()) }
 }
 
 #[derive(Deserialize)]
@@ -173,6 +179,8 @@ pub(super) struct Revision {
 struct Confirm {
     revision: String,
     destination_id: String,
+    #[serde(default)]
+    seal_acknowledged: bool,
 }
 
 /// The owner whose items to list: `?owner=<id>` alone, or the caller when there is no query. `None` when the query is invalid.
@@ -200,7 +208,12 @@ pub(super) async fn list(State(s): State<AppState>, headers: HeaderMap, uri: axu
         let views: Vec<_> = drafts
             .iter()
             .filter(|d| owner == a.identity.user_id || d.submission.is_none())
-            .map(|d| DraftView { id: &d.id, revision: &d.revision, status: draft_state(d.submission.as_ref()) })
+            .map(|d| DraftView {
+                id: &d.id,
+                revision: &d.revision,
+                status: draft_state(d.submission.as_ref()),
+                pdf_rejection: rejected_pdf(d.submission.as_ref()),
+            })
             .collect();
         Ok(fixed(StatusCode::OK, views))
     })
@@ -212,6 +225,7 @@ pub(super) struct DestinationView {
     pub destination_id: String,
     pub destination_name: String,
     pub firm_mail_ready: bool,
+    pub seal_acknowledgment_required: bool,
 }
 
 pub(super) async fn destination_view(s: &AppState, headers: &HeaderMap) -> Result<DestinationView, Fault> {
@@ -229,6 +243,7 @@ pub(super) async fn destination_view(s: &AppState, headers: &HeaderMap) -> Resul
             destination_id: d.destination_id,
             destination_name: name,
             firm_mail_ready: d.firm_mail_ready && a.sign.mail_on().is_some(),
+            seal_acknowledgment_required: !read_firm_settings(a.firm_settings.as_deref())?.sign_seal_acknowledged,
         })
     })
     .await
@@ -239,7 +254,12 @@ pub(super) async fn destination(State(s): State<AppState>, headers: HeaderMap) -
     match destination_view(&s, &headers).await {
         Ok(d) => fixed(
             StatusCode::OK,
-            serde_json::json!({ "destination_id": d.destination_id, "destination_name": d.destination_name, "firm_mail_ready": d.firm_mail_ready }),
+            serde_json::json!({
+                "destination_id": d.destination_id,
+                "destination_name": d.destination_name,
+                "firm_mail_ready": d.firm_mail_ready,
+                "seal_acknowledgment_required": d.seal_acknowledgment_required,
+            }),
         ),
         Err(r) => *r,
     }
@@ -401,6 +421,9 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         let owner = &existing.owner;
         let actor = &a.identity.user_id;
         a.check(SignOperation::DraftRead, Phase::Admission, &id, Some(owner))?;
+        if actor != owner {
+            return Err(failure(StatusCode::FORBIDDEN, "owner_required"));
+        }
         if matches!(existing.submission.as_ref().map(|s| &s.status), Some(SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted)) {
             return Err(failure(StatusCode::CONFLICT, "outcome_unknown"));
         }
@@ -412,6 +435,11 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         }
         mailboxes(&existing.package)?;
         // Read before reservation: unreadable firm settings must not start an irreversible send.
+        let settings = read_firm_settings(a.firm_settings.as_deref())?;
+        let needs_ack = !settings.sign_seal_acknowledged;
+        if needs_ack && !confirm.seal_acknowledged {
+            return Err(failure(StatusCode::CONFLICT, "seal_acknowledgment_required"));
+        }
         let text = invitation_text(&a, &existing.package)?;
         let snapshot = send_snapshot(&a, &existing.package, &text)?;
         let request_id = DraftStore::new_submission_id().map_err(store_error)?;
@@ -427,6 +455,14 @@ pub(super) async fn send(State(s): State<AppState>, Path(id): Path<String>, head
         let effect = a.check(op, Phase::Effect, &request_id, Some(owner))?;
         if !effect.same_actor(&first) {
             return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "disconnected"));
+        }
+        if needs_ack && let Some(settings) = &a.firm_settings {
+            settings
+                .update(|mut settings| {
+                    settings.sign_seal_acknowledged = true;
+                    settings
+                })
+                .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "firm_settings_unavailable"))?;
         }
         let start = a
             .store
@@ -498,7 +534,7 @@ pub(super) async fn status(State(s): State<AppState>, Path(id): Path<String>, he
             return Ok(lifecycle_response(&a, &id, &sub));
         }
         let outcome = match sub.status {
-            SubmissionStatus::Rejected => Known::Rejected("rejected"),
+            SubmissionStatus::Rejected => Known::Rejected(sub.pdf_rejection),
             SubmissionStatus::NotSent => {
                 a.phase(&first, op, Phase::Disclosure, &sub.request_id, Some(&owner))?;
                 return Ok(fixed(StatusCode::OK, serde_json::json!({"status": "not_sent"})));
@@ -526,8 +562,10 @@ pub(super) async fn status(State(s): State<AppState>, Path(id): Path<String>, he
 #[derive(Clone, Copy)]
 enum Known {
     Accepted,
-    Rejected(&'static str),
+    Rejected(Option<firm_sign::PdfRejection>),
     NotSent(&'static str),
+    /// Refused at the monthly limit, with the renewal time that the service gave.
+    Exhausted(Option<i64>),
     Unknown,
 }
 
@@ -539,20 +577,29 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
         status: Option<&'a str>,
         reason: Option<&'a str>,
         error: Option<&'a str>,
+        resets_at: Option<i64>,
     }
     let body = zeroize::Zeroizing::new(reply.body);
     let Ok(wire) = serde_json::from_slice::<Wire<'_>>(&body) else { return Known::Unknown };
     if post && reply.status == 503 && wire.status.is_none() && wire.error == Some("firm_mail_unavailable") {
         return Known::NotSent("firm_mail_unavailable");
     }
+    // The service refuses a suspended firm before it records anything.
+    if post && reply.status == 403 && wire.status.is_none() && wire.error == Some("sending_suspended") {
+        return Known::NotSent("sending_suspended");
+    }
     let hash: String = sub.body_hash.iter().map(|n| format!("{n:02x}")).collect();
     if wire.request_id != Some(&sub.request_id) || wire.snapshot_sha256 != Some(&hash) {
         return Known::Unknown;
     }
+    // The service was too busy to start this exact request, so it recorded and sent nothing.
+    if post && reply.status == 503 && wire.status == Some("rejected") && wire.reason == Some("service_busy") {
+        return Known::NotSent("service_busy");
+    }
     match firm_sign::settled(reply.status, wire.status, wire.reason) {
         Some(Settled::Accepted) => Known::Accepted,
-        Some(Settled::AllowanceExhausted) => Known::Rejected("allowance_exhausted"),
-        Some(Settled::Rejected) => Known::Rejected("rejected"),
+        Some(Settled::AllowanceExhausted) => Known::Exhausted(wire.resets_at),
+        Some(Settled::Rejected(reason)) => Known::Rejected(reason),
         None => Known::Unknown,
     }
 }
@@ -560,7 +607,8 @@ fn classify(reply: share::Reply, sub: &Submission, post: bool) -> Known {
 fn settle(a: &Access, draft_id: &str, owner: &str, sub: &Submission, outcome: Known) -> Known {
     let resolved = match outcome {
         Known::Accepted => SubmissionOutcome::Accepted { request_id: sub.request_id.clone(), body_hash: sub.body_hash },
-        Known::Rejected(_) => SubmissionOutcome::Rejected,
+        Known::Rejected(reason) => SubmissionOutcome::Rejected(reason),
+        Known::Exhausted(_) => SubmissionOutcome::Rejected(None),
         Known::NotSent(_) => SubmissionOutcome::NotSent,
         Known::Unknown => return outcome,
     };
@@ -577,7 +625,7 @@ fn is_sequential_multi(package: &serde_json::Value) -> bool {
 }
 
 /// What the poller needs after this request ends. Auth gives this app only the session user's
-/// profile, so a colleague who sends for the owner is also the contact of record.
+/// profile, which identifies the sender and the contact for this request.
 fn send_snapshot(a: &Access, package: &serde_json::Value, (subject, message): &(String, String)) -> Result<SendSnapshot, Fault> {
     let text = |value: &serde_json::Value, key: &str| {
         let clean = value.get(key).and_then(serde_json::Value::as_str).unwrap_or("").replace(char::is_control, " ");
@@ -721,7 +769,7 @@ fn deliver(a: &Access, id: &str, owner: &str, sub: &Submission, package: &serde_
         let outcome = sign_mail::send_invitation(mail, &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
         let finished = match outcome {
             DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
-            DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+            DeliveryOutcome::Failed | DeliveryOutcome::Incomplete => crate::sign_drafts::LedgerOutcome::Failed,
             DeliveryOutcome::Uncertain => continue,
         };
         let _ = a.store.finish_ledger_entry(
@@ -831,13 +879,19 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
         s.copy_targets().iter().all(|t| sub.completed_copy(t.slot).is_some_and(|e| e.outcome == Some(crate::sign_drafts::LedgerOutcome::Accepted)))
     });
     let unsent: Vec<String> = sub.unsent_copies().iter().map(|t| format!("{} <{}>", t.name, t.mailbox)).collect();
+    let copy_incomplete = sub.ledger.iter().any(|entry| {
+        entry.kind == crate::sign_drafts::LedgerKind::CompletedCopy && entry.outcome == Some(crate::sign_drafts::LedgerOutcome::Incomplete)
+    });
     // A stored fault says more than the age of the last check, so it comes first.
     let open = matches!(sub.status, SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed);
-    let fault = sub.fault.filter(|_| open).map(|f| match f {
+    // A problem with the hosted copy of a filed request still needs a person.
+    let fault = sub.fault.filter(|f| open || *f == crate::sign_drafts::PollFault::CopyDiffers).map(|f| match f {
         crate::sign_drafts::PollFault::RecipientsMismatch => "recipients_mismatch",
         crate::sign_drafts::PollFault::FilingFailed => "filing_failed",
+        crate::sign_drafts::PollFault::HostedErased => "hosted_erased",
+        crate::sign_drafts::PollFault::CopyDiffers => "copy_differs",
     });
-    let attention = fault.or((!unsent.is_empty()).then_some("copy_not_sent")).or_else(|| {
+    let attention = fault.or(copy_incomplete.then_some("copy_incomplete")).or((!unsent.is_empty()).then_some("copy_not_sent")).or_else(|| {
         (matches!(sub.status, SubmissionStatus::InProgress | SubmissionStatus::Completed)
             && sub.last_checked_at.is_some_and(|t| t + chrono::Duration::minutes(30) < now_utc()))
         .then_some("hosted_unavailable")
@@ -856,7 +910,7 @@ pub(crate) fn lifecycle(id: &str, sub: &Submission) -> serde_json::Value {
         "signing_order": order,
         "checked_at": sub.last_checked_at.map(|t| t.to_rfc3339()),
         "signers": signers,
-        "completed_copies": if copies_done { "done" } else { "pending" },
+        "completed_copies": if copy_incomplete { "incomplete" } else if copies_done { "done" } else { "pending" },
         "unsent_copies": unsent,
         "record_id": (sub.status == SubmissionStatus::Filed).then(|| id.to_string()),
         "attention": attention,
@@ -901,6 +955,9 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         check_id(&id)?;
         let draft = a.store.read(&id).map_err(store_error)?;
         let owner = draft.owner.clone();
+        if owner != a.identity.user_id {
+            return Err(failure(StatusCode::FORBIDDEN, "owner_required"));
+        }
         let Some(sub) = a.store.submission(&id, &owner).map_err(store_error)? else {
             return Err(failure(StatusCode::CONFLICT, "not_accepted"));
         };
@@ -927,6 +984,10 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
                 crate::sign_drafts::LedgerKind::OwnerNotice
             }
         };
+        use crate::sign_drafts::{LedgerKind, LedgerSlot};
+        // Both older role labels refer to the sender's completed copy.
+        let staff_copy = ledger_kind == LedgerKind::CompletedCopy && matches!(slot, LedgerSlot::Owner | LedgerSlot::Sender);
+        let slot = if staff_copy { sub.snapshot.as_ref().ok_or_else(invalid)?.sender_copy_slot() } else { slot };
         // An accepted invitation is never sent again, and a refused one did not go out. An
         // invitation with no certain result needs explicit confirmation. Completed copies and
         // owner notices always need confirmation before a duplicate.
@@ -935,7 +996,10 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
                 .ledger
                 .iter()
                 .any(|e| e.kind == ledger_kind && e.slot == slot && matches!(e.outcome, None | Some(crate::sign_drafts::LedgerOutcome::Uncertain))),
-            _ => sub.ledger.iter().any(|e| e.kind == ledger_kind && e.slot == slot),
+            _ => sub
+                .ledger
+                .iter()
+                .any(|e| e.kind == ledger_kind && (e.slot == slot || (staff_copy && matches!(e.slot, LedgerSlot::Owner | LedgerSlot::Sender)))),
         };
         if duplicate && !confirm_duplicate {
             return Err(failure(StatusCode::CONFLICT, "confirm_required"));
@@ -964,6 +1028,7 @@ pub(super) async fn invitations(State(s): State<AppState>, Path(id): Path<String
         match again? {
             DeliveryOutcome::Accepted => {}
             DeliveryOutcome::Failed => return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "mail_failed")),
+            DeliveryOutcome::Incomplete => return Err(failure(StatusCode::PAYLOAD_TOO_LARGE, "copy_incomplete")),
             DeliveryOutcome::Uncertain => return Err(failure(StatusCode::SERVICE_UNAVAILABLE, "mail_uncertain")),
         }
         let sub = a.store.submission(&id, &owner).map_err(store_error)?.unwrap_or(sub);
@@ -1020,6 +1085,7 @@ fn finish_resend(
         match outcome {
             DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
             DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+            DeliveryOutcome::Incomplete => crate::sign_drafts::LedgerOutcome::Incomplete,
             DeliveryOutcome::Uncertain => crate::sign_drafts::LedgerOutcome::Uncertain,
         },
     );
@@ -1035,29 +1101,30 @@ fn deliver_completed_copy(
 ) -> Result<DeliveryOutcome, Fault> {
     let mail = a.sign.mail_on().ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE, "firm_mail_unavailable"))?;
     let snapshot = sub.snapshot.as_ref().ok_or_else(invalid)?;
-    let (to_name, to_mailbox) = match slot {
-        crate::sign_drafts::LedgerSlot::Index(i) => match snapshot.signers.get(usize::from(i)) {
-            Some(s) => (s.name.as_str(), s.mailbox.as_str()),
-            None => return Err(invalid()),
-        },
-        crate::sign_drafts::LedgerSlot::Owner => (snapshot.owner_name.as_str(), snapshot.owner_mailbox.as_str()),
-        crate::sign_drafts::LedgerSlot::Sender => (snapshot.sender_name.as_str(), snapshot.sender_mailbox.as_str()),
-    };
+    let target = snapshot.copy_targets().into_iter().find(|target| target.slot == slot).ok_or_else(invalid)?;
     let records = record_store(a)?;
     let signed = records.read_artifact(id, firm_sign::ArtifactKind::Signed).map_err(record_error)?;
     let last_signed_at = records.read_meta(id).map_err(record_error)?.and_then(|meta| meta.last_signed_at());
+    // The firm's own people also get the signing record; a signer never does.
+    let read = |kind| records.read_artifact(id, kind).map_err(record_error);
+    let signing_record = match slot {
+        crate::sign_drafts::LedgerSlot::Index(_) => None,
+        _ => Some((read(firm_sign::ArtifactKind::Certificate)?, read(firm_sign::ArtifactKind::AuditLog)?)),
+    };
+    let signing_record = signing_record.as_ref().map(|(certificate, audit_log)| sign_mail::SigningRecord { certificate, audit_log });
     reserve_or_retry(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot)?;
     let outcome = sign_mail::send_completed_copy(
         mail,
         &sign_mail::CompletedCopy {
-            to_name,
-            to_mailbox,
-            reply_to_mailbox: &snapshot.owner_mailbox,
+            to_name: target.name,
+            to_mailbox: target.mailbox,
+            reply_to_mailbox: &snapshot.sender_mailbox,
             title: &snapshot.title,
             firm_name: &snapshot.firm_name,
             owner_name: &snapshot.owner_name,
             last_signed_at,
             signed_pdf_bytes: Some(&signed),
+            record: signing_record,
         },
     );
     finish_resend(a, id, owner, &sub.request_id, crate::sign_drafts::LedgerKind::CompletedCopy, slot, outcome);
@@ -1106,7 +1173,7 @@ fn deliver_slot(
         sub.ledger.iter().find(|e| e.kind == crate::sign_drafts::LedgerKind::Invitation && e.slot == crate::sign_drafts::LedgerSlot::Index(slot));
     let may_repeat = |outcome| match outcome {
         Some(crate::sign_drafts::LedgerOutcome::Accepted) => false,
-        Some(crate::sign_drafts::LedgerOutcome::Failed) => true,
+        Some(crate::sign_drafts::LedgerOutcome::Failed | crate::sign_drafts::LedgerOutcome::Incomplete) => true,
         Some(crate::sign_drafts::LedgerOutcome::Uncertain) | None => confirm_duplicate,
     };
     if existing.is_some_and(|entry| !may_repeat(entry.outcome)) {
@@ -1134,7 +1201,7 @@ fn deliver_slot(
     let outcome = sign_mail::send_invitation(mail, &a.identity.profile.display_name, &a.identity.profile.email, email, &link, subject, message);
     let finished = match outcome {
         DeliveryOutcome::Accepted => crate::sign_drafts::LedgerOutcome::Accepted,
-        DeliveryOutcome::Failed => crate::sign_drafts::LedgerOutcome::Failed,
+        DeliveryOutcome::Failed | DeliveryOutcome::Incomplete => crate::sign_drafts::LedgerOutcome::Failed,
         DeliveryOutcome::Uncertain => return,
     };
     let _ = a.store.finish_ledger_entry(
@@ -1282,8 +1349,10 @@ fn delete_filed(a: &Access, id: &str) -> Result<(), Fault> {
 fn outcome_response(outcome: Known) -> Response {
     match outcome {
         Known::Accepted => fixed(StatusCode::OK, serde_json::json!({"status": "send_accepted"})),
-        Known::Rejected("allowance_exhausted") => api_error(StatusCode::TOO_MANY_REQUESTS, "allowance_exhausted"),
-        Known::Rejected(code) => api_error(StatusCode::UNPROCESSABLE_ENTITY, code),
+        Known::Exhausted(resets_at) => {
+            fixed(StatusCode::TOO_MANY_REQUESTS, serde_json::json!({"error": "allowance_exhausted", "resets_at": resets_at}))
+        }
+        Known::Rejected(reason) => api_error(StatusCode::UNPROCESSABLE_ENTITY, reason.map_or("rejected", firm_sign::PdfRejection::code)),
         Known::NotSent(code) => api_error(StatusCode::SERVICE_UNAVAILABLE, code),
         Known::Unknown => api_error(StatusCode::CONFLICT, "outcome_unknown"),
     }
@@ -1341,6 +1410,7 @@ mod tests {
             revision: "r".into(),
             body_hash: [0; 32],
             status,
+            pdf_rejection: None,
             invitations: [None; 10],
             ledger: vec![LedgerEntry {
                 kind: LedgerKind::Invitation,
@@ -1351,6 +1421,8 @@ mod tests {
                 finished_at: None,
             }],
             closed_at: None,
+            confirm_pending: false,
+            confirm_failures: 0,
             snapshot: Some(SendSnapshot {
                 owner_name: "Owner".into(),
                 owner_mailbox: "owner@example.test".into(),
@@ -1375,6 +1447,7 @@ mod tests {
             fault: None,
             filing_failures: 0,
             copies_pending: false,
+            owner_notice_pending: false,
         }
     }
 

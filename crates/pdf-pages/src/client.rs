@@ -37,8 +37,17 @@ impl Worker {
     /// browser moves the memory of `bytes` to the worker, so give it a copy.
     pub async fn open(&self, bytes: Uint8Array, max_bytes: u32) -> Result<usize, RenderError> {
         let value = answer(self.functions()?.open_request(&bytes, max_bytes)).await?;
-        let page_count = number(&value, "page_count")?;
-        if page_count >= 1.0 && page_count <= f64::from(u32::MAX) { Ok(page_count as usize) } else { Err(RenderError::Backend) }
+        page_count(&value)
+    }
+
+    /// Sign must not pass a PDF with interactive form fields to a provider that can strip them.
+    pub async fn open_for_sign(&self, bytes: Uint8Array, max_bytes: u32) -> Result<usize, RenderError> {
+        let value = answer(self.functions()?.open_request(&bytes, max_bytes)).await?;
+        match Reflect::get(&value, &JsValue::from_str("has_interactive_form")).ok().and_then(|v| v.as_bool()) {
+            Some(false) => page_count(&value),
+            Some(true) => Err(RenderError::UnsupportedForm),
+            None => Err(RenderError::Unreadable),
+        }
     }
 
     /// Draws page `index`, from 0, at `width_px` device pixels.
@@ -73,6 +82,7 @@ async fn answer(request: Result<js_sys::Promise, JsValue>) -> Result<JsValue, Re
     }
     Err(match get("error").and_then(|error| error.as_string()).as_deref() {
         Some("Encrypted") => RenderError::Encrypted,
+        Some("UnsupportedForm") => RenderError::UnsupportedForm,
         Some("TooLarge") => RenderError::TooLarge,
         Some("NoPages") => RenderError::NoPages,
         Some("InvalidPage") => RenderError::InvalidPage,
@@ -81,6 +91,11 @@ async fn answer(request: Result<js_sys::Promise, JsValue>) -> Result<JsValue, Re
         Some("Backend") => RenderError::Backend,
         _ => RenderError::Unreadable,
     })
+}
+
+fn page_count(value: &JsValue) -> Result<usize, RenderError> {
+    let pages = number(value, "page_count")?;
+    if pages >= 1.0 && pages <= f64::from(u32::MAX) { Ok(pages as usize) } else { Err(RenderError::Backend) }
 }
 
 fn number(value: &JsValue, name: &str) -> Result<f64, RenderError> {

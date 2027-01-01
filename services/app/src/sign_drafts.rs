@@ -14,8 +14,9 @@
 //! - A summary of each draft stays in memory, so a list opens no PDF. The state
 //!   lock makes this process the only writer. `open` and each sweep rebuild it.
 //!
-//! Drafts are not part of the backup (operator decision, ADR 0017 consequences).
+//! Guided format 6 backups preserve these encrypted files with their key (ADR 0017).
 
+use crate::firm_sign::PdfRejection;
 use linchpin_sealed_store::{
     Cipher, StateLock, StoreError, acquire_state_lock, atomic_write, check_id, ensure_private_dir, load_or_create_key, new_id, read_capped,
     remove_leftovers, sync_dir,
@@ -168,6 +169,9 @@ pub struct Submission {
     pub revision: String,
     pub body_hash: [u8; 32],
     pub status: SubmissionStatus,
+    /// Only the two recognized PDF refusal reasons. Older records omit this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_rejection: Option<PdfRejection>,
     /// Legacy slot-indexed markers; read-only for old records, rebuilt from `ledger` on read.
     #[serde(default, skip_serializing)]
     pub invitations: [Option<InvitationStatus>; 10],
@@ -192,6 +196,15 @@ pub struct Submission {
     /// does not have it, so it never sends mail by itself.
     #[serde(default)]
     pub copies_pending: bool,
+    /// A terminal notice still needs its first delivery attempt.
+    #[serde(default)]
+    pub owner_notice_pending: bool,
+    /// Filed, and the Sign service has not yet accepted that it can delete its copy.
+    #[serde(default)]
+    pub confirm_pending: bool,
+    /// Confirmations in a row that found a saved file damaged or different from the service's.
+    #[serde(default)]
+    pub confirm_failures: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -201,19 +214,33 @@ pub enum PollFault {
     RecipientsMismatch,
     /// Signed, but the record could not be filed several times in a row.
     FilingFailed,
+    /// Signed, but the service erased the documents before this server had them all.
+    HostedErased,
+    /// Filed, but the saved signed file and the service's file differ several times in a row.
+    CopyDiffers,
 }
 
 /// One failed attempt can be a short outage; this many in a row is a fault.
 const FILING_FAILURES_SHOWN: u8 = 3;
 
 impl Submission {
+    fn needs_polling(&self) -> bool {
+        match self.status {
+            SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress => true,
+            SubmissionStatus::Completed => self.fault != Some(PollFault::HostedErased),
+            SubmissionStatus::Filed => self.copies_pending || self.confirm_pending,
+            SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled => self.owner_notice_pending,
+            _ => false,
+        }
+    }
+
     /// The people of a filed request whose completed copy is not confirmed, and will not be
     /// sent again by the background work. A copy with no result may have gone out.
     pub fn unsent_copies(&self) -> Vec<CopyTarget<'_>> {
         let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.status == SubmissionStatus::Filed) else { return Vec::new() };
         let unsent = |t: &CopyTarget<'_>| match self.completed_copy(t.slot).map(|e| e.outcome) {
             Some(Some(LedgerOutcome::Accepted)) => false,
-            Some(Some(LedgerOutcome::Failed | LedgerOutcome::Uncertain)) => true,
+            Some(Some(LedgerOutcome::Failed | LedgerOutcome::Uncertain | LedgerOutcome::Incomplete)) => true,
             Some(None) | None => !self.copies_pending,
         };
         snapshot.copy_targets().into_iter().filter(unsent).collect()
@@ -265,14 +292,15 @@ pub struct CopyTarget<'a> {
 }
 
 impl SendSnapshot {
-    /// Each signer, the owner, and the sender if their mailbox is not the owner's.
+    pub fn sender_copy_slot(&self) -> LedgerSlot {
+        if self.sender_mailbox.eq_ignore_ascii_case(&self.owner_mailbox) { LedgerSlot::Owner } else { LedgerSlot::Sender }
+    }
+
+    /// Each signer gets a copy, and the sender gets the staff record.
     pub fn copy_targets(&self) -> Vec<CopyTarget<'_>> {
         let target = |slot, name, mailbox| CopyTarget { slot, name, mailbox };
         let mut targets: Vec<_> = self.signers.iter().enumerate().map(|(i, s)| target(LedgerSlot::Index(i as u8), &s.name, &s.mailbox)).collect();
-        targets.push(target(LedgerSlot::Owner, &self.owner_name, &self.owner_mailbox));
-        if self.sender_mailbox != self.owner_mailbox {
-            targets.push(target(LedgerSlot::Sender, &self.sender_name, &self.sender_mailbox));
-        }
+        targets.push(target(self.sender_copy_slot(), &self.sender_name, &self.sender_mailbox));
         targets
     }
 }
@@ -346,6 +374,7 @@ pub enum LedgerOutcome {
     Accepted,
     Failed,
     Uncertain,
+    Incomplete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -381,7 +410,7 @@ pub enum SubmissionStatus {
 #[derive(Debug)]
 pub enum SubmissionOutcome {
     NotSent,
-    Rejected,
+    Rejected(Option<PdfRejection>),
     Accepted { request_id: String, body_hash: [u8; 32] },
 }
 
@@ -568,6 +597,7 @@ impl DraftStore {
             revision: draft.revision.clone(),
             body_hash: Sha256::digest(&*body).into(),
             status: SubmissionStatus::OutcomeUnknown,
+            pdf_rejection: None,
             invitations: [None; 10],
             ledger: Vec::new(),
             closed_at: None,
@@ -577,6 +607,9 @@ impl DraftStore {
             fault: None,
             filing_failures: 0,
             copies_pending: false,
+            owner_notice_pending: false,
+            confirm_pending: false,
+            confirm_failures: 0,
         };
         draft.submission = Some(submission.clone());
         draft.saved_at = (self.clock)();
@@ -603,7 +636,10 @@ impl DraftStore {
         }
         submission.status = match outcome {
             SubmissionOutcome::NotSent => SubmissionStatus::NotSent,
-            SubmissionOutcome::Rejected => SubmissionStatus::Rejected,
+            SubmissionOutcome::Rejected(reason) => {
+                submission.pdf_rejection = reason;
+                SubmissionStatus::Rejected
+            }
             SubmissionOutcome::Accepted { request_id, body_hash } => {
                 if submission.request_id != request_id || submission.body_hash != body_hash {
                     return Err(DraftError::SubmissionConflict);
@@ -675,6 +711,30 @@ impl DraftStore {
         self.poll_result(id, owner, request_id, |sub| sub.copies_pending = false)
     }
 
+    /// No confirmation is left to send: the service accepted it or the local record is gone.
+    pub fn finish_confirmation(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| {
+            sub.confirm_pending = false;
+            sub.confirm_failures = 0;
+            sub.fault = None;
+        })
+    }
+
+    /// A confirmation that could not be sent or was refused because the files do not agree.
+    pub fn record_confirmation_failure(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| {
+            sub.confirm_failures = sub.confirm_failures.saturating_add(1);
+            if sub.confirm_failures >= FILING_FAILURES_SHOWN {
+                sub.fault = Some(PollFault::CopyDiffers);
+            }
+        })
+    }
+
+    /// The service no longer has the documents, so no later check can file them.
+    pub fn record_hosted_erased(&self, id: &str, owner: &str, request_id: &str) -> Result<(), DraftError> {
+        self.poll_result(id, owner, request_id, |sub| sub.fault = Some(PollFault::HostedErased))
+    }
+
     fn poll_result(&self, id: &str, owner: &str, request_id: &str, f: impl FnOnce(&mut Submission)) -> Result<(), DraftError> {
         check_id(id)?;
         validate_principal(owner)?;
@@ -695,6 +755,9 @@ impl DraftStore {
                 return Err(DraftError::SubmissionConflict);
             }
             sub.ledger.push(LedgerEntry { kind, slot, reserved_at: now, attempts: 1, outcome: None, finished_at: None });
+            if kind == LedgerKind::OwnerNotice {
+                sub.owner_notice_pending = false;
+            }
             Ok(())
         })
     }
@@ -809,16 +872,9 @@ impl DraftStore {
     }
 
     /// IDs with background work: OutcomeUnknown, Accepted, InProgress, Completed, or Filed
-    /// with completed copies still to send.
+    /// with completed copies still to send or a filing still to confirm.
     pub fn active_submissions(&self) -> Result<Vec<String>, DraftError> {
-        let active = |d: &&DraftSummary| {
-            d.submission.as_ref().is_some_and(|s| match s.status {
-                SubmissionStatus::OutcomeUnknown | SubmissionStatus::Accepted | SubmissionStatus::InProgress | SubmissionStatus::Completed => true,
-                SubmissionStatus::Filed => s.copies_pending,
-                _ => false,
-            })
-        };
-        Ok(self.index().values().filter(active).filter(|d| !self.is_past(d.saved_at)).map(|d| d.id.clone()).collect())
+        Ok(self.index().values().filter(|d| d.submission.as_ref().is_some_and(Submission::needs_polling)).map(|d| d.id.clone()).collect())
     }
 
     fn transition(
@@ -843,9 +899,11 @@ impl DraftStore {
             submission.fault = None;
             submission.filing_failures = 0;
             submission.copies_pending = true;
+            submission.confirm_pending = true;
         }
         if closed {
             submission.closed_at = Some((self.clock)());
+            submission.owner_notice_pending = true;
         }
         draft.saved_at = (self.clock)();
         self.write(&draft)
@@ -890,7 +948,12 @@ impl DraftStore {
 
     /// Lists live drafts whose owner is in `owners`, by ID. Reads no file.
     pub fn list(&self, owners: &[&str]) -> Result<Vec<DraftSummary>, DraftError> {
-        Ok(self.index().values().filter(|d| owners.contains(&d.owner.as_str()) && !self.is_past(d.saved_at)).cloned().collect())
+        Ok(self
+            .index()
+            .values()
+            .filter(|d| owners.contains(&d.owner.as_str()) && !self.is_past(d.saved_at, d.submission.as_ref()))
+            .cloned()
+            .collect())
     }
 
     /// Deletes an editable draft; pending and accepted submissions are retained.
@@ -970,11 +1033,11 @@ impl DraftStore {
     }
 
     fn is_expired(&self, d: &Draft) -> bool {
-        self.is_past(d.saved_at)
+        self.is_past(d.saved_at, d.submission.as_ref())
     }
 
-    fn is_past(&self, saved_at: chrono::DateTime<chrono::Utc>) -> bool {
-        (self.clock)().timestamp() - saved_at.timestamp() >= RETENTION_SECS
+    fn is_past(&self, saved_at: chrono::DateTime<chrono::Utc>, submission: Option<&Submission>) -> bool {
+        !submission.is_some_and(Submission::needs_polling) && (self.clock)().timestamp() - saved_at.timestamp() >= RETENTION_SECS
     }
 
     fn index(&self) -> MutexGuard<'_, BTreeMap<String, DraftSummary>> {
@@ -1087,7 +1150,7 @@ fn should_sweep(draft: &Draft, now: i64) -> bool {
         Some(s) => match s.status {
             SubmissionStatus::NotSent | SubmissionStatus::Rejected => now - draft.saved_at.timestamp() >= RETENTION_SECS,
             SubmissionStatus::Declined | SubmissionStatus::Expired | SubmissionStatus::Cancelled => {
-                s.closed_at.is_some_and(|c| now - c.timestamp() >= RETENTION_SECS)
+                !s.owner_notice_pending && s.closed_at.is_some_and(|c| now - c.timestamp() >= RETENTION_SECS)
             }
             SubmissionStatus::OutcomeUnknown
             | SubmissionStatus::Accepted
@@ -1129,7 +1192,7 @@ fn migrate_ledger(sub: &mut Submission) {
             sub.invitations[usize::from(i)] = Some(match e.outcome {
                 None => InvitationStatus::Uncertain,
                 Some(LedgerOutcome::Accepted) => InvitationStatus::Accepted,
-                Some(LedgerOutcome::Failed) => InvitationStatus::Failed,
+                Some(LedgerOutcome::Failed | LedgerOutcome::Incomplete) => InvitationStatus::Failed,
                 Some(LedgerOutcome::Uncertain) => InvitationStatus::Uncertain,
             });
         }
@@ -1203,6 +1266,7 @@ mod tests {
                 revision: "r".into(),
                 body_hash: [0; 32],
                 status,
+                pdf_rejection: None,
                 invitations: [None; 10],
                 ledger: Vec::new(),
                 closed_at,
@@ -1212,6 +1276,9 @@ mod tests {
                 fault: None,
                 filing_failures: 0,
                 copies_pending: false,
+                owner_notice_pending: false,
+                confirm_pending: false,
+                confirm_failures: 0,
             }),
             package: serde_json::json!({}),
             pdf: Zeroizing::new(Vec::new()),
@@ -1275,17 +1342,24 @@ mod tests {
         assert_eq!(sub.invitations[1], Some(InvitationStatus::Accepted));
     }
     #[test]
-    fn sweep_keeps_outcome_unknown_past_30_days_on_disk() {
+    fn reopened_store_keeps_outstanding_requests_past_the_draft_limit() {
         let dir = std::env::temp_dir().join(format!("linchpin-sweep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         set_now(1_800_000_000);
         let store = DraftStore::open_with_clock(&dir, now).unwrap();
         let d =
             store.create("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", b"%PDF".to_vec(), serde_json::json!({})).unwrap();
-        store.start_submission(&d.id, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &d.revision, |_, _| Ok(vec![])).unwrap();
+        let editable = store.create(&d.owner, &d.owner, b"%PDF".to_vec(), serde_json::json!({})).unwrap();
+        let started = store.start_submission(&d.id, &d.owner, &d.revision, |_, _| Ok(vec![])).unwrap();
+        drop(store);
         set_now(1_800_000_000 + 31 * 24 * 3600);
-        assert_eq!(store.sweep_expired().unwrap(), 0);
-        assert!(dir.join("drafts").join(format!("{}.bin", d.id)).exists());
+        let store = DraftStore::open_with_clock(&dir, now).unwrap();
+        assert!(matches!(store.read(&editable.id), Err(DraftError::NotFound)));
+        assert_eq!(store.active_submissions().unwrap(), vec![d.id.clone()]);
+        let visible = store.list(&[&d.owner]).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, d.id);
+        assert_eq!(store.submission(&d.id, &d.owner).unwrap().unwrap().request_id, started.submission.request_id);
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

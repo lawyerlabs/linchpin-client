@@ -31,7 +31,7 @@ impl MemberInvitation {
 
     /// Sends one message, with replies to the administrator. `false`: the mail server did not take it, or did not answer.
     pub fn send(&self, transport: &dyn MailTransport) -> bool {
-        deliver_plain(transport, &self.email, &self.administrator_email, SUBJECT, &self.text(), None) == DeliveryOutcome::Accepted
+        deliver_plain(transport, &self.email, &self.administrator_email, SUBJECT, &self.text(), &[]) == DeliveryOutcome::Accepted
     }
 }
 

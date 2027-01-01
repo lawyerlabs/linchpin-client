@@ -334,7 +334,7 @@ Launch is operated by hand. These decisions need no new code.
   - **Warning:** `bundle revoke` revokes the whole grant, not only the
     refunded year. With the firm credential check (`/v1/firm/check`, #327),
     a revoked grant is refused on the next call, so the firm falls back to
-    Free at once on online services, and Sign returns to 5 sends per month.
+    Free at once on online services, and Sign returns to 10 sends per month.
     If the refunded purchase was an early renewal (N+1), revoking also takes
     the year the firm already paid for.
   - After redemption of a renewal: refund only; do not run `bundle revoke`.

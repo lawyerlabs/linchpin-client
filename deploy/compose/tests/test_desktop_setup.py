@@ -1,3 +1,4 @@
+import hashlib
 import http.server
 import importlib.util
 import ipaddress
@@ -119,15 +120,15 @@ class DesktopNetworkTests(unittest.TestCase):
         app_gate = compose.split("\n  app-gate:", 1)[1].split("    entrypoint:", 1)[0]
         addresses = dict(re.findall(r"([A-Z]+_ADDRESS): \$\{SHARE_NETWORK:[^}]+\}\.([0-9]+)", app_gate))
         self.assertEqual(addresses, {"LINCHPIN_ADDRESS": "50", "FINANCE_ADDRESS": "51",
-                                     "ASSISTANT_ADDRESS": "53", "TIME_ADDRESS": "55"})
+                                     "ASSISTANT_ADDRESS": "53", "TIME_ADDRESS": "55", "DRAFT_ADDRESS": "56"})
         self.assertIn("subnet: ${SHARE_NETWORK:-10.197.7}.48/28", compose)
         self.assertIn("com.docker.network.bridge.gateway_mode_ipv4: isolated", compose)
         for name in addresses:
             self.assertIn(f"s/{name}/$${name}/", compose)
-        for name, port in (("FINANCE", 8786), ("ASSISTANT", 8788), ("TIME", 8790)):
+        for name, port in (("FINANCE", 8786), ("ASSISTANT", 8788), ("TIME", 8790), ("DRAFT", 8785)):
             self.assertIn(f"listen 127.0.0.2:{port}; proxy_pass {name}_ADDRESS:{port};", gate)
         for port in (8443, 8784):
-            self.assertIn(f"listen LINCHPIN_ADDRESS:{port}; allow FINANCE_ADDRESS; allow TIME_ADDRESS; deny all;", gate)
+            self.assertIn(f"listen LINCHPIN_ADDRESS:{port}; allow FINANCE_ADDRESS; allow TIME_ADDRESS; allow DRAFT_ADDRESS; deny all;", gate)
 
 
 class PrepareTlsGuardTests(unittest.TestCase):
@@ -447,7 +448,7 @@ class ShareAndSignTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        for name in ("AUTH", "MAIL", "APP", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "APPS"):
+        for name in ("AUTH", "MAIL", "APP", "APP_STATE", "SETUP", "SHARE", "SHARE_STATE", "PLUGINS", "PLUGINS_STATE", "DRAFT", "DRAFT_STATE", "APPS"):
             directory = Path(self._tmp.name) / name
             directory.mkdir()
             self.patch(name, directory)
@@ -480,9 +481,9 @@ class ShareAndSignTests(unittest.TestCase):
     def app(self):
         return json.loads(self.app_config.read_text())
 
-    def sign(self, **environment):
+    def sign(self, share=True, **environment):
         with mock.patch.dict(desktop_setup.os.environ, environment), mock.patch("builtins.print") as shown:
-            desktop_setup.configure_hosted()
+            desktop_setup.configure_hosted(sign=share)
         return str(shown.mock_calls)
 
     def plugins(self, **environment):
@@ -645,20 +646,42 @@ class ShareAndSignTests(unittest.TestCase):
         path.write_text(json.dumps({key: value for key, value in wanted.items() if key != "finance"}))
         self.assertEqual(self.plugins(), wanted)
 
-    def test_setup_installs_the_draft_package_of_the_image(self):
-        shipped, installed = (Path(self._tmp.name) / name for name in ("shipped", "installed"))
-        shipped.mkdir()
-        installed.mkdir()
-        self.patch("SHIPPED_PACKAGE", shipped)
-        self.patch("DRAFT_PACKAGE", installed)
-        (installed / "manifest.json").write_text("by hand")
-        self.plugins()
-        self.assertEqual((installed / "manifest.json").read_text(), "by hand")
-        for name in ("manifest.json", "manifest.sig"):
-            (shipped / name).write_text(f"new {name}")
-        self.plugins()
-        self.assertEqual({path.name: path.read_text() for path in installed.iterdir()},
-                         {"manifest.json": "new manifest.json", "manifest.sig": "new manifest.sig"})
+    def test_setup_uses_only_installer_manifests_for_draft(self):
+        config = self.plugins()
+        self.assertEqual(config["draft"]["manifest_file"], "/instance/app-packages/draft/manifest.json")
+        self.assertEqual(config["draft"]["signature_file"], "/instance/app-packages/draft/manifest.sig")
+        config["draft"]["manifest_file"] = "/instance/draft-package/manifest.json"
+        (desktop_setup.PLUGINS / "plugins.json").write_text(json.dumps(config))
+        self.assertEqual(self.plugins()["draft"]["manifest_file"], "/instance/app-packages/draft/manifest.json")
+
+    def test_draft_migration_keeps_credentials_and_refuses_incomplete_or_busy_state(self):
+        import fcntl
+        config = self.plugins()
+        config["draft"].update(manifest_file="/instance/draft-package/manifest.json",
+                               signature_file="/instance/draft-package/manifest.sig")
+        path = desktop_setup.PLUGINS / "plugins.json"
+        path.write_text(json.dumps(config))
+        state = desktop_setup.DRAFT_STATE
+        desktop_setup.check_draft_transition()
+        for name in ("drafts", "contents", "proceedings", "audit", "state"):
+            (state / name).mkdir()
+        (state / "lock").touch()
+        with self.assertRaises(SystemExit):
+            desktop_setup.check_draft_transition()
+        (state / "key").write_bytes(b"z" * 32)
+        (state / "key").chmod(0o600)
+        with (state / "lock").open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(SystemExit, "Stop"):
+                desktop_setup.check_draft_transition()
+        self.assertEqual(json.loads(path.read_text()), config)
+        before = {f.name: f.read_bytes() for f in desktop_setup.DRAFT.iterdir()}
+        desktop_setup.check_draft_transition()
+        first = self.plugins()
+        desktop_setup.check_draft_transition()
+        self.assertEqual(first, self.plugins())
+        self.assertEqual(before, {f.name: f.read_bytes() for f in desktop_setup.DRAFT.iterdir()})
+        self.assertEqual((state / "key").read_bytes(), b"z" * 32)
 
     def test_the_vault_key_is_apart_from_the_plugin_data(self):
         self.assertTrue(self.plugins()["vault_key_file"].startswith("/instance/vault-key/"))
@@ -748,7 +771,8 @@ class ShareAndSignTests(unittest.TestCase):
     def test_plugins_need_only_the_licensing_address(self):
         self.plugins()
         key = "A" * 43 + "="
-        self.sign(LINCHPIN_LICENCE_ORIGIN="https://licence.example.invalid", LINCHPIN_CATALOGUE_KEYS=f"c1:{key}")
+        self.sign(share=False, LINCHPIN_LICENCE_ORIGIN="https://licence.example.invalid", LINCHPIN_CATALOGUE_KEYS=f"c1:{key}")
+        self.enrol.assert_called_once()
         self.assertEqual(self.app()["licence"]["deployment_id"], desktop_setup.identifiers()["deployment_id"])
         self.assertEqual(self.app()["plugins"]["catalogue"],
                          {"url": "https://licence.example.invalid/v1/plugins/catalogue", "keys": {"c1": key}})
@@ -846,13 +870,39 @@ class ShareAndSignTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             desktop_setup.configure_share("other.example.ts.net")
 
-    def test_sign_stays_off_without_both_hosted_addresses(self):
+    def required(self):
+        return (desktop_setup.APP_STATE / "sign-registration-required").is_file()
+
+    def test_a_setup_with_no_addresses_prepares_sign_and_sends_nothing(self):
         desktop_setup.configure_share(self.HOST)
+        shown = self.sign()
+        self.sign()
+        self.enrol.assert_not_called()
+        app = self.app()
+        self.assertEqual(app["sign"]["firm_origin"], desktop_setup.SIGN_ORIGIN)
+        self.assertEqual(app["licence"]["origin"], "https://licensing.linchpinpractice.com")
+        self.assertTrue(self.required())
+        self.assertIn("Admin > Signing", shown)
+        self.assertNotIn(app["licence"]["deployment_id"], shown)
+
+    def test_without_the_share_device_sign_stays_off(self):
         before = self.app()
-        self.assertIn("Sign is not set up", self.sign())
-        with self.assertRaises(SystemExit):
-            self.sign(LINCHPIN_SIGN_ORIGIN="https://sign.example.invalid")
+        with mock.patch("builtins.print") as shown:
+            desktop_setup.configure_hosted(sign=False)
+        self.assertIn("Sign is not set up", str(shown.mock_calls))
         self.assertEqual(self.app(), before)
+
+    def test_saved_addresses_stay_and_an_operators_firm_needs_no_registration(self):
+        desktop_setup.configure_share(self.HOST)
+        app = self.app()
+        app["sign"] = {**app["sign"], "firm_origin": "https://sign.example.invalid"}
+        app["licence"] = {"origin": "https://licensing.lawyerxlabs.com"}
+        self.app_config.write_text(json.dumps(app))
+        self.sign()
+        self.assertEqual(self.app()["sign"]["firm_origin"], "https://sign.example.invalid")
+        self.assertEqual(self.app()["licence"]["origin"], "https://licensing.lawyerxlabs.com")
+        self.assertFalse(self.required())
+        self.enrol.assert_not_called()
 
     def test_sign_stays_off_when_enrolment_fails(self):
         desktop_setup.configure_share(self.HOST)
@@ -875,7 +925,7 @@ class ShareAndSignTests(unittest.TestCase):
     def test_sign_uses_one_enrolled_secret_and_takes_mail_later(self):
         desktop_setup.configure_share(self.HOST)
         shown = self.sign(**self.HOSTED)
-        self.assertIn(self.app()["licence"]["deployment_id"], shown)
+        self.assertTrue(self.required())
         self.assertNotIn(self.enrol.call_args.args[2], shown)
         self.assertIn("cannot send invitations", shown)
         self.mail({"smtp": {"host": "smtp.example.invalid"}})
@@ -996,7 +1046,7 @@ class StepTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        for name in ("AUTH", "MAIL", "APP"):
+        for name in ("AUTH", "MAIL", "APP", "PLUGINS", "DRAFT_STATE"):
             folder = Path(directory.name) / name
             folder.mkdir()
             patch = mock.patch.object(desktop_setup, name, folder)
@@ -1006,7 +1056,8 @@ class StepTests(unittest.TestCase):
     def run_guide(self, *devices):
         shown = []
         with mock.patch.multiple(desktop_setup, confirm_new=mock.DEFAULT, configure=mock.DEFAULT, configure_plugins=mock.DEFAULT,
-                                 configure_share=mock.DEFAULT, configure_hosted=mock.DEFAULT) as work, \
+                                 configure_share=mock.DEFAULT, configure_hosted=mock.DEFAULT,
+                                 configure_capture=mock.DEFAULT, fetch_model=mock.DEFAULT) as work, \
              mock.patch.object(desktop_setup, "wait_for_tailnet", side_effect=devices), \
              mock.patch("builtins.input", side_effect=lambda question: "" if "[y/N]" in question else "synthetic"), \
              mock.patch("builtins.print", side_effect=lambda text="", **_: shown.extend(str(text).splitlines())), \
@@ -1032,6 +1083,142 @@ class StepTests(unittest.TestCase):
         shown, _ = self.run_guide("node.example.ts.net", self.HOST)
         self.assertNotIn("Step ", "\n".join(shown))
         self.assertNotIn("dministrator", "\n".join(shown))
+
+
+class ModelServer(http.server.BaseHTTPRequestHandler):
+    """A local server in place of Hugging Face, with small synthetic files."""
+
+    def do_GET(self):
+        server = self.server
+        name = self.path.rsplit("/", 1)[1]
+        start = int(self.headers.get("Range", "bytes=0-")[6:-1])
+        server.requests.append((name, start))
+        body = server.files[name][start:]
+        self.send_response(206 if start else 200)
+        if start:
+            self.send_header("Content-Range", f"bytes {start}-{len(server.files[name]) - 1}/{len(server.files[name])}")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if server.cuts.get(name):
+            server.cuts[name] -= 1
+            body = body[:len(body) // 2]
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+class CaptureTests(unittest.TestCase):
+    FILES = {"config.json": b"synthetic config", "tokenizer.json": b"synthetic tokens " * 50,
+             "model.safetensors": bytes(range(256)) * 400}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        app = Path(directory.name)
+        self.settings = app / "app.json"
+        self.settings.write_text(json.dumps({"listen": "x"}))
+        self.folder = app / "models" / "whisper-tiny"
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ModelServer)
+        self.server.files, self.server.requests, self.server.cuts = dict(self.FILES), [], {}
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        pins = {name: (len(body), hashlib.sha256(body).hexdigest()) for name, body in self.FILES.items()}
+        self.enterContext(mock.patch.multiple(desktop_setup, APP=app, MODEL_FILES=pins, DISK_MARGIN=0,
+                                              MODEL_ORIGIN=f"http://127.0.0.1:{self.server.server_port}"))
+        self.enterContext(mock.patch.object(desktop_setup.time, "sleep"))
+        # No proxy of this computer takes the requests to the local server.
+        self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
+
+    def run_capture(self):
+        with mock.patch("builtins.print") as shown:
+            if desktop_setup.configure_capture():
+                desktop_setup.fetch_model()
+        return str(shown.mock_calls)
+
+    def installed(self):
+        return {path.name: path.read_bytes() for path in self.folder.iterdir()} if self.folder.is_dir() else {}
+
+    def test_a_fresh_setup_turns_record_on_and_a_second_run_downloads_nothing(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        self.assertIn("ready", self.run_capture())
+        self.assertEqual(self.installed(), self.FILES)
+        written = json.loads(self.settings.read_text())
+        self.assertEqual(written, {"listen": "x", "capture": desktop_setup.CAPTURE})
+        self.assertTrue(all(path.stat().st_mode & 0o400 for path in (self.settings, *self.folder.iterdir())))
+        self.server.requests.clear()
+        self.run_capture()
+        self.assertEqual(self.server.requests, [])
+
+    def test_a_second_run_repairs_only_the_damaged_and_absent_files(self):
+        self.run_capture()
+        (self.folder / "config.json").unlink()
+        (self.folder / "model.safetensors").write_bytes(b"x" * len(self.FILES["model.safetensors"]))
+        self.server.requests.clear()
+        self.run_capture()
+        self.assertEqual(self.installed(), self.FILES)
+        self.assertEqual({name for name, _ in self.server.requests}, {"config.json", "model.safetensors"})
+
+    def test_an_interrupted_download_continues_where_it_stopped(self):
+        self.server.cuts = {"model.safetensors": 1}
+        self.run_capture()
+        self.assertEqual(self.installed(), self.FILES)
+        first, second = [start for name, start in self.server.requests if name == "model.safetensors"]
+        self.assertGreater(second, first)
+
+    def test_a_partial_file_stays_for_the_next_run(self):
+        self.server.cuts = {"model.safetensors": 10}
+        self.assertIn("docker compose run --rm init", self.run_capture())
+        self.assertNotIn("model.safetensors", self.installed())
+        kept = len(self.installed()["model.safetensors.part"])
+        self.server.cuts, self.server.requests = {}, []
+        self.run_capture()
+        self.assertEqual((self.server.requests, self.installed()), ([("model.safetensors", kept)], self.FILES))
+
+    def test_a_wrong_file_is_never_installed(self):
+        self.server.files["model.safetensors"] = b"x" * len(self.FILES["model.safetensors"])
+        shown = self.run_capture()
+        self.assertIn("not the expected one", shown)
+        self.assertEqual(set(self.installed()), {"config.json", "tokenizer.json"})
+        self.assertEqual(len([name for name, _ in self.server.requests if name == "model.safetensors"]), desktop_setup.ATTEMPTS)
+
+    def test_low_disk_downloads_nothing_and_setup_continues(self):
+        with mock.patch.object(desktop_setup.shutil, "disk_usage", return_value=mock.Mock(free=10)):
+            self.assertIn("too little free space", self.run_capture())
+        self.assertEqual(self.server.requests, [])
+        self.assertIn("capture", json.loads(self.settings.read_text()))
+
+    def test_offline_setup_continues_and_takes_files_put_in_place_by_hand(self):
+        with mock.patch.object(desktop_setup, "MODEL_ORIGIN", "http://127.0.0.1:1"):
+            self.assertIn("no connection", self.run_capture())
+            self.assertIn("capture", json.loads(self.settings.read_text()))
+            for name, body in self.FILES.items():
+                (self.folder / name).write_bytes(body)
+            self.assertIn("ready", self.run_capture())
+
+    def test_a_folder_that_setup_cannot_use_or_a_stop_by_the_person_does_not_stop_setup(self):
+        self.folder.parent.write_text("not a folder")
+        self.assertIn("could not use the model folder", self.run_capture())
+        with mock.patch.object(desktop_setup, "download_model", side_effect=KeyboardInterrupt):
+            self.assertIn("You stopped the download", self.run_capture())
+
+    def test_a_setting_of_the_administrator_stays(self):
+        for chosen in (None, {"data_dir": "/d", "model_dir": "/m"}):
+            self.settings.write_text(json.dumps({"capture": chosen}))
+            self.run_capture()
+            self.assertEqual(json.loads(self.settings.read_text()), {"capture": chosen})
+        self.assertEqual(self.server.requests, [])
+        # Other data folder, our model folder: setup still repairs the model.
+        chosen = {**desktop_setup.CAPTURE, "data_dir": "/d"}
+        self.settings.write_text(json.dumps({"capture": chosen}))
+        self.run_capture()
+        self.assertEqual((json.loads(self.settings.read_text()), self.installed()), ({"capture": chosen}, self.FILES))
+
+    def test_the_download_can_be_off(self):
+        with mock.patch.dict(os.environ, {"LINCHPIN_MODEL_DOWNLOAD": "off"}):
+            self.assertIn("download is off", self.run_capture())
+        self.assertEqual(self.server.requests, [])
 
 
 class StartHereTests(unittest.TestCase):
