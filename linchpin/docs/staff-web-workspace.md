@@ -52,14 +52,13 @@ each item.
 - Sign Tools includes field placement and assignment. Share has no Tools panel
   until it has content for one. An app without Tools content shows no Tools
   panel.
-- Review is a step in the centre, not a Tools tab. The user starts it
-  explicitly for the current draft. The centre shows exactly what will be sent
-  or shared, and the panels stay visible and read-only. When available, the
-  final send or publish action is in the centre header. Changing what will be
-  sent or shared invalidates the prior review. Exception: when staff read a
-  conversation and write a reply in a side panel, Send stays in the panel with
-  the reply and the centre header has no main action. The reply needs the same
-  review.
+- Review is a step, not a Tools tab. The user starts it explicitly for the
+  current draft. One area shows exactly what will be sent or shared, and it is
+  read-only. When available, the final send or publish action is in the header
+  of that area. In Sign and Share, the area is the centre, and the panels stay
+  visible and read-only. For a reply to an open message, the area is the side
+  panel that has the reply. Changing what will be sent or shared invalidates
+  the prior review.
 - **Ask Assistant** is the last Tools tab in each app that supports it. Do not
   show the tab before it works. Draft is the one exception (operator decision,
   2026-12-26): its tab says that Ask Assistant is not available yet. Once enabled, switching apps, tabs or panels

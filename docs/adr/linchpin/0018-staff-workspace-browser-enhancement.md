@@ -38,15 +38,16 @@ shell for these specific tasks only. Task 4 is the one exception to
    work. A missing connection does not count as permission to reopen it. Use
    only the existing product WASM boot paths; do not embed or execute scripts
    sourced from a fetched workspace. Sign's service-owned recovery is unchanged.
-4. Load the pinned rich-text editor script from `linchpin-editor`, only on a
-   staff page that shows that editor. The script is built from exact package
-   versions, has its licences beside it, and is served from the same origin.
-   The server cleans each submission again. Without the script, the page shows
-   a plain text box that can still be saved.
+4. Load the pinned rich-text editor script from `linchpin-editor`, only in the
+   app that sends email replies, and only on a page that shows the editor. The
+   script is built from exact package versions, has its licences beside it, and
+   is served from the same origin. The server cleans each submission again.
+   Without the script, the page shows a plain text box that can still be saved.
 
-Task 4 does not allow a second editor, another package, a script from another
-origin, or a change to `script-src 'self'` or `style-src 'self'`. A new version
-of the script needs its own reviewed pull request.
+No other app can use task 4 until this record names it. Task 4 does not allow a
+second editor, another package, a script from another origin, or a change to
+`script-src 'self'` or `style-src 'self'`. A new version of the script needs its
+own reviewed pull request.
 
 This does not allow browser implementation of Auth, product admission, Share
 cryptography, Sign preparation or dispatch, licensing, durable drafts, or
@@ -54,8 +55,9 @@ change to the product review boundary. These stay in Rust services and modules.
 Do not persist sensitive files, keys, notes, identity, or protected pages in
 browser storage or service-worker caches. Do not promise reload or restart
 recovery for Share. Do not relax script, connection, framing, or navigation
-restrictions to support these enhancements, or extend the exception to other
-apps or general client-side frameworks.
+restrictions to support these enhancements. Except for the app that task 4
+names, do not extend the exception to other apps. Do not extend it to general
+client-side frameworks.
 
 ## Alternatives and consequences
 
@@ -70,5 +72,6 @@ apps or general client-side frameworks.
   independent Sign/Share review and recovery. Use the Windows and screen-reader
   tracks for platform evidence; this amendment is not release qualification.
 - **Pinned editor script (2027-01-01):** staff can write formatted text with a
-  maintained editor. The cost is about 640 KB of script, before compression, on
+  maintained editor. The script has a build step in `linchpin-libs`, which is
+  an exception to ADR 0014 Decision 5. The cost is about 640 KB of script, before compression, on
   the pages that show it, and its packages must be kept current.
