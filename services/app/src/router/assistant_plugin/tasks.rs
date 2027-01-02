@@ -122,6 +122,10 @@ impl Thread {
         if previous.allowed_task() && previous.pin.is_some() && (!previous.turns.is_empty() || previous.pending.is_some() || previous.draft.is_some())
         {
             self.parked.push(previous);
+        } else if self.draft.is_none() && self.pending.is_none() {
+            // The chat that the person leaves is gone. Its unsent question stays.
+            self.draft = previous.draft;
+            self.source = self.source.take().or(previous.source.filter(|_| previous.context.is_none()));
         }
         Ok(())
     }

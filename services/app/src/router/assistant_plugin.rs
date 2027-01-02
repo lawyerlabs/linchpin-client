@@ -615,11 +615,11 @@ async fn turn(
         Some("send") | None => {}
         Some(_) => return Err(StatusCode::BAD_REQUEST),
     }
+    thread.check_matter(gateway, headers, staff).await?;
+    thread.check_context(state, headers, staff).await?;
     if thread.closed {
         return Ok(CHAT_CLOSED);
     }
-    thread.check_matter(gateway, headers, staff).await?;
-    thread.check_context(state, headers, staff).await?;
     let question = Question { source: form.source, question: form.question.trim().to_owned() };
     let valid_source = if thread.context.is_some() { question.source == context::SOURCE } else { sources().any(|(id, _)| id == question.source) };
     if !valid_source {
@@ -798,14 +798,15 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
          <input type=\"hidden\" name=\"revision\" value=\"{}\">",
         thread.id, thread.request, thread.revision
     );
-    let controls = if !thread.allowed_task() {
-        String::new()
-    } else if thread.closed {
+    // A closed chat sends nothing, so the way to the next chat stays when its task is not available.
+    let controls = if thread.closed {
         let question = html_escape(thread.draft.as_deref().unwrap_or(""));
         format!(
             "<p>This question was not answered. It goes with you to the new chat.</p><blockquote>{question}</blockquote>\
              <input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"
         )
+    } else if !thread.allowed_task() {
+        String::new()
     } else if thread.turns.len() == MAX_TURNS {
         format!(
             "<p>This temporary chat is full.</p><input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"

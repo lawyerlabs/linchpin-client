@@ -765,6 +765,10 @@ struct RetryTestEnv {
 }
 
 async fn retry_test_env() -> RetryTestEnv {
+    retry_test_env_with(|_| {}).await
+}
+
+async fn retry_test_env_with(change: impl FnOnce(&mut AppState)) -> RetryTestEnv {
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -786,6 +790,7 @@ async fn retry_test_env() -> RetryTestEnv {
         staff: Some(Arc::new(plugins::Exchange)),
         forward: Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true))),
     }));
+    change(&mut state);
     let app = routes_with_assistant_gateway(state, false, Some(gateway));
     let origin = format!("https://{HOST}");
     RetryTestEnv { listener, bearer, _secret: secret, app, origin, calls }
@@ -965,6 +970,93 @@ async fn retry_409_closes_the_chat_and_takes_the_question_to_a_new_one() {
     assert!(fresh.contains(">Continue?</textarea>") && fresh.contains(">Send<"), "{fresh}");
     assert!(fresh.contains(r#"<option value="agreement-v1-p2" selected>"#), "{fresh}");
     assert_ne!(field(&fresh, "thread"), field(&again, "thread"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+/// The task of a closed chat can end. The question still goes to the next chat and the next task.
+#[tokio::test]
+async fn a_closed_chat_keeps_its_question_when_its_task_ends() {
+    let RetryTestEnv { listener, app, origin, calls, _secret, .. } = retry_test_env().await;
+    let ended = Arc::new(AtomicBool::new(false));
+    let (turn_ended, log) = (ended.clone(), calls.clone());
+    let backend = Router::new()
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/v1/personal-ai",
+            post(move || {
+                let (tasks, revision) = if ended.load(Ordering::SeqCst) { (vec!["writer"], "c") } else { (vec!["general", "writer"], "b") };
+                let choice = |task| {
+                    json!({"task": task, "model": "a".repeat(64), "label": "model-b", "provider": "Firm Shared",
+                           "local": false, "default": true, "available": true})
+                };
+                let choices: Vec<Value> = tasks.into_iter().map(choice).collect();
+                let tasks = json!({"revision": revision.repeat(64), "choices": choices});
+                async move { Json(json!({"endpoints": [], "openrouter_models": [], "active": null, "profiles": [], "tasks": tasks})) }
+            }),
+        )
+        .route(
+            "/v1/turn",
+            post(move |Json(turn): Json<Value>| {
+                log.lock().unwrap().push(turn);
+                turn_ended.store(true, Ordering::SeqCst);
+                async { (StatusCode::CONFLICT, Json(json!({}))) }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("Task and model") && page.contains(">Send<"), "{page}");
+    let (status, _) = ask(&app, PANEL, &submit(&page, "agreement-v1-p2", "Continue?", "send"), &origin).await;
+    assert_eq!(status, 200);
+    let (_, closed) = ask(&app, PANEL, "", &origin).await;
+    assert!(closed.contains("<blockquote>Continue?</blockquote>") && closed.contains("Start new chat") && !closed.contains(">Send<"), "{closed}");
+    let (status, fresh) = ask(&app, PANEL, &submit(&closed, "", "", "clear"), &origin).await;
+    assert_eq!(status, 200, "{fresh}");
+    assert!(!fresh.contains(">Send<"), "{fresh}");
+    let (status, writer) = ask(&app, PANEL, &format!("{}&choice=0", submit(&fresh, "", "", "switch_task")), &origin).await;
+    assert_eq!(status, 200, "{writer}");
+    assert!(writer.contains(">Continue?</textarea>") && writer.contains(">Send<"), "{writer}");
+    assert!(writer.contains(r#"<option value="agreement-v1-p2" selected>"#), "{writer}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+/// The setting for saved fields is an environment variable of the process, so this test starts itself again with it.
+#[tokio::test]
+async fn a_closed_chat_shows_no_saved_field_after_access_ends() {
+    if std::env::var("LINCHPIN_CHAT_DRAFT_CONTEXT").as_deref() != Ok("1") {
+        let name = "assistant_plugin::a_closed_chat_shows_no_saved_field_after_access_ends";
+        let run = Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env("LINCHPIN_CHAT_DRAFT_CONTEXT", "1").output().unwrap();
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    let desk = draft::Desk::new(true);
+    desk.set_chat_link(true);
+    let RetryTestEnv { listener, app, origin, calls, _secret, .. } = retry_test_env_with(|state| {
+        state.bridge = Arc::new(Actor(Mutex::new(plugins::ADA.into())));
+        state.draft = Some(desk.draft.clone());
+    })
+    .await;
+    let log = calls.clone();
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route(
+        "/v1/turn",
+        post(move |Json(turn): Json<Value>| {
+            log.lock().unwrap().push(turn);
+            async { (StatusCode::CONFLICT, Json(json!({}))) }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let attach = format!("document={}&revision=1&field=deponent_name", desk.chat_context_sample().await);
+    let (status, panel) = ask(&app, "/app/assistant/panel/draft", &attach, &origin).await;
+    assert_eq!(status, 200, "{panel}");
+    let (status, closed) = ask(&app, PANEL, &submit(&panel, "saved-draft-field", "Notice", "send"), &origin).await;
+    assert_eq!(status, 200, "{closed}");
+    assert!(closed.contains("can no longer continue") && closed.contains("Synthetic Deponent"), "{closed}");
+    desk.set_chat_link(false);
+    let (status, refused) = ask(&app, PANEL, &submit(&closed, "saved-draft-field", "Notice", "send"), &origin).await;
+    assert_eq!(status, 403, "{refused}");
+    assert!(!refused.contains("Synthetic Deponent"), "{refused}");
     assert_eq!(calls.lock().unwrap().len(), 1);
     server.abort();
 }
