@@ -103,6 +103,8 @@ struct Alternates {
 enum Open {
     Paragraph,
     Text,
+    /// Text of a drawing or another part that is not Word text. Word does not read a field code in it.
+    OtherText,
     Code,
     Run,
     TextBox,
@@ -113,6 +115,12 @@ enum Open {
     BlockChoices,
     Choice,
     Other,
+}
+
+impl Open {
+    fn text(word: bool) -> Self {
+        if word { Self::Text } else { Self::OtherText }
+    }
 }
 
 const RULES: [(&str, &str); 5] = [
@@ -466,7 +474,7 @@ impl Screen {
                         }
                         "r" if word => paragraphs.last_mut().map_or(Open::Run, Paragraph::start_run),
                         "txbxContent" if word => Open::TextBox,
-                        "t" | "delText" => Open::Text,
+                        "t" | "delText" => Open::text(word),
                         "instrText" | "delInstrText" if word => Open::Code,
                         "fldChar" if word => {
                             self.field_mark(place, paragraphs.last_mut(), &attributes)?;
@@ -539,12 +547,12 @@ impl Screen {
         match (stack.last(), paragraphs.last_mut()) {
             // A program shows only one of the texts, so the joined text is not certain. Word does
             // this for an emoji, which has no letters or digits. A text box has its own paragraphs.
-            (Some(Open::Text | Open::Code), Some(paragraph)) if paragraph.choices > 0 => {
+            (Some(Open::Text | Open::OtherText | Open::Code), Some(paragraph)) if paragraph.choices > 0 => {
                 if text.chars().any(|c| c.is_alphanumeric() || c < '\u{2190}' && c != '\u{200d}') {
                     self.hit("alternate_text", place, text.trim())?;
                 }
             }
-            (Some(Open::Text), Some(paragraph)) => {
+            (Some(Open::Text | Open::OtherText), Some(paragraph)) => {
                 paragraph.text.push_str(text);
                 paragraph.blanks.push_str(if !self.fields.is_empty() { "\n" } else { text });
             }
@@ -943,6 +951,10 @@ mod tests {
             format!("{}<w:r><w:{tag}>{code}</w:{tag}></w:r>{}{}", mark("begin"), mark("separate"), mark("end"))
         };
         assert!(found(&hits(&format!("{CLEAN}<w:p>{}</w:p>", field("t", "TITLE")), &[]), "file_detail", "body"));
+        // Text of a drawing is not a part of the code, so it does not hide the name.
+        let drawing = "<w:r><a:t xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">Clean</a:t></w:r>";
+        let hidden = field("instrText", "TITLE").replacen("</w:r>", &format!("</w:r>{drawing}"), 1);
+        assert!(found(&hits(&format!("{CLEAN}<w:p>{hidden}</w:p>"), &[]), "file_detail", "body"));
         for (tag, choice, fallback) in [("instrText", "TITLE", "TITLE"), ("instrText", "PAGE", "TITLE"), ("t", "TITLE", "PAGE")] {
             let found_hits = hits(
                 &format!(
