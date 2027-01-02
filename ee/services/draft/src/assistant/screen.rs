@@ -7,7 +7,7 @@ use quick_xml::reader::NsReader;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::{Error, docx::checked_document};
+use crate::{Error, docx::checked_document, docx::screen_parts};
 
 #[derive(Debug, Serialize)]
 pub struct Hit {
@@ -35,24 +35,95 @@ const RULES: [(&str, &str); 5] = [
     ("likely_name", r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+\p{Lu}[\p{L}'’-]+|\bDear\s+\p{Lu}[\p{L}'’-]+"),
 ];
 
-/// Screen visible body paragraphs. Pictures and text in other parts cannot be screened here.
+/// Check arbitrary text against the same RULES used for document screening.
+/// Returns hits with the same format as `check()`.
+pub fn check_text(text: &str) -> Result<Vec<Hit>, Error> {
+    static PATTERNS: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| RULES.iter().map(|(_, rule)| Regex::new(rule)).collect::<Result<Vec<_>, _>>().ok());
+    let patterns = patterns.as_ref().ok_or(Error::Unavailable)?;
+    let mut hits = Vec::new();
+    for ((kind, _), rule) in RULES.iter().zip(patterns) {
+        for found in rule.find_iter(text) {
+            hits.push(Hit { kind, sentence: found.as_str().to_owned() });
+        }
+    }
+    Ok(hits)
+}
+
+/// Screen all document parts and relationship targets.
+/// Checks text in body, headers, footers, footnotes, endnotes, and glossary.
+/// Detects images, comments, tracked changes, and custom XML.
 pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
+    let parts = screen_parts(docx)?;
+    let mut hits = Vec::new();
+
+    // Check for refused part types
+    if parts.has_images {
+        hits.push(Hit { kind: "images", sentence: String::new() });
+    }
+    if parts.has_comments {
+        hits.push(Hit { kind: "comments", sentence: String::new() });
+    }
+    if parts.has_tracked_changes {
+        hits.push(Hit { kind: "tracked_changes", sentence: String::new() });
+    }
+    if parts.has_custom_xml {
+        hits.push(Hit { kind: "custom_xml", sentence: String::new() });
+    }
+
+    static PATTERNS: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| RULES.iter().map(|(_, rule)| Regex::new(rule)).collect::<Result<Vec<_>, _>>().ok());
+    let patterns = patterns.as_ref().ok_or(Error::Unavailable)?;
+    let mut reported_bytes = 0;
+
+    // Check RULES against all non-body part text
+    for (kind, text) in &parts.other_texts {
+        for ((rkind, _), rule) in RULES.iter().zip(patterns) {
+            for found in rule.find_iter(text) {
+                let before = &text[..found.start()];
+                let after = &text[found.end()..];
+                let previous = before.rfind(['!', '?', '\n']).map(|i| i + 1);
+                let previous_period = before.rfind(". ").map(|i| i + 2);
+                let start = previous.max(previous_period).unwrap_or(0);
+                let next = after.find(['!', '?', '\n']).into_iter().chain(after.find(". ")).min();
+                let end = next.map_or(text.len(), |i| found.end() + i + 1);
+                let sentence = text[start..end].trim();
+                reported_bytes += sentence.len() + 32;
+                if reported_bytes > 2 * 1024 * 1024 {
+                    return Err(Error::refused("screening_too_large"));
+                }
+                let loc = format!("[{}] {}", kind, sentence);
+                hits.push(Hit { kind: rkind, sentence: loc.into() });
+            }
+        }
+    }
+
+    // Check RULES against relationship targets (mailto:, URLs)
+    for target in &parts.relationship_targets {
+        for ((rkind, _), rule) in RULES.iter().zip(patterns) {
+            if rule.find(target).is_some() {
+                reported_bytes += target.len() + 32;
+                if reported_bytes > 2 * 1024 * 1024 {
+                    return Err(Error::refused("screening_too_large"));
+                }
+                let loc = format!("[relationship] {}", target);
+                hits.push(Hit { kind: rkind, sentence: loc.into() });
+            }
+        }
+    }
+
+    // Process main document body (existing logic for placeholder detection)
     let (_, main) = checked_document(docx)?;
     let mut reader = NsReader::from_reader(main.as_slice());
     reader.config_mut().expand_empty_elements = true;
     let mut stack = Vec::new();
     let mut controls = Vec::<Control>::new();
     let mut paragraphs = Vec::<String>::new();
-    let mut hits = Vec::new();
     let mut placeholder = false;
-    static PATTERNS: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
-    let patterns = PATTERNS.get_or_init(|| RULES.iter().map(|(_, rule)| Regex::new(rule)).collect::<Result<Vec<_>, _>>().ok());
-    let patterns = patterns.as_ref().ok_or(Error::Unavailable)?;
     static MARKER: OnceLock<Option<Regex>> = OnceLock::new();
     let marker = MARKER.get_or_init(|| Regex::new(r"\[[^\[\]\r\n]*\p{L}[^\[\]\r\n]*\]|\$\{[a-zA-Z][a-zA-Z0-9_]*\}").ok());
     let marker = marker.as_ref().ok_or(Error::Unavailable)?;
     let bad = || Error::refused("bad_xml");
-    let mut reported_bytes = 0;
     loop {
         match reader.read_event().map_err(|_| bad())? {
             Event::Start(element) => {
