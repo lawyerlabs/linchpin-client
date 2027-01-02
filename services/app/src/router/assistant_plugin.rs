@@ -341,10 +341,22 @@ struct Thread {
     copy_id: String,
     delete: Option<assistant_copies::Deletion>,
     draft: Option<String>,
+    /// The Assistant service refuses more questions in this chat.
+    closed: bool,
     deadline: Option<i64>,
 }
 
+const CHAT_CLOSED: &str = "Assistant can no longer continue this chat. Start a new one.";
+
 impl Thread {
+    /// A chat that the service closed gives its unanswered question and sample to the next chat.
+    fn carry_refused_question(&mut self, next: &mut Self) {
+        if self.closed {
+            next.draft = self.draft.take();
+            next.source = self.source.take().filter(|_| self.context.is_none());
+        }
+    }
+
     fn new(source: Option<String>) -> Result<Self, StatusCode> {
         Ok(Self {
             pin: None,
@@ -368,6 +380,7 @@ impl Thread {
             copy_id: opaque_id()?,
             delete: None,
             draft: None,
+            closed: false,
             deadline: None,
         })
     }
@@ -576,6 +589,7 @@ async fn turn(
             thread.carry_profiles(&mut next);
             next.pin = None;
             next.update_tasks(thread.tasks.clone())?;
+            thread.carry_refused_question(&mut next);
             *thread = next;
             return Ok("Started a new temporary chat.");
         }
@@ -593,12 +607,16 @@ async fn turn(
             thread.carry_profiles(&mut next);
             next.pin = None;
             next.update_tasks(thread.tasks.clone())?;
+            thread.carry_refused_question(&mut next);
             *thread = next;
             thread.matter = Some(selection);
             return Ok("Started a temporary matter chat.");
         }
         Some("send") | None => {}
         Some(_) => return Err(StatusCode::BAD_REQUEST),
+    }
+    if thread.closed {
+        return Ok(CHAT_CLOSED);
     }
     thread.check_matter(gateway, headers, staff).await?;
     thread.check_context(state, headers, staff).await?;
@@ -684,7 +702,9 @@ async fn turn(
         Err(StatusCode::CONFLICT) => {
             thread.pending = None;
             thread.request = next_request;
-            return Ok("Assistant can no longer continue this chat. Start a new one.");
+            thread.draft = Some(question.question);
+            thread.closed = true;
+            return Ok(CHAT_CLOSED);
         }
         Err(status) => return Err(status),
     };
@@ -780,6 +800,12 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     );
     let controls = if !thread.allowed_task() {
         String::new()
+    } else if thread.closed {
+        let question = html_escape(thread.draft.as_deref().unwrap_or(""));
+        format!(
+            "<p>This question was not answered. It goes with you to the new chat.</p><blockquote>{question}</blockquote>\
+             <input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"
+        )
     } else if thread.turns.len() == MAX_TURNS {
         format!(
             "<p>This temporary chat is full.</p><input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"

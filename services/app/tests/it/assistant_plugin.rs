@@ -887,7 +887,8 @@ async fn retry_503_keeps_pending_and_retry_succeeds() {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[1]["request"], calls[0]["request"], "503 retry must reuse the request id");
-        assert_eq!(calls[1]["question"]["question"], calls[0]["question"]["question"], "503 retry must reuse the question");
+        assert_eq!(calls[1]["question"], "Same question?", "503 retry must reuse the question");
+        assert_eq!(calls[1], calls[0]);
     }
     server.abort();
 }
@@ -926,7 +927,7 @@ async fn retry_403_clears_pending_and_shows_access_message() {
 }
 
 #[tokio::test]
-async fn retry_409_clears_pending_and_shows_new_chat_message() {
+async fn retry_409_closes_the_chat_and_takes_the_question_to_a_new_one() {
     let RetryTestEnv { listener, bearer, app, origin, calls, _secret } = retry_test_env().await;
     let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/turn", {
         let calls = calls.clone();
@@ -949,6 +950,21 @@ async fn retry_409_clears_pending_and_shows_new_chat_message() {
     assert_eq!(status, 200, "{response}");
     assert!(response.contains("can no longer continue"), "{response}");
     assert!(response.contains("Start a new one"), "{response}");
+    // The closed chat shows the question and has no Send, also after the person opens the panel again.
+    for page in [response, ask(&app, PANEL, "", &origin).await.1] {
+        assert!(page.contains("<blockquote>Continue?</blockquote>") && !page.contains(">Send<"), "{page}");
+    }
+    let (_, closed) = ask(&app, PANEL, "", &origin).await;
+    let (status, again) = ask(&app, PANEL, &submit(&closed, "agreement-v1-p2", "Continue?", "send"), &origin).await;
+    assert_eq!(status, 200, "{again}");
+    assert!(again.contains("can no longer continue"), "{again}");
+    assert_eq!(calls.lock().unwrap().len(), 1, "a closed chat sent a question");
+    // The new chat has the question and the sample, and nothing is sent until the person sends it.
+    let (status, fresh) = ask(&app, PANEL, &submit(&again, "", "", "clear"), &origin).await;
+    assert_eq!(status, 200, "{fresh}");
+    assert!(fresh.contains(">Continue?</textarea>") && fresh.contains(">Send<"), "{fresh}");
+    assert!(fresh.contains(r#"<option value="agreement-v1-p2" selected>"#), "{fresh}");
+    assert_ne!(field(&fresh, "thread"), field(&again, "thread"));
     assert_eq!(calls.lock().unwrap().len(), 1);
     server.abort();
 }
