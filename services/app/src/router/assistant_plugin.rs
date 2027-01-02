@@ -671,7 +671,9 @@ async fn turn(
             thread.pending = None;
             thread.request = next_request;
             thread.draft = Some(question.question);
-            return Ok("Your question was not sent to the AI provider. The spending limit or request capacity was reached. Check your AI connection settings.");
+            return Ok(
+                "Your question was not sent to the AI provider. The spending limit or request capacity was reached. Check your AI connection settings.",
+            );
         }
         Err(StatusCode::FORBIDDEN) => {
             thread.pending = None;

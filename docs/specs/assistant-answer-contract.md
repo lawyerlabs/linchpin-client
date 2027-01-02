@@ -83,6 +83,10 @@ through a PR that the frontend owner reviews.
   `source_changed`; a configuration or access change fails with
   `policy_stale`. Both require a fresh preflight — the browser may not
   change the selection after review without a new preflight.
+  **The token is one-use**: it is removed on the first `runs` call; a
+  second call with the same token fails with `preflight_expired`. A
+  `busy` refusal does not consume the token, so the UI may retry the
+  same token after a busy response.
 - `notices` and `skipped_pages` come from the conversion pipeline. The UI
   shows them before sending and again with the answer. Notice codes:
   `unredacted`, `ocr_approximate`, `conversion_incomplete`.
@@ -182,7 +186,7 @@ Status code plus body `{"reason": "<code>"}`. No other content.
 | `too_large` | 413 | Selected sources exceed the processing limit | No | Select fewer or smaller sources |
 | `model_unavailable` | 503 | The approved local model cannot be reached | Maybe | Try later; no other route is used |
 | `timeout` | 504 | The model did not answer in time | Yes | Try later or narrow the question |
-| `busy` | 429 | The service is at its concurrency limit | No | Try again shortly |
+| `busy` | 429 | The service is at its concurrency limit (preflight token is not consumed) | No | Try again shortly |
 | `internal` | 500 | Any other failure | Unknown | Generic failure |
 
 The same codes appear in a terminal `error` event when the failure

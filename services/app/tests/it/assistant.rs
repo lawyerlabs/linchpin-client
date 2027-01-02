@@ -341,41 +341,243 @@ async fn a_slow_model_does_not_stop_other_requests() {
 
 #[tokio::test]
 async fn busy_reason_when_semaphore_exhausted() {
-    let assistant = AssistantState::loopback("http://127.0.0.1:1", "test-model").unwrap();
-    // Exhaust all 4 permits.
-    let mut permits = assistant.exhaust_workers();
-    // Build state with chat grant so loopback mode passes entitlement checks.
-    let plan = plan_stub_with_chat(true);
+    // Hold four model connections, then send a fifth request that must get busy.
+    let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = model.local_addr().unwrap();
+    let assistant = AssistantState::loopback(&format!("http://{addr}"), "test-model").unwrap();
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel::<()>();
+    let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        // Hold streams alive so the model HTTP connections stay open.
+        let mut _streams = Vec::new();
+        for _ in 0..4 {
+            let (stream, _) = model.accept().unwrap();
+            _streams.push(stream);
+            accept_tx.send(()).unwrap();
+        }
+        hold_rx.recv_timeout(std::time::Duration::from_secs(10)).ok();
+    });
     let mut s = make_staff_state();
-    s.plan = Some(plan);
+    s.plan = Some(plan_stub_with_chat(true));
     s.assistant = Some(assistant.clone());
     let origin = format!("https://{HOST}");
-    let (status, body) = post(s.clone(), "/app/assistant/api/preflight", r#"{"source_ids":["doc_7f3a","doc_91c2"]}"#, Some(&origin), Some(&session())).await;
+    // Obtain five preflight tokens (four for blocking, one for the busy check).
+    let mut preflight_tokens: Vec<(String, String)> = Vec::new();
+    for _ in 0..5 {
+        let (status, body) =
+            post(s.clone(), "/app/assistant/api/preflight", r#"{"source_ids":["doc_7f3a","doc_91c2"]}"#, Some(&origin), Some(&session())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        preflight_tokens.push((v["preflight_token"].as_str().unwrap().to_owned(), v["policy_revision"].as_str().unwrap().to_owned()));
+    }
+    let (busy_token, busy_revision) = preflight_tokens.remove(4);
+    let mut handles = Vec::new();
+    for (token, revision) in preflight_tokens {
+        let s = s.clone();
+        let origin = origin.clone();
+        let req_body = serde_json::to_string(&json!({
+            "preflight_token": token,
+            "policy_revision": revision,
+            "source_ids": ["doc_7f3a", "doc_91c2"],
+            "question": "When does the lease end?",
+        }))
+        .unwrap();
+        handles.push(tokio::spawn(async move { post(s, "/app/assistant/api/runs", &req_body, Some(&origin), Some(&session())).await }));
+    }
+    // Wait for the model to accept all four connections (permits are now held).
+    tokio::task::spawn_blocking(move || {
+        for _ in 0..4 {
+            accept_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    // The fifth request must get busy.
+    let req_body = serde_json::to_string(&json!({
+        "preflight_token": busy_token,
+        "policy_revision": busy_revision,
+        "source_ids": ["doc_7f3a", "doc_91c2"],
+        "question": "When does the lease end?",
+    }))
+    .unwrap();
+    // Small delay to ensure spawn_blocking tasks have started (permits held by model calls).
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let (status, body) = post(s.clone(), "/app/assistant/api/runs", &req_body, Some(&origin), Some(&session())).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "busy");
+    // The token is not consumed (busy check happens before token removal).
+    // Free one permit and check the token works.
+    hold_tx.send(()).unwrap();
+    // Abort the four blocking requests so their model calls stop.
+    for h in handles {
+        h.abort();
+    }
+    // Wait for spawn_blocking closures to finish and permits to be released.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let (_status, body) = post(s.clone(), "/app/assistant/api/runs", &req_body, Some(&origin), Some(&session())).await;
+    assert_ne!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "preflight_expired", "{body}");
+    assert_ne!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "busy", "{body}");
+    server.join().unwrap();
+}
+
+/// A mutable plan that allows changing the chat grant at runtime.
+struct MutableChatPlan {
+    chat: Arc<std::sync::Mutex<bool>>,
+}
+
+impl PlanExchange for MutableChatPlan {
+    fn read(&self, _product: PlanProduct, _session: Secret) -> Result<PlanSnapshot, PlanBridgeError> {
+        let chat = *self.chat.lock().unwrap();
+        let modules = if chat {
+            Some(vec![linchpin_auth_client::entitlement::ModuleRow {
+                module: linchpin_auth_client::entitlement::ModuleId::Chat,
+                state: linchpin_auth_client::entitlement::ModuleState::Included,
+                expires_at: Some(9_999_999_999),
+                used: None,
+                limit: None,
+                remaining: None,
+                resets_at: None,
+            }])
+        } else {
+            None
+        };
+        Ok(PlanSnapshot {
+            plan: linchpin_auth_client::plan::PlanKind::Free,
+            used: 0,
+            limit: Some(5),
+            remaining: Some(5),
+            resets_at: 9_999_999_999,
+            observed_at: 1_000_000,
+            entitlement_expires_at: None,
+            modules,
+        })
+    }
+    fn activate(&self, _product: PlanProduct, _session: Secret, _receipt: &str) -> Result<PlanSnapshot, PlanBridgeError> {
+        Err(PlanBridgeError::Unavailable)
+    }
+    fn admit_activation(&self, _product: PlanProduct, _session: Secret) -> Result<(), PlanBridgeError> {
+        Err(PlanBridgeError::Unavailable)
+    }
+}
+
+#[tokio::test]
+async fn access_removed_during_model_call_returns_not_entitled() {
+    let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = model.local_addr().unwrap();
+    let assistant = AssistantState::loopback(&format!("http://{addr}"), "test-model").unwrap();
+    let chat = Arc::new(std::sync::Mutex::new(true));
+    let plan = MutableChatPlan { chat: chat.clone() };
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel::<()>();
+    let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (_stream, _) = model.accept().unwrap();
+        accept_tx.send(()).unwrap();
+        hold_rx.recv_timeout(std::time::Duration::from_secs(10)).ok();
+    });
+    let mut s = make_staff_state();
+    s.plan = Some(Arc::new(plan));
+    s.assistant = Some(assistant.clone());
+    let origin = format!("https://{HOST}");
+    let (status, body) =
+        post(s.clone(), "/app/assistant/api/preflight", r#"{"source_ids":["doc_7f3a","doc_91c2"]}"#, Some(&origin), Some(&session())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     let token = v["preflight_token"].as_str().unwrap().to_owned();
     let revision = v["policy_revision"].as_str().unwrap().to_owned();
-    // The runs route should refuse with busy before consuming the preflight token.
-    let state = s.clone();
-    let (status, body) = post(state, "/app/assistant/api/runs", &serde_json::to_string(&json!({
+    let req_body = serde_json::to_string(&json!({
         "preflight_token": token,
         "policy_revision": revision,
         "source_ids": ["doc_7f3a", "doc_91c2"],
         "question": "When does the lease end?",
-    })).unwrap(), Some(&origin), Some(&session())).await;
+    }))
+    .unwrap();
+    let run_handle = tokio::spawn({
+        let s = s.clone();
+        let origin = origin.clone();
+        async move { post(s, "/app/assistant/api/runs", &req_body, Some(&origin), Some(&session())).await }
+    });
+    // Wait for the model to accept the connection (model call is now running).
+    tokio::task::spawn_blocking(move || accept_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).await.unwrap();
+    // Revoke the chat grant while the model call is blocked.
+    *chat.lock().unwrap() = false;
+    // Release the model connection so the call returns.
+    hold_tx.send(()).unwrap();
+    server.join().unwrap();
+    let (status, body) = run_handle.await.unwrap();
+    // The re-check after the model call must find the revoked grant.
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let parsed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(parsed["reason"], "not_entitled", "{body}");
+    assert!(parsed.get("answer").is_none() && parsed.get("text").is_none(), "no answer text: {body}");
+}
+
+#[tokio::test]
+async fn permit_not_released_on_disconnect_until_model_call_ends() {
+    let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = model.local_addr().unwrap();
+    let assistant = AssistantState::loopback(&format!("http://{addr}"), "test-model").unwrap();
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let (_stream, _) = model.accept().unwrap();
+        accept_tx.send(()).unwrap();
+        release_rx.recv_timeout(std::time::Duration::from_secs(10)).ok();
+    });
+    let mut s = make_staff_state();
+    s.plan = Some(plan_stub_with_chat(true));
+    s.assistant = Some(assistant.clone());
+    let origin = format!("https://{HOST}");
+    let (status, body) =
+        post(s.clone(), "/app/assistant/api/preflight", r#"{"source_ids":["doc_7f3a","doc_91c2"]}"#, Some(&origin), Some(&session())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let token = v["preflight_token"].as_str().unwrap().to_owned();
+    let revision = v["policy_revision"].as_str().unwrap().to_owned();
+    let req_body = serde_json::to_string(&json!({
+        "preflight_token": token,
+        "policy_revision": revision,
+        "source_ids": ["doc_7f3a", "doc_91c2"],
+        "question": "When does the lease end?",
+    }))
+    .unwrap();
+    let run_handle = tokio::spawn({
+        let s = s.clone();
+        let origin = origin.clone();
+        async move { post(s, "/app/assistant/api/runs", &req_body, Some(&origin), Some(&session())).await }
+    });
+    // Wait for model connection.
+    tokio::task::spawn_blocking(move || accept_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()).await.unwrap();
+    // Take the remaining three places; with the in-flight call this fills all four.
+    let mut held = assistant.exhaust_workers();
+    assert_eq!(held.len(), 3);
+    // A fresh probe token must get busy while the model call is still running.
+    let (status, body) =
+        post(s.clone(), "/app/assistant/api/preflight", r#"{"source_ids":["doc_7f3a","doc_91c2"]}"#, Some(&origin), Some(&session())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let probe_body = serde_json::to_string(&json!({
+        "preflight_token": v["preflight_token"],
+        "policy_revision": v["policy_revision"],
+        "source_ids": ["doc_7f3a", "doc_91c2"],
+        "question": "When does the lease end?",
+    }))
+    .unwrap();
+    let (status, body) = post(s.clone(), "/app/assistant/api/runs", &probe_body, Some(&origin), Some(&session())).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "busy");
-    // The token is not consumed (busy check happens before token removal).
-    drop(permits.pop());
-    let state = s.clone();
-    let (status, body) = post(state, "/app/assistant/api/runs", &serde_json::to_string(&json!({
-        "preflight_token": token,
-        "policy_revision": revision,
-        "source_ids": ["doc_7f3a", "doc_91c2"],
-        "question": "When does the lease end?",
-    })).unwrap(), Some(&origin), Some(&session())).await;
-    // Model at 127.0.0.1:1 is not listening, so loopback fails with model_unavailable.
-    // But the token was consumed (not preflight_expired), proving busy preserved it.
-    assert_ne!(status, StatusCode::CONFLICT, "token must not be preflight_expired: {body}");
+    // Abort the request (simulate browser disconnect). The blocking model
+    // call still runs, so its place must stay taken: probe again, still busy.
+    run_handle.abort();
+    let (status, body) = post(s.clone(), "/app/assistant/api/runs", &probe_body, Some(&origin), Some(&session())).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "busy");
+    // Release the model connection; the call ends and frees its place.
+    release_tx.send(()).unwrap();
+    held.clear();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The same (unconsumed) probe token now gets past the busy check.
+    let (_status, body) = post(s.clone(), "/app/assistant/api/runs", &probe_body, Some(&origin), Some(&session())).await;
+    assert_ne!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "busy", "{body}");
     assert_ne!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "preflight_expired", "{body}");
+    server.join().unwrap();
 }

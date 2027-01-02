@@ -103,11 +103,21 @@ impl AssistantState {
     }
 
     pub fn disabled() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Disabled, test: None, tokens: Mutex::new(HashMap::new()), workers: Arc::new(tokio::sync::Semaphore::new(4)) })
+        Arc::new(Self {
+            mode: AssistantMode::Disabled,
+            test: None,
+            tokens: Mutex::new(HashMap::new()),
+            workers: Arc::new(tokio::sync::Semaphore::new(4)),
+        })
     }
 
     pub fn mock() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Mock, test: None, tokens: Mutex::new(HashMap::new()), workers: Arc::new(tokio::sync::Semaphore::new(4)) })
+        Arc::new(Self {
+            mode: AssistantMode::Mock,
+            test: None,
+            tokens: Mutex::new(HashMap::new()),
+            workers: Arc::new(tokio::sync::Semaphore::new(4)),
+        })
     }
 
     /// Loopback mode only for a literal loopback IP base URL with a
@@ -390,13 +400,11 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     }
     // Acquire the worker permit before consuming the token so a busy refusal does not waste it.
     let _permit = match &assistant.mode {
-        AssistantMode::Loopback { .. } => {
-            match Arc::clone(&assistant.workers).try_acquire_owned() {
-                Ok(p) => Some(p),
-                Err(tokio::sync::TryAcquireError::NoPermits) => return reason_response("busy"),
-                Err(tokio::sync::TryAcquireError::Closed) => return reason_response("internal"),
-            }
-        }
+        AssistantMode::Loopback { .. } => match Arc::clone(&assistant.workers).try_acquire_owned() {
+            Ok(p) => Some(p),
+            Err(tokio::sync::TryAcquireError::NoPermits) => return reason_response("busy"),
+            Err(tokio::sync::TryAcquireError::Closed) => return reason_response("internal"),
+        },
         _ => None,
     };
     let binding = {
@@ -432,14 +440,16 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
         // The model call blocks for up to its read timeout, so it must not hold a server thread.
         AssistantMode::Loopback { client, .. } => {
-            let _permit = _permit.expect("permit acquired above for loopback");
+            let Some(permit) = _permit else {
+                return reason_response("internal");
+            };
             let (client, question) = (client.clone(), question.to_owned());
             let result = tokio::task::spawn_blocking(move || {
-                let _p = _permit;
+                let _permit = permit;
                 loopback_run(&client, &question, &resolved, &binding)
             })
-                .await
-                .unwrap_or_else(|_| reason_response("internal"));
+            .await
+            .unwrap_or_else(|_| reason_response("internal"));
             // Re-check entitlement after model call; access may have been revoked.
             let Ok((_, session)) = assistant_identity(&state, &headers).await else {
                 return reason_response("not_entitled");
@@ -669,8 +679,6 @@ impl AssistantState {
 impl AssistantState {
     /// Exhaust all worker permits so the next call gets `busy`. Returns the permits; drop them to free.
     pub fn exhaust_workers(&self) -> Vec<tokio::sync::OwnedSemaphorePermit> {
-        (0..self.workers.available_permits())
-            .map(|_| self.workers.clone().try_acquire_owned().unwrap())
-            .collect()
+        (0..self.workers.available_permits()).map(|_| self.workers.clone().try_acquire_owned().unwrap()).collect()
     }
 }
