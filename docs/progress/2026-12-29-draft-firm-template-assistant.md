@@ -12,9 +12,11 @@ the 32-byte enrolment credential encoded as unpadded base64url. Configure truste
 `template_keys` before enabling uploads. The connection is optional. Draft
 continues to serve saved documents and published templates without it.
 
-The firm checks the main Word part before an upload and requires confirmation that
-the file contains no real client information. Its checks look at body text only and
-can miss information, including text in pictures or other parts. The firm sends one
+The firm checks every part of the Word file before an upload and requires
+confirmation that the file contains no real client information. The check finds
+patterns only — amounts, email addresses, telephone numbers, postal codes and
+likely names — and a person must still use a file without client details. It can
+miss information, including text in pictures or other parts. The firm sends one
 conversion ID on retries. After accept, Draft verifies and stores the signed package
 before confirming receipt to the host. If confirmation cannot be verified, accepting
 again with the same revision retries cleanup without creating a second template.

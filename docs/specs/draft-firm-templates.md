@@ -62,11 +62,17 @@ The built-in Assistant of the firm server does not change.
 
 ## Before an upload leaves
 
-The firm server stops the upload and lists each hit when:
+The firm server reads the text of every part of the file — body, headers, footers,
+footnotes, endnotes, saved text blocks, settings, field codes, links, comments and
+pictures — and stops the upload, listing each hit, when:
 
 - the file has no placeholder, or
-- the body has an amount of money, an email address, a telephone number or a postal code, or
-- the body has a likely name of a person, for example after "Mr.", "Ms." or "Dear".
+- any part has an amount of money, an email address, a telephone number or a postal code, or
+- any part has a likely name of a person, for example after "Mr.", "Ms." or "Dear".
+
+The check finds patterns only. It does not know what a client detail is. A person
+must still use a file that has no client details, and must check the file before
+uploading it. The same pattern check applies to a correction sent by chat.
 
 The person corrects the file in Word and uploads it again. There is no "send anyway".
 
