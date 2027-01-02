@@ -767,6 +767,290 @@ fn attributes(e: &BytesStart<'_>, reader: &NsReader<&[u8]>, budget: &mut Budget)
     Ok(out)
 }
 
+/// Results of screening analysis.
+pub struct ScreenedParts {
+    /// Text extracted from non-body parts: (part_name, text).
+    pub other_texts: Vec<(String, String)>,
+    /// Whether the package contains image entries.
+    pub has_images: bool,
+    /// Whether a comments part exists.
+    pub has_comments: bool,
+    /// Whether tracked changes exist in the main document.
+    pub has_tracked_changes: bool,
+    /// Whether custom XML data parts exist.
+    pub has_custom_xml: bool,
+    /// Targets of external relationships (mailto:, http:, etc.).
+    pub relationship_targets: Vec<String>,
+}
+
+const IMAGE_TYPES: [&str; 7] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/bmp",
+    "image/webp",
+    "image/tiff",
+    "image/x-icon",
+];
+
+/// Extract screening information from a DOCX package.
+/// Validates the package and returns text from all parts, part metadata, and relationship targets.
+/// Fails closed if any part cannot be read.
+pub fn screen_parts(docx: &[u8]) -> Result<ScreenedParts, Error> {
+    if docx.is_empty() || docx.len() > MAX_DOCX_BYTES {
+        return Err(refused("too_large"));
+    }
+    let mut archive = ZipArchive::new(Cursor::new(docx)).map_err(|_| refused("not_zip"))?;
+    if archive.is_empty() || archive.len() > MAX_ENTRIES {
+        return Err(refused("too_many_entries"));
+    }
+    if archive.has_duplicate_names() {
+        return Err(refused("duplicate_name"));
+    }
+    let mut entries = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    let mut expanded = 0usize;
+    let mut has_images = false;
+    let mut has_comments = false;
+    let mut has_custom_xml = false;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|_| refused("not_zip"))?;
+        if entry.encrypted() {
+            return Err(refused("encrypted"));
+        }
+        let name = entry.name().map_err(|_| refused("bad_name"))?.into_owned();
+        check_name(&name)?;
+        if !names.insert(name.to_lowercase()) {
+            return Err(refused("duplicate_name"));
+        }
+        let cap = MAX_ENTRY_BYTES.min(MAX_EXPANDED_BYTES - expanded);
+        let mut bytes = Vec::new();
+        entry.take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|_| refused("bad_entry"))?;
+        if bytes.len() > cap {
+            return Err(refused("expanded_too_large"));
+        }
+        expanded += bytes.len();
+        entries.insert(name.clone(), bytes);
+        // Classify entry while iterating
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("customxml") || name.starts_with("customXml/") {
+            has_custom_xml = true;
+        }
+        if lower.contains("/comments") && !lower.contains("commentsIds") && !lower.contains("commentsExtended") && !lower.contains("commentsExtensible") {
+            has_comments = true;
+        }
+        if IMAGE_TYPES.iter().any(|t| lower.ends_with(t.trim_start_matches("image/")))
+            || matches!(name.rsplit('.').next(), Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "tiff" | "tif" | "ico"))
+        {
+            has_images = true;
+        }
+    }
+
+    let mut budget = Budget::default();
+    let mut defaults = Types::new();
+    let mut overrides = Types::new();
+    let types = entries.get("[Content_Types].xml").ok_or_else(|| refused("no_content_types"))?;
+    parse_xml(types, &mut budget, |depth, ns, name, attrs| {
+        if depth == 1 {
+            return expect_root(ns, name, TYPES_NS, "Types");
+        }
+        if depth != 2 || ns != TYPES_NS {
+            return Err(refused("bad_content_types"));
+        }
+        let ty = required(attrs, "ContentType")?;
+        if !known_type(ty) {
+            return Err(refused("unknown_type"));
+        }
+        if IMAGE_TYPES.contains(&ty) {
+            has_images = true;
+        }
+        if ty.ends_with("comments+xml") && !ty.contains("Ids") && !ty.contains("Extended") && !ty.contains("Extensible") {
+            has_comments = true;
+        }
+        if ty.contains("customXml") {
+            has_custom_xml = true;
+        }
+        let replaced = match name {
+            "Default" => defaults.insert(required(attrs, "Extension")?.to_ascii_lowercase(), ty.to_owned()),
+            "Override" => overrides.insert(required(attrs, "PartName")?.to_owned(), ty.to_owned()),
+            _ => return Err(refused("bad_content_types")),
+        };
+        if replaced.is_some() {
+            return Err(refused("bad_content_types"));
+        }
+        Ok(())
+    })?;
+
+    // Validate all entries, collect relationship targets and detect tracked changes
+    let mut other_texts = Vec::new();
+    let mut has_tracked_changes = false;
+    let mut relationship_targets = Vec::new();
+
+    let text_parts: [&str; 6] = ["header", "footer", "footnotes", "endnotes", "glossary", "document"];
+
+    for (name, bytes) in &entries {
+        if name == "[Content_Types].xml" {
+            continue;
+        }
+        let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let ty = overrides.get(&format!("/{name}")).or_else(|| defaults.get(&ext)).ok_or_else(|| refused("part_without_type"))?;
+        if !known_type(ty) {
+            return Err(refused("unknown_type"));
+        }
+        if ty.starts_with("image/") && !RASTER_STARTS.iter().any(|start| bytes.starts_with(start)) {
+            return Err(refused("not_a_picture"));
+        }
+        let rels = ext == "rels" || ty == RELS_TYPE;
+        let is_text_part = text_parts.iter().any(|p| name.contains(p));
+        if ext == "xml" || rels || ty.ends_with("+xml") || ty == "application/xml" {
+            // First pass: validate and collect high-level structure
+            parse_xml(bytes, &mut budget, |depth, ns, local, attrs| {
+                if depth == 1 && !rels && is_text_part && name.contains("document") && !name.contains("glossary") {
+                    expect_root(ns, local, WML, "document")?;
+                }
+                if rels {
+                    if depth == 1 {
+                        return expect_root(ns, local, RELS_NS, "Relationships");
+                    }
+                    if depth != 2 || ns != RELS_NS || local != "Relationship" {
+                        return Err(refused("bad_relationship"));
+                    }
+                    let rty = required(attrs, "Type")?;
+                    let target = required(attrs, "Target")?;
+                    let mode = attrs.get("TargetMode").map(String::as_str).unwrap_or("Internal");
+                    if mode == "External" && rty == HYPERLINK_TYPE && link_allowed(target) {
+                        relationship_targets.push(target.to_owned());
+                    }
+                }
+                if is_text_part && !rels && matches!(ns, WML | WML_STRICT)
+                    && matches!(local, "ins" | "del" | "moveFrom" | "moveTo")
+                {
+                    has_tracked_changes = true;
+                }
+                Ok(())
+            })?;
+
+            // Second pass: extract text from text-bearing parts (not the main document)
+            if is_text_part && !rels && !name.contains("document") {
+                let mut inner = NsReader::from_reader(bytes.as_slice());
+                inner.config_mut().expand_empty_elements = true;
+                let mut part_text = String::new();
+                let mut in_t = false;
+                loop {
+                    match inner.read_event().map_err(|_| refused("bad_xml"))? {
+                        Event::Start(e) | Event::Empty(e) => {
+                            let (ns, local) = inner.resolver().resolve_element(e.name());
+                            let local = local.into_inner();
+                            if matches!(ns, ResolveResult::Bound(ns) if matches!(ns.into_inner(), WML | WML_STRICT))
+                                && matches!(local, "t" | "delText" | "instrText" | "delInstrText")
+                            {
+                                in_t = true;
+                            }
+                            if matches!(ns, ResolveResult::Bound(ns) if matches!(ns.into_inner(), WML | WML_STRICT))
+                                && matches!(local, "ins" | "del" | "moveFrom" | "moveTo")
+                            {
+                                has_tracked_changes = true;
+                            }
+                        }
+                        Event::Text(text) if in_t => {
+                            part_text.push_str(&text.xml10_content());
+                        }
+                        Event::CData(text) if in_t => {
+                            part_text.push_str(text.as_ref());
+                        }
+                        Event::GeneralRef(reference) if in_t => {
+                            let encoded = format!("&{};", reference.as_ref());
+                            if let Ok(decoded) = quick_xml::escape::unescape(&encoded) {
+                                part_text.push_str(&decoded);
+                            }
+                        }
+                        Event::End(_) => {
+                            in_t = false;
+                        }
+                        Event::Eof => break,
+                        _ => {}
+                    }
+                }
+                if !part_text.is_empty() {
+                    let kind = if name.contains("header") {
+                        "header"
+                    } else if name.contains("footer") {
+                        "footer"
+                    } else if name.contains("footnotes") {
+                        "footnote"
+                    } else if name.contains("endnotes") {
+                        "endnote"
+                    } else if name.contains("glossary") {
+                        "glossary"
+                    } else {
+                        "other"
+                    };
+                    other_texts.push((kind.to_owned(), part_text));
+                }
+            }
+        }
+    }
+
+    Ok(ScreenedParts {
+        other_texts,
+        has_images,
+        has_comments,
+        has_tracked_changes,
+        has_custom_xml,
+        relationship_targets,
+    })
+}
+
+/// Remove document properties (core, extended, custom) and people.xml from a DOCX package.
+/// Returns a new byte vector with those entries stripped and their content type overrides removed.
+pub fn strip_document_properties(docx: &[u8]) -> Result<Vec<u8>, Error> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    // Validate first
+    check_docx(docx)?;
+
+    let prop_prefixes: [&str; 4] = ["docProps/core", "docProps/extended", "docProps/custom", "word/people"];
+    let mut source = ZipArchive::new(Cursor::new(docx)).map_err(|_| refused("not_zip"))?;
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    output.set_raw_comment(source.comment().to_vec().into_boxed_slice()).map_err(|_| refused("bad_entry"))?;
+
+    for index in 0..source.len() {
+        let mut file = source.by_index(index).map_err(|_| refused("bad_entry"))?;
+        let name = file.name().map_err(|_| refused("bad_name"))?.into_owned();
+        let is_prop = prop_prefixes.iter().any(|p| name.starts_with(p) || name.to_ascii_lowercase().starts_with(p));
+        if is_prop {
+            continue;
+        }
+        if name == "[Content_Types].xml" {
+            let mut types_bytes = Vec::new();
+            file.read_to_end(&mut types_bytes).map_err(|_| refused("bad_entry"))?;
+            let types_str = std::str::from_utf8(&types_bytes).map_err(|_| refused("not_utf8"))?;
+            // Remove Override entries for property parts
+            let cleaned = types_str
+                .lines()
+                .filter(|line| {
+                    !prop_prefixes.iter().any(|p| {
+                        let part = format!("/{p}");
+                        line.contains(&part) && line.contains("Override")
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            // Re-join may change the line count slightly; ensure well-formed
+            let options = SimpleFileOptions::default()
+                .compression_method(file.compression())
+                .last_modified_time(file.last_modified().unwrap_or_default());
+            output.start_file(name, options).map_err(|_| refused("bad_entry"))?;
+            output.write_all(cleaned.as_bytes()).map_err(|_| refused("bad_entry"))?;
+        } else {
+            output.raw_copy_file(file).map_err(|_| refused("bad_entry"))?;
+        }
+    }
+    let result = output.finish().map_err(|_| refused("bad_entry"))?.into_inner();
+    Ok(result)
+}
+
 /// Append reviewed text after the saved body and before its final section properties.
 /// Untouched package entries retain their original compressed bytes.
 pub(crate) fn append_proposal(docx: &[u8], text: &str) -> Result<Vec<u8>, Error> {
