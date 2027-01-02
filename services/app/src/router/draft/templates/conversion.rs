@@ -41,7 +41,9 @@ const CHECKED_LIST: &str = "I checked this list. Nothing in it is about a real c
 const CHECKED_BEFORE: &str = "I checked what Linchpin found. Nothing in it is about a real client.";
 
 fn confirm_box(statement: &str) -> String {
-    format!("<p><label><input type=\"checkbox\" name=\"checked\" value=\"yes\" required> {statement}</label></p>")
+    format!(
+        "<p>If you confirm by mistake, client information leaves your firm.</p><p><label><input type=\"checkbox\" name=\"checked\" value=\"yes\" required> {statement}</label></p>"
+    )
 }
 
 /// A hit that must be corrected in Word before the file can be sent.
@@ -197,13 +199,18 @@ pub(crate) async fn upload(State(s): State<AppState>, headers: HeaderMap, mut bo
     if file.is_empty() || file.len() > 10 * 1024 * 1024 {
         return Err(staff.bad());
     }
+    if fields.contains_key("confirmed_finds") != text("confirmed_finds").is_some() {
+        return Err(staff.bad());
+    }
     let confirmed_finds = confirmation(&staff, text("confirmed_finds"), text("checked"))?;
     let mut request = json!({"caller": staff.person, "id": id, "name": name, "docx": STANDARD.encode(&file), "confirmed": true});
     if let Some(value) = confirmed_finds {
         request["confirmed_finds"] = value.into();
     }
-    match staff.call::<Value>("templates/conversions/upload", request).await {
-        Ok(conversion) => show(&staff, id, &conversion, "", ""),
+    // An answer that the page cannot show is a result that is not known.
+    let shown = staff.call::<Value>("templates/conversions/upload", request).await;
+    match shown.and_then(|conversion| show(&staff, id, &conversion, "", "").map_err(|_| Fail::Unexpected)) {
+        Ok(page) => Ok(page),
         Err(fail) => {
             let (status, said) = error(&staff, &fail);
             if let Fail::Refused { code, screening, .. } = &fail
@@ -440,8 +447,9 @@ pub(crate) async fn message(State(s): State<AppState>, headers: HeaderMap, Form(
     if let Some(value) = confirmed_finds {
         request["confirmed_finds"] = value.into();
     }
-    match staff.call::<Value>("templates/conversions/message", request).await {
-        Ok(value) => show(&staff, id, &value, "", ""),
+    let shown = staff.call::<Value>("templates/conversions/message", request).await;
+    match shown.and_then(|value| show(&staff, id, &value, "", "").map_err(|_| Fail::Unexpected)) {
+        Ok(page) => Ok(page),
         Err(fail) => {
             let (status, said) = error(&staff, &fail);
             if let Fail::Refused { code, screening, .. } = &fail

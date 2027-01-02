@@ -177,11 +177,15 @@ fn confirm_value(label: &str, parts: &[&[u8]]) -> String {
 }
 
 /// Nothing with a hit leaves the firm, unless every hit can be confirmed and
-/// the request carries the value for exactly what was shown. The reply then
-/// carries that value, so the page can ask for the confirmation.
+/// the request carries the value for exactly what was shown. Without it, the reply
+/// gives that value, so the page can ask for the confirmation.
 fn screened(code: &str, hits: &[screen::Hit], confirmed_finds: Option<&str>, expected: &str) -> Outcome<()> {
+    if hits.is_empty() {
+        // A value is given only with a list, so this one is for something else.
+        return if confirmed_finds.is_none() { Ok(()) } else { Err(Fail::Invalid) };
+    }
     let confirmable = hits.iter().all(|hit| screen::confirmable(hit.kind));
-    if hits.is_empty() || (confirmable && confirmed_finds == Some(expected)) {
+    if confirmable && confirmed_finds == Some(expected) {
         return Ok(());
     }
     let mut error = json!({"code": code, "hits": hits});

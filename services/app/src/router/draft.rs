@@ -66,8 +66,11 @@ pub fn routes() -> Router<AppState> {
             "/app/draft/templates/conversion/upload",
             post(templates::conversion::upload).layer(DefaultBodyLimit::max(templates::MAX_CONFIRM_UPLOAD)),
         )
-        .route("/app/draft/templates/conversion/read", post(templates::conversion::read).layer(small()))
-        .route("/app/draft/templates/conversion/message", post(templates::conversion::message).layer(small()))
+        .route("/app/draft/templates/conversion/read", post(templates::conversion::read).layer(DefaultBodyLimit::max(templates::MAX_CORRECTION)))
+        .route(
+            "/app/draft/templates/conversion/message",
+            post(templates::conversion::message).layer(DefaultBodyLimit::max(templates::MAX_CORRECTION)),
+        )
         .route("/app/draft/templates/conversion/accept", post(templates::conversion::accept).layer(small()))
         .route("/app/draft/templates/conversion/cancel", post(templates::conversion::cancel).layer(small()))
         .route("/app/draft/templates/import", post(templates::import).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))

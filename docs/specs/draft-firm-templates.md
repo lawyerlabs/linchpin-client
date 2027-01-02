@@ -51,8 +51,8 @@ The built-in Assistant of the firm server does not change.
 ## The flow
 
 1. The person opens **Draft, Templates** and uploads a Word file.
-2. The firm server checks the file (see "Before an upload leaves"). It sends nothing until the
-   check passes and the person confirms.
+2. The firm server checks the file (see "Before an upload leaves"). If the check finds something,
+   it sends nothing until the person confirms the list. Some hits stop the file.
 3. The service shows one table: **Group**, **Field**, **Found in your document**.
 4. The person corrects it by reply, such as "move start date to Client".
 5. The service marks the fields, signs the package and sends it to the firm server.
@@ -68,7 +68,7 @@ preview picture, list of people, labels or custom XML data.
 The firm server checks every part that stays in the copy: the body, headers, footers,
 footnotes, endnotes, saved text blocks, settings, field codes, links, hidden text and the
 descriptions of pictures. It also checks the name that the person gives to the template. It
-stops the upload and lists each kind of hit with its place, when:
+sends nothing at first and lists each kind of hit with its place, when:
 
 - the body has no placeholder that the converter can use (one only in a header, a footer or the
   result of a Word field is not sufficient), or
@@ -98,14 +98,16 @@ the file when the body has no usable placeholder, when the file has a tracked ch
 field uses data that the copy does not have.
 
 Every other hit can be confirmed. The page lists each hit. The person checks that nothing in the
-list is about a real client. Then the same file is sent. The confirmation value binds to the file,
-the name, the conversion and the list shown. A changed file, name or list needs a new confirmation.
-A correction follows the same rule, and its value also binds to the revision.
+list is about a real client. Then the firm server sends the cleaned copy of the same file. A
+confirmation is valid only for that file, name, conversion and list. A changed file, name or list
+needs a new confirmation. A correction follows the same rule. A changed correction, or a correction
+to a different revision of the table, needs a new confirmation.
 
-A person can confirm by mistake. A client detail in the file then leaves the firm.
+A person can confirm by mistake. A client detail in the file then leaves the firm. The page says so
+above the confirmation.
 
 **Warning:** software cannot guarantee this check. It can miss a name, a fact told in words and
-the encoded data of a drawing. It can also stop a good file. The page says so, and the person
+the encoded data of a drawing. It can also stop a good file. The upload page says that it can miss names and facts, and the person
 confirms: "This file has no information about a real client."
 
 ## The package
@@ -160,7 +162,7 @@ a blank line.
 | List | Templates, version and date. **New template** for publishers |
 | Upload | The file rules and the warning |
 | Stopped | Each hit with its sentence, and how to correct it in Word. No confirm form |
-| Confirm | Each hit, and a form to confirm that none is about a real client. The same file is sent |
+| Confirm | Each hit, and a form to confirm that none is about a real client. The cleaned copy of the same file is sent |
 | Waiting | "LawyerLabs is preparing your template" and the state |
 | Table | The fields by group. A reply box in the right panel |
 | Review | The whole document with fields marked. **Publish** |
@@ -181,7 +183,8 @@ contract goes first, in its own pull request.
 
 ## Acceptance criteria
 
-1. A file with no placeholder, a tracked change, or a field that uses data the copy does not have is not sent. A file with any other listed hit is sent only after a person confirms the list.
+1. A file with no placeholder, a tracked change, or a field that uses data the copy does not have
+   is not sent. A file with any other listed hit is sent only after a person confirms the list.
 2. A package with a changed byte or an unknown key is refused.
 3. A person without the tick cannot import or publish, also by a direct request.
 4. All wording and layout outside the fields is the same in the template and the document.

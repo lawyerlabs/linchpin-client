@@ -710,12 +710,33 @@ fn a_confirm_value_binds_to_the_file_name_and_id() {
         change(&mut body);
         body["confirmed_finds"] = confirm.clone().into();
         site.post(PERSON, "templates/conversions/upload", body).is(422, "upload_screening");
+        assert!(host.calls.lock().unwrap().is_empty());
     };
     try_with(&|body| body["name"] = "Another name".into());
     try_with(&|body| body["id"] = CONVERSION.into());
     try_with(&|body| {
         body["docx"] = STANDARD.encode(letterhead_docx_with_phone("416-555-0199")).into();
     });
+    // The list is the same, but the file is not.
+    let same_list = |text: &str| {
+        let mut body = letterhead_body();
+        body["docx"] = STANDARD
+            .encode(docx_with_text(&format!(
+                "<w:p><w:r><w:t>[Test Field] test@example.test</w:t></w:r></w:p><w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+            )))
+            .into();
+        body
+    };
+    let first = site.post(PERSON, "templates/conversions/upload", same_list("One."));
+    let mut other = same_list("Two.");
+    other["confirmed_finds"] = confirm_of(&first).into();
+    let second = site.post(PERSON, "templates/conversions/upload", other);
+    second.is(422, "upload_screening");
+    assert_eq!(first.json()["error"]["hits"], second.json()["error"]["hits"]);
+    // A file with no finds needs no value, so a value is for a different file.
+    let mut clean = upload_body("[Test Field]", true);
+    clean["confirmed_finds"] = confirm.clone().into();
+    assert_eq!(site.post(PERSON, "templates/conversions/upload", clean).status, 400);
     assert!(host.calls.lock().unwrap().is_empty());
 }
 
@@ -769,5 +790,8 @@ fn a_correction_is_refused_then_sent_with_its_confirm_value() {
     site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
     let confirm = confirm_of(&site.post(PERSON, "templates/conversions/message", message(text, None)));
     site.post(PERSON, "templates/conversions/message", message("Use one group for other@example.test", Some(&confirm))).is(422, "message_screening");
+    let mut later = message(text, Some(&confirm));
+    later["revision"] = 2.into();
+    site.post(PERSON, "templates/conversions/message", later).is(422, "message_screening");
     assert_eq!(*host.calls.lock().unwrap(), ["upload"]);
 }

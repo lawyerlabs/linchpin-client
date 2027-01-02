@@ -147,7 +147,7 @@ pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
     let mut screen = Screen::new()?;
     for (name, (ty, bytes)) in &package.parts {
         screen.text("name of a part of the file", name)?;
-        if !ty.starts_with("image/") && package.kept_details.contains(&name.to_lowercase()) {
+        if package.kept_details.contains(&name.to_lowercase()) {
             screen.hit("file_detail", "file", "")?;
         }
         if ty.starts_with("image/") {
@@ -530,9 +530,12 @@ impl Screen {
         match (stack.last(), paragraphs.last_mut()) {
             // A program shows only one of the texts, so the joined text is not certain. Word does
             // this for an emoji, which has no letters or digits. A text box has its own paragraphs.
-            (Some(Open::Text | Open::Code), Some(paragraph)) if paragraph.choices > 0 => {
+            (Some(open @ (Open::Text | Open::Code)), Some(paragraph)) if paragraph.choices > 0 => {
                 if text.chars().any(|c| c.is_alphanumeric() || c < '\u{2190}' && c != '\u{200d}') {
                     self.hit("alternate_text", place, text.trim())?;
+                }
+                if *open == Open::Code {
+                    self.fields.last_mut().unwrap_or(&mut paragraph.codes).push_str(text);
                 }
             }
             (Some(Open::Text), Some(paragraph)) => {
@@ -910,6 +913,13 @@ mod tests {
 
         let control = "<w:sdt><w:sdtPr><w:dataBinding w:storeItemID=\"{12345678-1234-1234-1234-123456789012}\"/></w:sdtPr><w:sdtContent/></w:sdt>";
         assert_eq!(kinds(&hits(&format!("{CLEAN}{control}"), &[])), [("file_detail", "body")]);
+        // A preview picture that the document also shows would stay in the copy as the preview.
+        let (preview, copy) = used(&[
+            ("_rels/.rels", RELS, rels(&[("officeDocument", "word/document.xml"), ("metadata/thumbnail", "word/media/image1.png")])),
+            ("word/_rels/document.xml.rels", RELS, rels(&[("image", "media/image1.png")])),
+            ("word/media/image1.png", "image/png", b"\x89PNG synthetic".to_vec()),
+        ]);
+        assert!(found(&preview, "file_detail", "file") && copy.is_empty(), "{preview:?}");
         let simple = |code: &str| hits(&format!("{CLEAN}<w:p><w:fldSimple w:instr=\"{code}\"/></w:p>"), &[]);
         let long = |code: &str| {
             let mark = |ty: &str| format!("<w:r><w:fldChar w:fldCharType=\"{ty}\"/></w:r>");
@@ -920,6 +930,21 @@ mod tests {
             for found_hits in [simple(code), long(code)] {
                 assert_eq!(kinds(&found_hits), [("file_detail", "body")], "{code}");
             }
+        }
+        let field = |code: &str| {
+            let mark = |ty: &str| format!("<w:r><w:fldChar w:fldCharType=\"{ty}\"/></w:r>");
+            format!("{}<w:r><w:instrText>{code}</w:instrText></w:r>{}{}", mark("begin"), mark("separate"), mark("end"))
+        };
+        for (choice, fallback) in [("TITLE", "TITLE"), ("PAGE", "TITLE"), ("TITLE", "PAGE")] {
+            let found_hits = hits(
+                &format!(
+                    "{CLEAN}<w:p><mc:AlternateContent xmlns:mc=\"{COMPATIBILITY}\"><mc:Choice Requires=\"w14\">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent></w:p>",
+                    field(choice),
+                    field(fallback)
+                ),
+                &[],
+            );
+            assert!(found(&found_hits, "file_detail", "body"), "{found_hits:?}");
         }
         for code in [" MERGEFIELD Title ", " PAGE ", " NUMPAGES ", " DATE "] {
             for found_hits in [simple(code), long(code)] {

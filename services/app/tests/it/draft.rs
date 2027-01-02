@@ -115,6 +115,8 @@ impl ShareForward for Wire {
                     422,
                     json!({"error": {"code": "upload_screening", "confirm": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "hits": [{"kind": "email", "place": "header", "sentence": "<synthetic>"}]}}),
                 )
+            } else if request.path.contains("/templates/conversions/") && (body["name"] == "Not readable" || body["text"] == "not readable") {
+                (200, json!({"id": "another", "state": "ready"}))
             } else if request.path.ends_with("/templates/conversions/upload") {
                 (200, json!({"id": body["id"], "state": "preparing"}))
             } else if request.path.ends_with("/templates/conversions/accept") {
@@ -1445,8 +1447,13 @@ async fn conversion_upload_confirm_form_resends_the_same_file() {
     assert!(!unknown.text().contains("this list"), "{}", unknown.text());
 
     desk.world().lost = None;
+    // An answer that the page cannot show keeps the file and the value also.
+    let odd = desk.ask("POST", path, upload(&confirmed).replace("Synthetic", "Not readable"), &headers).await;
+    odd.says(502, "Linchpin cannot confirm the result.");
+    assert_eq!(hidden(odd.text(), "file"), file);
+    assert_eq!(hidden(odd.text(), "confirmed_finds"), confirm);
     desk.ask("POST", path, upload(&confirmed), &headers).await.says(200, "preparing");
-    let sent = &desk.calls("conversions/upload")[2];
+    let sent = &desk.calls("conversions/upload")[3];
     assert_eq!(sent["docx"], file);
     assert_eq!(sent["confirmed_finds"], confirm);
 }
@@ -1477,6 +1484,14 @@ async fn conversion_message_confirm_form_sends_the_correction() {
     assert_eq!(hidden(unknown.text(), "revision"), "1");
     assert_eq!(hidden(unknown.text(), "text"), "confirm me");
     desk.world().lost = None;
+    // The longest correction fits in the form, also with letters that take more room.
+    let long = "\u{1f600}".repeat(1000);
+    let posted = desk.post("/app/draft/templates/conversion/message", &[("id", &id), ("revision", "1"), ("text", &long)]).await;
+    assert_ne!(posted.status, 413);
+    let odd = [("id", id.as_str()), ("revision", "1"), ("text", "not readable"), ("confirmed_finds", &confirm), ("checked", "yes")];
+    let odd = desk.post("/app/draft/templates/conversion/message", &odd).await;
+    odd.says(502, "Linchpin cannot confirm the result.");
+    assert_eq!(hidden(odd.text(), "confirmed_finds"), confirm);
     desk.post("/app/draft/templates/conversion/message", &confirmed).await.says(200, "Fields found");
-    assert_eq!(desk.calls("conversions/message")[2]["confirmed_finds"], confirm);
+    assert_eq!(desk.calls("conversions/message").last().unwrap()["confirmed_finds"], confirm);
 }
