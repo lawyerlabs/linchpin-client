@@ -73,6 +73,7 @@ stops the upload and lists each kind of hit with its place, when:
 - the body has no placeholder (one only in a header or footer is not sufficient), or
 - the file has a picture, a tracked change or a Word comment, or
 - a paragraph has text that only some programs show, or
+- a field or a control uses the document properties or the custom XML data that the copy does not have, or
 - any part has an amount of money, an email address, a telephone number or a postal code, or
 - any part has a likely name of a person, for example after "Mr.", "Ms." or "Dear".
 

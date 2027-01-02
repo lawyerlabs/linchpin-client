@@ -64,6 +64,8 @@ pub(crate) struct Package {
     /// The names of the parts that use a part, by its name in small letters. Only
     /// `remove_file_details` fills it.
     pub users: BTreeMap<String, BTreeSet<String>>,
+    /// The details of the file, by name in small letters, that stay because the document uses them.
+    pub kept_details: BTreeSet<String>,
     budget: Budget,
 }
 
@@ -141,7 +143,7 @@ impl Package {
             let ty = overrides.get(&format!("/{name}")).or_else(|| defaults.get(&extension(&name))).ok_or_else(|| refused("part_without_type"))?;
             parts.insert(name, (ty.clone(), bytes));
         }
-        Ok(Self { links: BTreeSet::new(), parts, users: BTreeMap::new(), budget })
+        Ok(Self { links: BTreeSet::new(), parts, users: BTreeMap::new(), kept_details: BTreeSet::new(), budget })
     }
 
     /// Check each part.
@@ -182,38 +184,50 @@ impl Package {
     /// another way stays, so that the file still opens.
     pub(crate) fn remove_file_details(&mut self) -> Result<(), Error> {
         let mut details = BTreeSet::new();
+        let mut budget = Budget::default();
         for (name, (ty, bytes)) in &self.parts {
             if is_rels(name, ty) {
                 let owner = rels_owner(name);
-                relationships(bytes, |attrs| {
+                relationships(bytes, &mut budget, |attrs| {
                     if let Some(target) = internal_target(&owner, attrs)? {
                         if detail_relationship(required(attrs, "Type")?) {
                             details.insert(target);
                         } else {
-                            self.users.entry(target).or_default().insert(owner.clone());
+                            self.users.entry(target).or_default().insert(owner.to_lowercase());
                         }
                     }
                     Ok(())
                 })?;
             }
         }
-        let removed: BTreeSet<String> = self
+        let mut removed: BTreeSet<String> = self
             .parts
             .iter()
             .map(|(name, (ty, _))| (name.to_lowercase(), ty))
             .filter(|(name, ty)| {
                 let named = || details.contains(name) || name.starts_with("docprops/") || name.starts_with("customxml/");
-                !self.users.contains_key(name) && (detail_type(ty) || (*ty == "application/xml" || ty.starts_with("image/")) && named())
+                detail_type(ty) || (*ty == "application/xml" || ty.starts_with("image/")) && named()
             })
             .map(|(name, _)| name)
             .collect();
+        // A detail stays if a part that stays uses it. That can keep the next one, so repeat.
+        loop {
+            let used = |name: &String| self.users.get(name).is_some_and(|users| users.iter().any(|user| !removed.contains(user)));
+            let kept: BTreeSet<String> = removed.iter().filter(|name| used(name)).cloned().collect();
+            if kept.is_empty() {
+                break;
+            }
+            removed.retain(|name| !kept.contains(name));
+            self.kept_details.extend(kept);
+        }
         self.parts.retain(|name, (ty, _)| {
             let owner = if is_rels(name, ty) { rels_owner(name) } else { name.clone() };
             !removed.contains(&owner.to_lowercase())
         });
+        let mut budget = Budget::default();
         for (name, (ty, bytes)) in &mut self.parts {
             if is_rels(name, ty) {
-                *bytes = without(&rels_owner(name), bytes, &removed)?;
+                *bytes = without(&rels_owner(name), bytes, &mut budget, &removed)?;
             }
         }
         Ok(())
@@ -248,15 +262,15 @@ impl Package {
 }
 
 /// Read each relationship of a relationship part.
-fn relationships(bytes: &[u8], mut each: impl FnMut(&Types) -> Result<(), Error>) -> Result<(), Error> {
-    parse_xml(bytes, &mut Budget::default(), |depth, ns, local, attrs| if is_relationship(depth, ns, local)? { each(attrs) } else { Ok(()) })
+fn relationships(bytes: &[u8], budget: &mut Budget, mut each: impl FnMut(&Types) -> Result<(), Error>) -> Result<(), Error> {
+    parse_xml(bytes, budget, |depth, ns, local, attrs| if is_relationship(depth, ns, local)? { each(attrs) } else { Ok(()) })
 }
 
 /// A relationship part without the relationships to the removed parts.
-fn without(owner: &str, bytes: &[u8], removed: &BTreeSet<String>) -> Result<Vec<u8>, Error> {
+fn without(owner: &str, bytes: &[u8], budget: &mut Budget, removed: &BTreeSet<String>) -> Result<Vec<u8>, Error> {
     use quick_xml::escape::escape;
     let mut out = format!("<Relationships xmlns=\"{RELS_NS}\">");
-    relationships(bytes, |attrs| {
+    relationships(bytes, budget, |attrs| {
         if internal_target(owner, attrs)?.is_none_or(|target| !removed.contains(&target)) {
             out += "<Relationship";
             for key in ["Id", "Type", "Target", "TargetMode"] {

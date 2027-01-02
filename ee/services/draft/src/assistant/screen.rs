@@ -55,6 +55,15 @@ impl Paragraph {
     }
 }
 
+/// The texts for different programs at one place. Only one of them is shown.
+struct Alternates {
+    /// If there was a placeholder before this place.
+    before: bool,
+    /// Each text has a placeholder, and there is one for a program that knows none of the others.
+    all: bool,
+    fallback: bool,
+}
+
 /// What an open element means for the text in it.
 #[derive(Clone, Copy, PartialEq)]
 enum Open {
@@ -64,6 +73,8 @@ enum Open {
     Control,
     ControlSettings,
     Choices,
+    BlockChoices,
+    Choice,
     Other,
 }
 
@@ -98,9 +109,13 @@ pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
     let mut screen = Screen::new()?;
     for (name, (ty, bytes)) in &package.parts {
         screen.text("name of a part of the file", name)?;
+        if !ty.starts_with("image/") && package.kept_details.contains(&name.to_lowercase()) {
+            screen.hit("file_detail", "file", "")?;
+        }
         if ty.starts_with("image/") {
-            let users = package.users.get(&name.to_lowercase()).into_iter().flatten().filter_map(|user| package.parts.get(user));
-            let places: BTreeSet<_> = users.map(|(ty, _)| place(ty)).collect();
+            let users = package.users.get(&name.to_lowercase());
+            let used_by = |part: &str| users.is_some_and(|users| users.contains(&part.to_lowercase()));
+            let places: BTreeSet<_> = package.parts.iter().filter(|(part, _)| used_by(part)).map(|(_, (ty, _))| place(ty)).collect();
             for place in if places.is_empty() { BTreeSet::from(["file"]) } else { places } {
                 screen.hit("picture", place, "")?;
             }
@@ -129,6 +144,7 @@ fn place(ty: &str) -> &'static str {
         "fontTable+xml" => "list of fonts",
         "theme+xml" => "theme",
         "relationships+xml" => "link",
+        "application/xml" => "file",
         _ => "document settings",
     }
 }
@@ -179,10 +195,15 @@ impl Screen {
             if structural && !matches!(*kind, "email" | "likely_name") {
                 continue;
             }
+            let mut shown = 0;
             for found in rule.find_iter(text) {
                 self.found += 1;
                 if self.found > MAX_FINDINGS {
                     return Err(Error::refused("screening_too_large"));
+                }
+                // The text of the last hit shows this one also.
+                if found.start() < shown {
+                    continue;
                 }
                 if *kind == "likely_name" && general_salutation(found.as_str(), &text[found.end()..]) {
                     continue;
@@ -196,6 +217,7 @@ impl Screen {
                 let start = previous.max(previous_period).map_or(first, |i| first + i);
                 let next = after.find(['!', '?', '\n']).into_iter().chain(after.find(". ")).min();
                 let end = next.map_or(last, |i| found.end() + i + 1);
+                shown = end;
                 self.hit(kind, place, text[start..end].trim())?;
             }
         }
@@ -204,16 +226,73 @@ impl Screen {
 
     /// Check text that can hold an address of the web, where "%40" can stand for "@".
     fn address(&mut self, place: &'static str, text: &str) -> Result<(), Error> {
-        let before = self.found;
+        let before = self.hits.len();
         let decoded = percent_decoded(text);
         self.text(place, &decoded)?;
-        if before == self.found && decoded != text { self.text(place, text) } else { Ok(()) }
+        if before == self.hits.len() && decoded != text { self.text(place, text) } else { Ok(()) }
+    }
+
+    /// Check field codes, one on each line. The copy has no properties of the file, so a field that
+    /// shows one would lose its text.
+    fn codes(&mut self, place: &'static str, codes: &str) -> Result<(), Error> {
+        const PROPERTIES: [&str; 8] = ["DOCPROPERTY", "INFO", "TITLE", "SUBJECT", "AUTHOR", "KEYWORDS", "COMMENTS", "LASTSAVEDBY"];
+        for code in codes.lines() {
+            let name = code.split_whitespace().next().unwrap_or("");
+            if PROPERTIES.iter().any(|property| name.eq_ignore_ascii_case(property)) {
+                self.hit("file_detail", place, code.trim())?;
+            }
+        }
+        self.address(place, codes)
+    }
+
+    /// Check the marks that an element sets on the file, for which the text does not matter.
+    fn mark(&mut self, place: &'static str, local: &str) -> Result<(), Error> {
+        let change = ["moveFrom", "moveTo", "customXmlIns", "customXmlDel", "customXmlMove"].iter().any(|start| local.starts_with(start));
+        if change || matches!(local, "ins" | "del" | "cellIns" | "cellDel" | "cellMerge") || local.ends_with("Change") {
+            self.hit("tracked_change", place, "")?;
+        }
+        if local == "comment" {
+            self.hit("comment", "file", "")?;
+        }
+        Ok(())
+    }
+
+    fn open_choice(&mut self, alternates: &mut [Alternates], fallback: bool) -> Open {
+        self.placeholder = false;
+        if let Some(alternates) = alternates.last_mut() {
+            alternates.fallback |= fallback;
+        }
+        Open::Choice
+    }
+
+    /// The start and the end of the texts for different programs, and of one of them. A
+    /// placeholder counts only if each text has one.
+    fn alternates(&mut self, alternates: &mut Vec<Alternates>, ended: Option<Open>) {
+        match ended {
+            None => alternates.push(Alternates { before: self.placeholder, all: true, fallback: false }),
+            Some(Open::Choice) => {
+                if let Some(alternates) = alternates.last_mut() {
+                    alternates.all &= self.placeholder;
+                }
+            }
+            Some(_) => {
+                if let Some(Alternates { before, all, fallback }) = alternates.pop() {
+                    self.placeholder = before || all && fallback;
+                }
+            }
+        }
     }
 
     /// Check the values of the attributes of one element.
     fn attributes(&mut self, place: &'static str, local: &str, attributes: &[(String, String)]) -> Result<(), Error> {
+        // Word binds a control to the properties or the data that the copy does not have.
+        if local == "dataBinding" {
+            self.hit("file_detail", place, "")?;
+        }
         for (name, value) in attributes {
-            if matches!(name.as_str(), "Target" | "instr" | "href" | "src") {
+            if name == "instr" {
+                self.codes(place, value)?;
+            } else if matches!(name.as_str(), "Target" | "href" | "src") {
                 self.address(place, value)?;
             } else {
                 self.scan(place, value, !wording(local, name) && structural(name, value))?;
@@ -230,19 +309,15 @@ impl Screen {
         let mut stack = Vec::new();
         let mut controls = Vec::<Control>::new();
         let mut paragraphs = Vec::<Paragraph>::new();
+        let mut alternates = Vec::<Alternates>::new();
         loop {
             match reader.read_event().map_err(|_| bad())? {
                 Event::Start(element) => {
                     let (ns, local) = reader.resolver().resolve_element(element.name());
                     let word = matches!(ns, ResolveResult::Bound(ns) if WORD.contains(&ns.into_inner()));
                     let local = local.into_inner();
-                    if word
-                        && (matches!(local, "ins" | "del" | "moveFrom" | "moveTo" | "cellIns" | "cellDel" | "cellMerge") || local.ends_with("Change"))
-                    {
-                        self.hit("tracked_change", place, "")?;
-                    }
-                    if word && local == "comment" {
-                        self.hit("comment", "file", "")?;
+                    if word {
+                        self.mark(place, local)?;
                     }
                     let attributes = attributes(&element)?;
                     self.attributes(place, local, &attributes)?;
@@ -260,7 +335,7 @@ impl Screen {
                         "instrText" | "delInstrText" if word => Open::Code,
                         "fldChar" if word => {
                             if let Some(paragraph) = paragraphs.last_mut() {
-                                paragraph.codes.push(' ');
+                                paragraph.codes.push('\n');
                             }
                             Open::Other
                         }
@@ -274,7 +349,11 @@ impl Screen {
                             Open::Other
                         }
                         "AlternateContent" if matches!(ns, ResolveResult::Bound(ns) if ns.into_inner() == COMPATIBILITY) => {
-                            paragraphs.last_mut().map_or(Open::Other, Paragraph::open_choices)
+                            self.alternates(&mut alternates, None);
+                            paragraphs.last_mut().map_or(Open::BlockChoices, Paragraph::open_choices)
+                        }
+                        "Choice" | "Fallback" if matches!(stack.last(), Some(Open::Choices | Open::BlockChoices)) => {
+                            self.open_choice(&mut alternates, local == "Fallback")
                         }
                         "sdt" if word => {
                             controls.push(Control { inline: !paragraphs.is_empty(), ..Control::default() });
@@ -307,9 +386,14 @@ impl Screen {
                         let paragraph = paragraphs.pop().ok_or_else(bad)?;
                         self.placeholder |= main && self.marker.is_match(&paragraph.text);
                         self.text(place, &paragraph.text)?;
-                        self.address(place, &paragraph.codes)?;
+                        self.codes(place, &paragraph.codes)?;
                     }
-                    Some(Open::Choices) => paragraphs.last_mut().ok_or_else(bad)?.choices -= 1,
+                    Some(ended @ (Open::Choices | Open::BlockChoices | Open::Choice)) => {
+                        if ended == Open::Choices {
+                            paragraphs.last_mut().ok_or_else(bad)?.choices -= 1;
+                        }
+                        self.alternates(&mut alternates, Some(ended));
+                    }
                     _ => {}
                 },
                 Event::Eof => break,
@@ -353,7 +437,8 @@ fn attributes(element: &BytesStart<'_>) -> Result<Vec<(String, String)>, Error> 
 /// "Dear Sir or Madam" names nobody, but "Dear Sir John" does.
 fn general_salutation(found: &str, after: &str) -> bool {
     let word = found.strip_prefix("Dear").map(str::trim_start).unwrap_or("");
-    let name_follows = after.starts_with(char::is_whitespace) && after.trim_start().starts_with(char::is_uppercase);
+    let next = after.split_whitespace().next().unwrap_or("");
+    let name_follows = after.starts_with(char::is_whitespace) && next.starts_with(char::is_uppercase) && !next.eq_ignore_ascii_case("or");
     matches!(word, "Sir" | "Sirs" | "Madam" | "Mesdames" | "Counsel" | "Client") && !name_follows
 }
 
@@ -377,6 +462,8 @@ fn wording(element: &str, attribute: &str) -> bool {
     match attribute {
         // Descriptions of drawings, screen tips, the text of a watermark, and names of things.
         "descr" | "title" | "alt" | "tooltip" | "string" | "name" | "instr" | "displayText" | "author" | "initials" => true,
+        // Names of fonts and places.
+        "typeface" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "anchor" | "lastValue" => true,
         "val" => matches!(
             element,
             "alias"
@@ -393,6 +480,10 @@ fn wording(element: &str, attribute: &str) -> bool {
                 | "connectString"
                 | "mailSubject"
                 | "addressFieldName"
+                | "altName"
+                | "attr"
+                | "tblCaption"
+                | "tblDescription"
         ),
         "value" => element == "listItem",
         _ => false,
@@ -558,6 +649,7 @@ mod tests {
             "{CLEAN}<w:p><w:r><w:rPr><w:rPrChange w:id=\"1\" w:author=\"Synthetic Author\" w:date=\"2027-01-01T00:00:00Z\"/></w:rPr><w:t>Clean.</w:t></w:r></w:p>"
         );
         assert!(found(&hits(&body, &[]), "tracked_change", "body"));
+        assert!(found(&hits(&format!("{CLEAN}<w:customXmlDelRangeStart w:id=\"1\"/>"), &[]), "tracked_change", "body"));
     }
 
     #[test]
@@ -702,6 +794,55 @@ mod tests {
     }
 
     #[test]
+    fn a_detail_that_the_document_uses_stops_the_file() {
+        let core = "application/vnd.openxmlformats-package.core-properties+xml";
+        let used = |extra: &[(&str, &str, Vec<u8>)]| prepare(&package(CLEAN, extra)).unwrap();
+        let props = || b"<props/>".to_vec();
+        let (kept, _) = used(&[("word/_rels/document.xml.rels", RELS, rels(&[("header", "details.xml")])), ("word/details.xml", core, props())]);
+        assert_eq!(kinds(&kept), [("file_detail", "file")]);
+        // A removed part does not keep another one.
+        let (gone, copy) = used(&[
+            ("word/_rels/document.xml.rels", RELS, rels(&[("customXml", "data.xml")])),
+            ("word/data.xml", "application/xml", props()),
+            ("word/_rels/data.xml.rels", RELS, rels(&[("other", "details.xml")])),
+            ("word/details.xml", core, props()),
+        ]);
+        assert_eq!(kinds(&gone), []);
+        assert_eq!(Package::open(&copy).unwrap().parts.len(), 2);
+
+        let control = "<w:sdt><w:sdtPr><w:dataBinding w:storeItemID=\"{12345678-1234-1234-1234-123456789012}\"/></w:sdtPr><w:sdtContent/></w:sdt>";
+        assert_eq!(kinds(&hits(&format!("{CLEAN}{control}"), &[])), [("file_detail", "body")]);
+        let simple = |code: &str| hits(&format!("{CLEAN}<w:p><w:fldSimple w:instr=\"{code}\"/></w:p>"), &[]);
+        let long = |code: &str| {
+            let mark = |ty: &str| format!("<w:r><w:fldChar w:fldCharType=\"{ty}\"/></w:r>");
+            let code = format!("<w:r><w:instrText>{code}</w:instrText></w:r>");
+            hits(&format!("{CLEAN}<w:p>{}{code}{}{}</w:p>", mark("begin"), mark("separate"), mark("end")), &[])
+        };
+        for found_hits in [simple(" DOCPROPERTY Matter "), long(" Title "), long(" DOCPROPERTY Matter ")] {
+            assert_eq!(kinds(&found_hits), [("file_detail", "body")]);
+        }
+        for found_hits in [simple(" MERGEFIELD Title "), long(" MERGEFIELD Title "), long(" PAGE ")] {
+            assert_eq!(kinds(&found_hits), []);
+        }
+    }
+
+    #[test]
+    fn a_placeholder_counts_only_if_each_program_shows_one() {
+        let choices = |choice: &str, fallback: &str| {
+            let xml = format!(
+                "<mc:AlternateContent xmlns:mc=\"{COMPATIBILITY}\"><mc:Choice Requires=\"w14\">{}</mc:Choice>{fallback}</mc:AlternateContent>",
+                para(choice)
+            );
+            kinds(&hits(&xml, &[])).contains(&("no_placeholder", "body"))
+        };
+        let fallback = |text: &str| format!("<mc:Fallback>{}</mc:Fallback>", para(text));
+        assert!(!choices("[Name]", &fallback("[Name]")));
+        assert!(choices("[Name]", &fallback("Clean.")));
+        assert!(choices("Clean.", &fallback("[Name]")));
+        assert!(choices("[Name]", ""));
+    }
+
+    #[test]
     fn a_picture_is_reported_where_it_is_used() {
         let png = b"\x89PNG synthetic".to_vec();
         let found_hits = hits(
@@ -737,8 +878,10 @@ mod tests {
         for value in [EMAIL, "416-555-0100", "Dr. Rowan"] {
             assert_eq!(hits(CLEAN, &[("word/fontTable.xml", &ty, fonts(value))]).len(), 1, "{value}");
         }
-        for value in ["A1B2C3", "4165550100", "-4165550100", "416555.0100pt", "{12345678-1234-1234-1234-123456789012}", "Calibri"] {
-            assert_eq!(kinds(&hits(CLEAN, &[("word/fontTable.xml", &ty, fonts(value))])), [], "{value}");
+        assert_eq!(hits(CLEAN, &[("word/fontTable.xml", &ty, fonts("4165550100"))]).len(), 1);
+        assert_eq!(kinds(&hits(CLEAN, &[("word/fontTable.xml", &ty, fonts("Calibri"))])), []);
+        for value in ["A1B2C3", "4165550100", "-4165550100", "416555.0100pt", "{12345678-1234-1234-1234-123456789012}"] {
+            assert_eq!(kinds(&hits(&format!("{CLEAN}<w:p w:id=\"{value}\"/>"), &[])), [], "{value}");
         }
         assert!(found(&hits(CLEAN, &[(&format!("word/{EMAIL}.xml"), &ty, fonts("Calibri"))]), "email", "name of a part of the file"));
     }
@@ -771,13 +914,14 @@ mod tests {
     fn many_equal_findings_take_little_time_and_stop() {
         let many = |n| prepare(&package(&format!("{CLEAN}{}", para(&" $1".repeat(n))), &[]));
         let (found_hits, copy) = many(5_000).unwrap();
-        assert!(copy.is_empty() && found_hits.iter().all(|hit| hit.kind == "money" && hit.sentence.len() <= 2 * CONTEXT + 2), "{}", found_hits.len());
+        assert!(copy.is_empty() && found_hits.len() <= 3, "{}", found_hits.len());
+        assert!(found_hits.iter().all(|hit| hit.kind == "money" && hit.sentence.len() <= 2 * CONTEXT + 2));
         assert!(matches!(many(MAX_FINDINGS + 1), Err(Error::Refused { code: "screening_too_large", .. })));
     }
 
     #[test]
     fn a_general_salutation_is_not_a_name() {
-        for text in ["Dear Sir or Madam:", "Dear Sir/Madam,", "Dear Counsel:"] {
+        for text in ["Dear Sir or Madam:", "Dear Sir Or Madam:", "Dear Sir/Madam,", "Dear Counsel:"] {
             assert_eq!(kinds(&hits(&format!("{CLEAN}{}", para(text)), &[])), [], "{text}");
         }
         for text in ["Dear Sir Rowan,", "Dear Madam Rowan:", "Dear Rowan,"] {
