@@ -497,4 +497,12 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn merge_field_after_dear_is_not_a_name() {
+        let body = format!("{CLEAN}<w:p><w:r><w:t>Dear </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> MERGEFIELD ClientName </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
+        let found_hits = hits(&body, &[]);
+        assert!(!found_hits.iter().any(|hit| hit.kind == "likely_name"), "{found_hits:?}");
+        assert!(found_hits.is_empty(), "{found_hits:?}");
+    }
 }
