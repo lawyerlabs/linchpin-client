@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::assistant::{Reply as HostedReply, Request, screen, valid_uuid};
+use crate::docx::strip_document_properties;
 
 pub(super) struct Assistant {
     hosted: Box<dyn Hosted>,
@@ -174,10 +175,11 @@ fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
     if !hits.is_empty() {
         return Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":"upload_screening","hits":hits}})));
     }
+    let cleaned = strip_document_properties(&docx).map_err(|_| Fail::Unavailable)?;
     let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
     let grant = effect(service, token, &first, &body.caller)?;
-    let result = assistant.call(&hosted_id, Request::Upload { name, docx: &docx });
+    let result = assistant.call(&hosted_id, Request::Upload { name, docx: &cleaned });
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
     conversion_view(&body.id, &hosted_id, result?)
 }
@@ -194,6 +196,10 @@ fn message(service: &Service, token: &Secret, body: Message) -> Outcome<Reply> {
     let text = body.text.trim();
     if body.revision == 0 || text.is_empty() || text.chars().count() > 1000 {
         return Err(Fail::Invalid);
+    }
+    let hits = screen::check_text(text)?;
+    if !hits.is_empty() {
+        return Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":"upload_screening","hits":hits}})));
     }
     let (assistant, first, person) = admit(service, token, &body.caller)?;
     let (id, hosted_id) = scoped_id(&body.id, &person)?;
