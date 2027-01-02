@@ -443,4 +443,58 @@ mod tests {
         let found_hits = hits(CLEAN, &[("word/media/image1.png", "image/png", png)]);
         assert!(found(&found_hits, "picture", "file"), "{found_hits:?}");
     }
+
+    #[test]
+    fn realistic_file_is_accepted_and_copy_drops_file_details() {
+        let rels_ns = "http://schemas.openxmlformats.org/package/2006/relationships";
+        let root_rels = format!("<Relationships xmlns=\"{rels_ns}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties\" Target=\"docProps/app.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/thumbnail\" Target=\"docProps/thumbnail.jpeg\"/></Relationships>");
+        let doc_rels = format!("<Relationships xmlns=\"{rels_ns}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>");
+        let core = format!("<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator>{EMAIL}</dc:creator><dc:title>Synthetic template</dc:title></cp:coreProperties>");
+        let app = "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Synthetic Word</Application></Properties>";
+        let custom = format!("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\"><property name=\"ClientEmail\" lcid=\"1033\">{EMAIL}</property></Properties>");
+        let item = format!("<data><email>{EMAIL}</email></data>");
+        let body = format!("{CLEAN}<w:p><w:r><w:t>Dear [Client Name], this letter is clean.</w:t></w:r></w:p>");
+        let extra: Vec<(&str, &str, Vec<u8>)> = vec![
+            ("_rels/.rels", "application/vnd.openxmlformats-package.relationships+xml", root_rels.into_bytes()),
+            ("word/_rels/document.xml.rels", "application/vnd.openxmlformats-package.relationships+xml", doc_rels.into_bytes()),
+            ("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml", core.into_bytes()),
+            ("docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml", app.as_bytes().to_vec()),
+            ("docProps/custom.xml", "application/vnd.openxmlformats-officedocument.custom-properties+xml", custom.into_bytes()),
+            ("docProps/thumbnail.jpeg", "image/jpeg", vec![0xff, 0xd8, 0xff, 0x00]),
+            ("customXml/item1.xml", "application/vnd.openxmlformats-officedocument.customXml+xml", item.into_bytes()),
+            ("customXml/itemProps1.xml", "application/vnd.openxmlformats-officedocument.customXmlProperties+xml", b"<itemProps/>".to_vec()),
+            ("word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml", format!("<w:styles xmlns:w=\"{W}\"/>").into_bytes()),
+        ];
+        let original = package(&body, &extra);
+        let (first_hits, first) = prepare(&original).unwrap();
+        let (second_hits, second) = prepare(&original).unwrap();
+        assert!(first_hits.is_empty() && second_hits.is_empty(), "{first_hits:?}");
+        assert_eq!(first, second, "two runs give the same bytes");
+        let names = |bytes: &[u8]| {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+            let mut out = Vec::new();
+            for i in 0..z.len() {
+                out.push(z.by_index(i).unwrap().name().unwrap().into_owned());
+            }
+            out
+        };
+        let text_of = |bytes: &[u8]| {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+            let mut xml = String::new();
+            std::io::Read::read_to_string(&mut z.by_name("word/document.xml").unwrap(), &mut xml).unwrap();
+            xml.split("<w:t").skip(1).filter_map(|part| part.split_once('>')?.1.split('<').next().map(str::to_owned)).collect::<Vec<_>>()
+        };
+        let copy_names = names(&first);
+        assert!(copy_names.iter().all(|name| !name.starts_with("docProps/") && !name.starts_with("customXml/")), "{copy_names:?}");
+        assert_eq!(text_of(&original), text_of(&first));
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(first.clone())).unwrap();
+        for i in 0..z.len() {
+            let mut entry = z.by_index(i).unwrap();
+            if entry.name().unwrap().ends_with(".rels") {
+                let mut xml = String::new();
+                std::io::Read::read_to_string(&mut entry, &mut xml).unwrap();
+                assert!(!xml.contains("docProps") && !xml.contains("customXml"), "{xml}");
+            }
+        }
+    }
 }
