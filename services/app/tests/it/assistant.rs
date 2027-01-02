@@ -126,25 +126,44 @@ async fn run_returns_supported_answer_with_citation() {
     assert!(body.contains("\"source_id\":\"doc_7f3a\""), "{body}");
 }
 
+async fn fresh_run(assistant: &std::sync::Arc<AssistantState>, question: &str) -> (StatusCode, String) {
+    let (token, revision, _) = preflight_token_with(assistant).await;
+    run(assistant, &token, &revision, question).await
+}
+
+async fn preflight_token_with(assistant: &std::sync::Arc<AssistantState>) -> (String, String, std::sync::Arc<AssistantState>) {
+    let (s, body) = post(
+        assistant_state_shared(assistant),
+        "/app/assistant/api/preflight",
+        r#"{"source_ids":["doc_7f3a","doc_91c2"]}"#,
+        Some(&format!("https://{HOST}")),
+        Some(&session()),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    (v["preflight_token"].as_str().unwrap().to_owned(), v["policy_revision"].as_str().unwrap().to_owned(), assistant.clone())
+}
+
 #[tokio::test]
 async fn run_mock_scenarios() {
-    let (token, revision, assistant) = preflight_token().await;
-    let (_, body) = run(&assistant, &token, &revision, "mock:unsupported").await;
+    let assistant = AssistantState::mock();
+    let (_, body) = fresh_run(&assistant, "mock:unsupported").await;
     assert!(body.contains("\"support\":\"unsupported\""), "{body}");
-    let (_, body) = run(&assistant, &token, &revision, "mock:partial").await;
+    let (_, body) = fresh_run(&assistant, "mock:partial").await;
     assert!(body.contains("\"support\":\"partial\""), "{body}");
     assert!(body.contains("\"removed_citations\":1"), "{body}");
-    let (_, body) = run(&assistant, &token, &revision, "mock:notice:conversion_incomplete").await;
+    let (_, body) = fresh_run(&assistant, "mock:notice:conversion_incomplete").await;
     assert!(body.contains("conversion_incomplete"), "{body}");
 }
 
 #[tokio::test]
 async fn run_error_pre_and_post() {
-    let (token, revision, assistant) = preflight_token().await;
-    let (s, body) = run(&assistant, &token, &revision, "mock:error-pre:model_unavailable").await;
+    let assistant = AssistantState::mock();
+    let (s, body) = fresh_run(&assistant, "mock:error-pre:model_unavailable").await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "model_unavailable");
-    let (s, body) = run(&assistant, &token, &revision, "mock:error-post:timeout").await;
+    let (s, body) = fresh_run(&assistant, "mock:error-post:timeout").await;
     assert_eq!(s, StatusCode::OK);
     assert!(body.contains("event: error"), "{body}");
     assert!(body.contains("\"reason\":\"timeout\""), "{body}");
@@ -152,13 +171,24 @@ async fn run_error_pre_and_post() {
 
 #[tokio::test]
 async fn run_rejects_unknown_token_and_stale_revision() {
-    let (token, revision, assistant) = preflight_token().await;
+    let (_, revision, assistant) = preflight_token().await;
     let (s, body) = run(&assistant, "no-such-token", &revision, "hi").await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "preflight_expired");
+    let (token, _, assistant) = preflight_token().await;
     let (s, body) = run(&assistant, &token, "stale", "hi").await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "policy_stale");
+}
+
+#[tokio::test]
+async fn run_consumes_token_first_use_reuse_returns_expired() {
+    let (token, revision, assistant) = preflight_token().await;
+    let (s, body) = run(&assistant, &token, &revision, "When does the lease end?").await;
+    assert_eq!(s, StatusCode::OK, "first use must succeed: {body}");
+    let (s, body) = run(&assistant, &token, &revision, "When does the lease end?").await;
+    assert_eq!(s, StatusCode::CONFLICT, "reuse must fail: {body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "preflight_expired");
 }
 
 #[tokio::test]
@@ -307,4 +337,45 @@ async fn a_slow_model_does_not_stop_other_requests() {
     let _ = release.send(());
     assert!(tokio::task::spawn_blocking(move || stub.join().unwrap()).await.unwrap(), "the health check waited for the model");
     run.await.unwrap();
+}
+
+#[tokio::test]
+async fn busy_reason_when_semaphore_exhausted() {
+    let assistant = AssistantState::loopback("http://127.0.0.1:1", "test-model").unwrap();
+    // Exhaust all 4 permits.
+    let mut permits = assistant.exhaust_workers();
+    // Build state with chat grant so loopback mode passes entitlement checks.
+    let plan = plan_stub_with_chat(true);
+    let mut s = make_staff_state();
+    s.plan = Some(plan);
+    s.assistant = Some(assistant.clone());
+    let origin = format!("https://{HOST}");
+    let (status, body) = post(s.clone(), "/app/assistant/api/preflight", r#"{"source_ids":["doc_7f3a","doc_91c2"]}"#, Some(&origin), Some(&session())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let token = v["preflight_token"].as_str().unwrap().to_owned();
+    let revision = v["policy_revision"].as_str().unwrap().to_owned();
+    // The runs route should refuse with busy before consuming the preflight token.
+    let state = s.clone();
+    let (status, body) = post(state, "/app/assistant/api/runs", &serde_json::to_string(&json!({
+        "preflight_token": token,
+        "policy_revision": revision,
+        "source_ids": ["doc_7f3a", "doc_91c2"],
+        "question": "When does the lease end?",
+    })).unwrap(), Some(&origin), Some(&session())).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "busy");
+    // The token is not consumed (busy check happens before token removal).
+    drop(permits.pop());
+    let state = s.clone();
+    let (status, body) = post(state, "/app/assistant/api/runs", &serde_json::to_string(&json!({
+        "preflight_token": token,
+        "policy_revision": revision,
+        "source_ids": ["doc_7f3a", "doc_91c2"],
+        "question": "When does the lease end?",
+    })).unwrap(), Some(&origin), Some(&session())).await;
+    // Model at 127.0.0.1:1 is not listening, so loopback fails with model_unavailable.
+    // But the token was consumed (not preflight_expired), proving busy preserved it.
+    assert_ne!(status, StatusCode::CONFLICT, "token must not be preflight_expired: {body}");
+    assert_ne!(serde_json::from_str::<Value>(&body).unwrap()["reason"], "preflight_expired", "{body}");
 }

@@ -59,6 +59,7 @@ pub struct AssistantState {
     pub mode: AssistantMode,
     tokens: Mutex<HashMap<String, Binding>>,
     pub(crate) test: Option<Arc<tokio::sync::Mutex<Box<dyn TestAccess>>>>,
+    workers: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Clone)]
@@ -102,11 +103,11 @@ impl AssistantState {
     }
 
     pub fn disabled() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Disabled, test: None, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self { mode: AssistantMode::Disabled, test: None, tokens: Mutex::new(HashMap::new()), workers: Arc::new(tokio::sync::Semaphore::new(4)) })
     }
 
     pub fn mock() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Mock, test: None, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self { mode: AssistantMode::Mock, test: None, tokens: Mutex::new(HashMap::new()), workers: Arc::new(tokio::sync::Semaphore::new(4)) })
     }
 
     /// Loopback mode only for a literal loopback IP base URL with a
@@ -123,6 +124,7 @@ impl AssistantState {
             mode: AssistantMode::Loopback { client: Arc::new(client), model: display_name(model).to_owned() },
             test: access.map(|access| Arc::new(tokio::sync::Mutex::new(access))),
             tokens: Mutex::new(HashMap::new()),
+            workers: Arc::new(tokio::sync::Semaphore::new(4)),
         }))
     }
 }
@@ -386,9 +388,20 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     {
         return reason_response("invalid_request");
     }
+    // Acquire the worker permit before consuming the token so a busy refusal does not waste it.
+    let _permit = match &assistant.mode {
+        AssistantMode::Loopback { .. } => {
+            match Arc::clone(&assistant.workers).try_acquire_owned() {
+                Ok(p) => Some(p),
+                Err(tokio::sync::TryAcquireError::NoPermits) => return reason_response("busy"),
+                Err(tokio::sync::TryAcquireError::Closed) => return reason_response("internal"),
+            }
+        }
+        _ => None,
+    };
     let binding = {
-        let tokens = assistant.tokens.lock().unwrap();
-        tokens.get(token).cloned()
+        let mut tokens = assistant.tokens.lock().unwrap();
+        tokens.remove(token)
     };
     let Some(binding) = binding else {
         return reason_response("preflight_expired");
@@ -419,10 +432,22 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
         // The model call blocks for up to its read timeout, so it must not hold a server thread.
         AssistantMode::Loopback { client, .. } => {
+            let _permit = _permit.expect("permit acquired above for loopback");
             let (client, question) = (client.clone(), question.to_owned());
-            tokio::task::spawn_blocking(move || loopback_run(&client, &question, &resolved, &binding))
+            let result = tokio::task::spawn_blocking(move || {
+                let _p = _permit;
+                loopback_run(&client, &question, &resolved, &binding)
+            })
                 .await
-                .unwrap_or_else(|_| reason_response("internal"))
+                .unwrap_or_else(|_| reason_response("internal"));
+            // Re-check entitlement after model call; access may have been revoked.
+            let Ok((_, session)) = assistant_identity(&state, &headers).await else {
+                return reason_response("not_entitled");
+            };
+            if !assistant_entitled(&state, &assistant, session).await {
+                return reason_response("not_entitled");
+            }
+            result
         }
     }
 }
@@ -638,5 +663,14 @@ impl AssistantState {
         tokio::task::spawn_blocking(move || if access.actor(&subject, Phase::Disclosure).as_ref() == Some(&user) { outcome } else { Denied })
             .await
             .unwrap_or(Denied)
+    }
+}
+
+impl AssistantState {
+    /// Exhaust all worker permits so the next call gets `busy`. Returns the permits; drop them to free.
+    pub fn exhaust_workers(&self) -> Vec<tokio::sync::OwnedSemaphorePermit> {
+        (0..self.workers.available_permits())
+            .map(|_| self.workers.clone().try_acquire_owned().unwrap())
+            .collect()
     }
 }

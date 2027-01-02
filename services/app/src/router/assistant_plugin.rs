@@ -663,7 +663,27 @@ async fn turn(
     }
     let reply = match reply {
         Ok(reply) => reply,
-        Err(StatusCode::SERVICE_UNAVAILABLE) => return Ok("Assistant could not confirm the outcome. Try the same question again."),
+        Err(StatusCode::SERVICE_UNAVAILABLE) => {
+            thread.draft = Some(question.question);
+            return Ok("Assistant could not confirm the outcome. Try the same question again.");
+        }
+        Err(StatusCode::TOO_MANY_REQUESTS) => {
+            thread.pending = None;
+            thread.request = next_request;
+            thread.draft = Some(question.question);
+            return Ok("Your question was not sent to the AI provider. The spending limit or request capacity was reached. Check your AI connection settings.");
+        }
+        Err(StatusCode::FORBIDDEN) => {
+            thread.pending = None;
+            thread.request = next_request;
+            thread.draft = Some(question.question);
+            return Ok("Your question was not sent. Check your session and AI connection access.");
+        }
+        Err(StatusCode::CONFLICT) => {
+            thread.pending = None;
+            thread.request = next_request;
+            return Ok("Assistant can no longer continue this chat. Start a new one.");
+        }
         Err(status) => return Err(status),
     };
     let notice = match (reply.status, reply.answer) {

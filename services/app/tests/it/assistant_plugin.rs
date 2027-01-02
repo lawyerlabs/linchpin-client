@@ -752,6 +752,237 @@ async fn personal_ai_connections() {
     server.abort();
 }
 
+#[tokio::test]
+async fn retry_429_clears_pending_and_allows_next_question() {
+    let first_call = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bearer = "d".repeat(64);
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(secret.path(), &bearer).unwrap();
+    let backend = Router::new()
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/v1/turn", {
+            let first_call = first_call.clone();
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+                let is_first = first_call.swap(false, Ordering::SeqCst);
+                let calls = calls.clone();
+                let bearer = bearer.clone();
+                async move {
+                    assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                    assert_eq!(turn["firm"], FIRM);
+                    let revision = turn["revision"].as_u64().unwrap();
+                    if is_first {
+                        calls.lock().unwrap().push(turn);
+                        (StatusCode::TOO_MANY_REQUESTS, Json(json!({})))
+                    } else {
+                        let reply = json!({"revision": revision + 1, "answer": "test answer", "status": "complete"});
+                        calls.lock().unwrap().push(turn);
+                        (StatusCode::OK, Json(reply))
+                    }
+                }
+            })
+        });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let config: AssistantPluginConfig =
+        serde_json::from_value(json!({"origin": format!("http://{addr}"), "credential_file": secret.path(), "saved_copies": false})).unwrap();
+    let gateway = AssistantGateway::configured(config).unwrap();
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
+    state.auth_installation_id = FIRM.into();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(plugins::Exchange),
+        staff: Some(Arc::new(plugins::Exchange)),
+        forward: Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true))),
+    }));
+    let app = routes_with_assistant_gateway(state, false, Some(gateway));
+    let origin = format!("https://{HOST}");
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("question"));
+    let send1 = submit(&page, "agreement-v1-p2", "What is the notice period?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("Your question was not sent to the AI provider"), "{response}");
+    assert!(response.contains("What is the notice period?"), "{response}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let send2 = submit(&response, "agreement-v1-p2", "What about the rent?", "send");
+    let (status, response2) = ask(&app, PANEL, &send2, &origin).await;
+    assert_eq!(status, 200, "{response2}");
+    assert!(response2.contains("test answer"), "{response2}");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn retry_503_keeps_pending_and_retry_succeeds() {
+    let first_call = Arc::new(AtomicBool::new(true));
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bearer = "d".repeat(64);
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(secret.path(), &bearer).unwrap();
+    let backend = Router::new()
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/v1/turn", {
+            let first_call = first_call.clone();
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+                let is_first = first_call.swap(false, Ordering::SeqCst);
+                let calls = calls.clone();
+                let bearer = bearer.clone();
+                async move {
+                    assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                    assert_eq!(turn["firm"], FIRM);
+                    let revision = turn["revision"].as_u64().unwrap();
+                    if is_first {
+                        calls.lock().unwrap().push(turn);
+                        (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                    } else {
+                        let reply = json!({"revision": revision + 1, "answer": "retry answer", "status": "complete"});
+                        calls.lock().unwrap().push(turn);
+                        (StatusCode::OK, Json(reply))
+                    }
+                }
+            })
+        });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let config: AssistantPluginConfig =
+        serde_json::from_value(json!({"origin": format!("http://{addr}"), "credential_file": secret.path(), "saved_copies": false})).unwrap();
+    let gateway = AssistantGateway::configured(config).unwrap();
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
+    state.auth_installation_id = FIRM.into();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(plugins::Exchange),
+        staff: Some(Arc::new(plugins::Exchange)),
+        forward: Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true))),
+    }));
+    let app = routes_with_assistant_gateway(state, false, Some(gateway));
+    let origin = format!("https://{HOST}");
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    let send1 = submit(&page, "agreement-v1-p2", "Same question?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("could not confirm"), "{response}");
+    assert!(response.contains("Same question?"), "{response}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let send2 = submit(&response, "agreement-v1-p2", "Same question?", "send");
+    let (status, response2) = ask(&app, PANEL, &send2, &origin).await;
+    assert_eq!(status, 200, "{response2}");
+    assert!(response2.contains("retry answer"), "{response2}");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn retry_403_clears_pending_and_shows_access_message() {
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bearer = "d".repeat(64);
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(secret.path(), &bearer).unwrap();
+    let backend = Router::new()
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/v1/turn", {
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+                let calls = calls.clone();
+                let bearer = bearer.clone();
+                async move {
+                    assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                    calls.lock().unwrap().push(turn);
+                    (StatusCode::FORBIDDEN, Json(json!({})))
+                }
+            })
+        });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let config: AssistantPluginConfig =
+        serde_json::from_value(json!({"origin": format!("http://{addr}"), "credential_file": secret.path(), "saved_copies": false})).unwrap();
+    let gateway = AssistantGateway::configured(config).unwrap();
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
+    state.auth_installation_id = FIRM.into();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(plugins::Exchange),
+        staff: Some(Arc::new(plugins::Exchange)),
+        forward: Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true))),
+    }));
+    let app = routes_with_assistant_gateway(state, false, Some(gateway));
+    let origin = format!("https://{HOST}");
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("question"));
+    let send1 = submit(&page, "agreement-v1-p2", "Check access?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("Your question was not sent"), "{response}");
+    assert!(response.contains("Check access?"), "{response}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn retry_409_clears_pending_and_shows_new_chat_message() {
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bearer = "d".repeat(64);
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(secret.path(), &bearer).unwrap();
+    let backend = Router::new()
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/v1/turn", {
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+                let calls = calls.clone();
+                let bearer = bearer.clone();
+                async move {
+                    assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                    calls.lock().unwrap().push(turn);
+                    (StatusCode::CONFLICT, Json(json!({})))
+                }
+            })
+        });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let config: AssistantPluginConfig =
+        serde_json::from_value(json!({"origin": format!("http://{addr}"), "credential_file": secret.path(), "saved_copies": false})).unwrap();
+    let gateway = AssistantGateway::configured(config).unwrap();
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
+    state.auth_installation_id = FIRM.into();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(plugins::Exchange),
+        staff: Some(Arc::new(plugins::Exchange)),
+        forward: Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true))),
+    }));
+    let app = routes_with_assistant_gateway(state, false, Some(gateway));
+    let origin = format!("https://{HOST}");
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("question"));
+    let send1 = submit(&page, "agreement-v1-p2", "Continue?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("can no longer continue"), "{response}");
+    assert!(response.contains("Start a new one"), "{response}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
 /// Uses the separately built private service and synthetic provider settings. No provider call is made.
 #[tokio::test]
 async fn personal_ai_real_service() {
