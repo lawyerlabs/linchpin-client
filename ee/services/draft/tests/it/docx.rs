@@ -639,3 +639,163 @@ fn a_field_name_with_a_strange_start_or_an_invisible_character_is_refused() {
         }
     }
 }
+
+#[test]
+fn strip_document_properties_removes_properties() {
+    let types = String::from_utf8(CT.to_vec())
+        .unwrap()
+        .replace(
+            "</Types>",
+            "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/><Override PartName=\"/docProps/extended.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/><Default Extension=\"jpg\" ContentType=\"image/jpeg\"/></Types>",
+        );
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", types.into_bytes()),
+        ("word/document.xml", document("<w:p/>")),
+        ("docProps/core.xml", b"<coreProperties/>".to_vec()),
+        ("docProps/extended.xml", b"<Properties/>".to_vec()),
+    ]);
+    let cleaned = strip_document_properties(&bytes).unwrap();
+    let archive = zip::ZipArchive::new(std::io::Cursor::new(&cleaned)).unwrap();
+    for i in 0..archive.len() {
+        let name = archive.name_for_index(i).unwrap().unwrap().to_string();
+        assert!(!name.contains("docProps"), "found property entry: {name}");
+    }
+    assert!(cleaned.len() < bytes.len(), "cleaned doc not smaller");
+}
+
+#[test]
+fn screen_parts_finds_header_text() {
+    let header_xml = format!(
+        "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p><w:r><w:t>Dear John. $120/hr</w:t></w:r></w:p></w:hdr>"
+    );
+    let ct = String::from_utf8(CT.to_vec())
+        .unwrap()
+        .replace("</Types>", "<Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/></Types>");
+    let rels = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/></Relationships>"
+    );
+    let doc = document("<w:p><w:r><w:t>body</w:t></w:r></w:p>");
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", ct.into_bytes()),
+        ("word/document.xml", doc),
+        ("word/header1.xml", header_xml.into_bytes()),
+        ("word/_rels/document.xml.rels", rels.into_bytes()),
+    ]);
+    let parts = screen_parts(&bytes).unwrap();
+    let texts: Vec<_> = parts.other_texts.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    assert!(texts.iter().any(|(n, t)| n.contains("header") && t.contains("Dear John")), "header text not found: {texts:?}");
+}
+
+#[test]
+fn screen_parts_finds_footer_text() {
+    let footer_xml = format!(
+        "<w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p><w:r><w:t>Page 1 of 5, example@test.test</w:t></w:r></w:p></w:ftr>"
+    );
+    let ct = String::from_utf8(CT.to_vec())
+        .unwrap()
+        .replace("</Types>", "<Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/></Types>");
+    let rels = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/></Relationships>"
+    );
+    let doc = document("<w:p><w:r><w:t>body</w:t></w:r></w:p>");
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", ct.into_bytes()),
+        ("word/document.xml", doc),
+        ("word/footer1.xml", footer_xml.into_bytes()),
+        ("word/_rels/document.xml.rels", rels.into_bytes()),
+    ]);
+    let parts = screen_parts(&bytes).unwrap();
+    let texts: Vec<_> = parts.other_texts.iter().map(|(n, t)| (n.as_str(), t.as_str())).collect();
+    assert!(texts.iter().any(|(n, t)| n.contains("footer") && t.contains("example@test.test")), "footer text not found: {texts:?}");
+}
+
+#[test]
+fn screen_parts_detects_images() {
+    let ct = String::from_utf8(CT.to_vec())
+        .unwrap()
+        .replace("</Types>", "<Default Extension=\"png\" ContentType=\"image/png\"/></Types>");
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", ct.into_bytes()),
+        ("word/document.xml", document("<w:p/>")),
+        ("word/image.png", b"\x89PNG\r\n\x1a\n".to_vec()),
+    ]);
+    let parts = screen_parts(&bytes).unwrap();
+    assert!(parts.has_images, "images not detected");
+}
+
+#[test]
+fn screen_parts_detects_comments() {
+    let ct = String::from_utf8(CT.to_vec())
+        .unwrap()
+        .replace("</Types>", "<Override PartName=\"/word/comments.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml\"/></Types>");
+    let rels = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments\" Target=\"comments.xml\"/></Relationships>"
+    );
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", ct.into_bytes()),
+        ("word/document.xml", document("<w:p/>")),
+        ("word/comments.xml", b"<w:comments xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>".to_vec()),
+        ("word/_rels/document.xml.rels", rels.into_bytes()),
+    ]);
+    let parts = screen_parts(&bytes).unwrap();
+    assert!(parts.has_comments, "comments not detected");
+}
+
+#[test]
+fn screen_parts_detects_custom_xml() {
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", CT.to_vec()),
+        ("word/document.xml", document("<w:p/>")),
+        ("customXml/item1.xml", b"<root/>".to_vec()),
+    ]);
+    let parts = screen_parts(&bytes).unwrap();
+    assert!(parts.has_custom_xml, "custom XML not detected");
+}
+
+#[test]
+fn screen_parts_extracts_relationship_targets() {
+    let rels = format!(
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"mailto:test@example.test\" TargetMode=\"External\"/></Relationships>"
+    );
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", CT.to_vec()),
+        ("word/document.xml", document("<w:p/>")),
+        ("word/_rels/document.xml.rels", rels.into_bytes()),
+    ]);
+    let parts = screen_parts(&bytes).unwrap();
+    assert!(
+        parts.relationship_targets.iter().any(|t| t.contains("test@example.test")),
+        "relationship target not found: {:?}",
+        parts.relationship_targets
+    );
+}
+
+#[test]
+fn strip_document_properties_preserves_normal_content() {
+    let bytes = good_docx();
+    let cleaned = strip_document_properties(&bytes).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&cleaned)).unwrap();
+    assert!(archive.by_name("word/document.xml").is_ok(), "document.xml missing after strip");
+    assert!(archive.by_name("[Content_Types].xml").is_ok(), "[Content_Types].xml missing after strip");
+}
+
+#[test]
+fn stripped_docx_has_no_properties_in_bytes() {
+    let types = String::from_utf8(CT.to_vec())
+        .unwrap()
+        .replace(
+            "</Types>",
+            "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/><Override PartName=\"/docProps/extended.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.extended-properties+xml\"/><Override PartName=\"/word/people.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml\"/></Types>",
+        );
+    let bytes = zip_bytes(&[
+        ("[Content_Types].xml", types.into_bytes()),
+        ("word/document.xml", document("<w:p/>")),
+        ("docProps/core.xml", b"<coreProperties/>".to_vec()),
+        ("docProps/extended.xml", b"<Properties/>".to_vec()),
+        ("word/people.xml", b"<people/>".to_vec()),
+    ]);
+    let cleaned = strip_document_properties(&bytes).unwrap();
+    let cleaned_str = String::from_utf8_lossy(&cleaned);
+    assert!(!cleaned_str.contains("docProps"), "docProps found in cleaned bytes");
+    assert!(!cleaned_str.contains("people.xml"), "people.xml found in cleaned bytes");
+}

@@ -592,3 +592,28 @@ fn removing_an_unused_successor_keeps_the_visible_predecessor_from_forking() {
     let retry = site.import(&signer);
     site.post(PERSON, "templates/publish", json!({"caller":PERSON,"id":retry,"replaces":parent})).is(409, "conflict");
 }
+
+#[test]
+fn assistant_message_screens_forbidden_text() {
+    let (site, _host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let msg = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":"Dear John. My email is test@example.test and I charge $120/hr."});
+    let refusal = site.post(PERSON, "templates/conversions/message", msg);
+    refusal.is(422, "upload_screening");
+    let body = refusal.json();
+    let hits = body["error"]["hits"].as_array().unwrap();
+    let kinds: std::collections::BTreeSet<_> = hits.iter().map(|h| h["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains("email"), "expected email hit, got: {kinds:?}");
+    assert!(kinds.contains("money"), "expected money hit, got: {kinds:?}");
+    assert!(kinds.contains("likely_name"), "expected likely_name hit, got: {kinds:?}");
+}
+
+#[test]
+fn assistant_message_passes_clean_text() {
+    let (site, host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let msg = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":"Use one group"});
+    let reply = site.good(PERSON, "templates/conversions/message", msg);
+    assert_eq!(reply["revision"], 2, "message should succeed with clean text");
+    assert!(host.calls.lock().unwrap().contains(&"message"), "host should receive the message call");
+}
