@@ -56,7 +56,10 @@ each item.
   explicitly for the current draft. The centre shows exactly what will be sent
   or shared, and the panels stay visible and read-only. When available, the
   final send or publish action is in the centre header. Changing what will be
-  sent or shared invalidates the prior review.
+  sent or shared invalidates the prior review. Exception: when staff read a
+  conversation and write a reply in a side panel, Send stays in the panel with
+  the reply and the centre header has no main action. The reply needs the same
+  review.
 - **Ask Assistant** is the last Tools tab in each app that supports it. Do not
   show the tab before it works. Draft is the one exception (operator decision,
   2026-12-26): its tab says that Ask Assistant is not available yet. Once enabled, switching apps, tabs or panels

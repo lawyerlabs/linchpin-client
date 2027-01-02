@@ -350,6 +350,10 @@ update the plugin and the staff app at different times.
   The panels stay visible and read-only. The final send or publish action is in
   the workspace header. A change to what will go out still invalidates the
   review. Each send needs its own review; there is no bulk send.
+  Exception: in a workspace where staff read a conversation and write a reply in
+  a side panel, Send stays in the panel with the reply. The workspace header then
+  has no main action, so there is still one main action. The reply needs the same
+  review before it goes out.
 - **The workspace header has one main action.** Other actions are soft or quiet.
 - **The right strip has two groups.** App-wide tools, such as Record and Assistant, are above the separator and stay the same everywhere. Tools for the
   open task or document, such as Fields, are below it. Show a tool only when it

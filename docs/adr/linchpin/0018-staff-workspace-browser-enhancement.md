@@ -1,6 +1,7 @@
 # ADR 0018: Staff workspace browser enhancements
 
-**Status:** Accepted by the operator on 2026-12-16. Amends only
+**Status:** Accepted by the operator on 2026-12-16. Amended on 2027-01-01 to
+allow one pinned editor script (Decision 4). Amends only
 [ADR 0014](0014-staff-browser-access.md) Decision 5. Part of
 #273 (internal); implemented in
 #353 (internal).
@@ -20,7 +21,8 @@ form/leave protection, not the additional presentation and navigation above.
 ## Decision
 
 Allow dependency-free, same-origin browser enhancement code in the Staff Web
-shell for these specific tasks only:
+shell for these specific tasks only. Task 4 is the one exception to
+"dependency-free":
 
 1. Operate server-rendered workspace tabs, disclosures, collapse/reopen
    shortcuts, focus, and text summaries of visible state. Keep ordinary links
@@ -36,6 +38,15 @@ shell for these specific tasks only:
    work. A missing connection does not count as permission to reopen it. Use
    only the existing product WASM boot paths; do not embed or execute scripts
    sourced from a fetched workspace. Sign's service-owned recovery is unchanged.
+4. Load the pinned rich-text editor script from `linchpin-editor`, only on a
+   staff page that shows that editor. The script is built from exact package
+   versions, has its licences beside it, and is served from the same origin.
+   The server cleans each submission again. Without the script, the page shows
+   a plain text box that can still be saved.
+
+Task 4 does not allow a second editor, another package, a script from another
+origin, or a change to `script-src 'self'` or `style-src 'self'`. A new version
+of the script needs its own reviewed pull request.
 
 This does not allow browser implementation of Auth, product admission, Share
 cryptography, Sign preparation or dispatch, licensing, durable drafts, or
@@ -58,3 +69,6 @@ apps or general client-side frameworks.
   session replacement and revocation, keyboard focus, safe reload/update, and
   independent Sign/Share review and recovery. Use the Windows and screen-reader
   tracks for platform evidence; this amendment is not release qualification.
+- **Pinned editor script (2027-01-01):** staff can write formatted text with a
+  maintained editor. The cost is about 640 KB of script, before compression, on
+  the pages that show it, and its packages must be kept current.
