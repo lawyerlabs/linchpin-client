@@ -178,7 +178,8 @@ fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
         return Err(Error::refused("no_trusted_key").into());
     }
     let docx = STANDARD.decode(body.docx).map_err(|_| Fail::Invalid)?;
-    let (hits, copy) = screen::prepare(&docx)?;
+    let (mut hits, copy) = screen::prepare(&docx)?;
+    hits.extend(screen::check_name(name)?);
     screened("upload_screening", &hits)?;
     let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;

@@ -11,7 +11,7 @@ use regex::Regex;
 use serde::Serialize;
 
 use crate::Error;
-use crate::docx::{MAIN_TYPE, Package};
+use crate::docx::{MAIN_TYPE, Package, percent_decoded};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Hit {
@@ -22,7 +22,12 @@ pub struct Hit {
 }
 
 const WORD: [&str; 2] = ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"];
+const COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const MAX_REPORT_BYTES: usize = 2 * 1024 * 1024;
+/// Equal findings are in the report once, but each one takes time.
+const MAX_FINDINGS: usize = 20_000;
+/// The most text, in bytes, that the report shows on each side of a finding.
+const CONTEXT: usize = 200;
 
 #[derive(Default)]
 struct Control {
@@ -39,6 +44,15 @@ struct Paragraph {
     text: String,
     /// The field codes, apart from the text: "Dear { MERGEFIELD Name }" holds no name.
     codes: String,
+    /// The number of open choices between texts for different programs.
+    choices: usize,
+}
+
+impl Paragraph {
+    fn open_choices(&mut self) -> Open {
+        self.choices += 1;
+        Open::Choices
+    }
 }
 
 /// What an open element means for the text in it.
@@ -49,6 +63,7 @@ enum Open {
     Code,
     Control,
     ControlSettings,
+    Choices,
     Other,
 }
 
@@ -67,37 +82,53 @@ pub(crate) fn check_text(text: &str) -> Result<Vec<Hit>, Error> {
     Ok(screen.hits)
 }
 
-/// Check every part of a Word file, and give the copy to send. The copy has no document
-/// properties, preview picture, people, labels or custom XML data. A hit means: do not send it.
-pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
-    let mut package = Package::open(docx)?;
-    package.remove_file_details();
+/// Check the name that a person gives to a template. It goes out with the file.
+pub(crate) fn check_name(name: &str) -> Result<Vec<Hit>, Error> {
     let mut screen = Screen::new()?;
-    for link in &package.links {
-        screen.text("link", &link.replace("%20", " ").replace("%40", "@"))?;
-    }
-    for (ty, bytes) in package.parts.values() {
-        let place = place(ty);
+    screen.text("name of the template", name)?;
+    Ok(screen.hits)
+}
+
+/// Check every part of a Word file, and give the copy to send. The copy has no document
+/// properties, preview picture, people, labels or custom XML data. With a hit there is no copy.
+pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
+    let mut package = Package::read(docx)?;
+    package.remove_file_details()?;
+    package.check()?;
+    let mut screen = Screen::new()?;
+    for (name, (ty, bytes)) in &package.parts {
+        screen.text("name of a part of the file", name)?;
         if ty.starts_with("image/") {
-            screen.hit("picture", "file", "")?;
+            let users = package.users.get(&name.to_lowercase()).into_iter().flatten().filter_map(|user| package.parts.get(user));
+            let places: BTreeSet<_> = users.map(|(ty, _)| place(ty)).collect();
+            for place in if places.is_empty() { BTreeSet::from(["file"]) } else { places } {
+                screen.hit("picture", place, "")?;
+            }
         } else {
-            screen.part(place, bytes, ty == MAIN_TYPE)?;
+            screen.part(place(ty), bytes, ty == MAIN_TYPE)?;
         }
     }
     if !screen.placeholder {
         screen.hit("no_placeholder", "body", "")?;
     }
-    Ok((screen.hits, package.write()?))
+    let copy = if screen.hits.is_empty() { package.write()? } else { Vec::new() };
+    Ok((screen.hits, copy))
 }
 
 fn place(ty: &str) -> &'static str {
-    match ty.strip_prefix("application/vnd.openxmlformats-officedocument.wordprocessingml.").unwrap_or("") {
-        "document.main+xml" => "body",
+    match ty.rsplit('.').next().unwrap_or("") {
+        "main+xml" => "body",
         "header+xml" => "header",
         "footer+xml" => "footer",
         "footnotes+xml" => "footnote",
         "endnotes+xml" => "endnote",
-        "document.glossary+xml" => "saved text block",
+        "glossary+xml" => "saved text block",
+        "comments+xml" => "comment",
+        "styles+xml" | "stylesWithEffects+xml" => "styles",
+        "numbering+xml" => "list numbering",
+        "fontTable+xml" => "list of fonts",
+        "theme+xml" => "theme",
+        "relationships+xml" => "link",
         _ => "document settings",
     }
 }
@@ -109,6 +140,7 @@ struct Screen {
     /// A text box is in the file twice, once for older programs. Report it once.
     seen: BTreeSet<(&'static str, &'static str, String)>,
     reported: usize,
+    found: usize,
     placeholder: bool,
 }
 
@@ -123,7 +155,7 @@ impl Screen {
             })
             .as_ref()
             .ok_or(Error::Unavailable)?;
-        Ok(Self { patterns, marker, hits: Vec::new(), seen: BTreeSet::new(), reported: 0, placeholder: false })
+        Ok(Self { patterns, marker, hits: Vec::new(), seen: BTreeSet::new(), reported: 0, found: 0, placeholder: false })
     }
 
     fn hit(&mut self, kind: &'static str, place: &'static str, sentence: &str) -> Result<(), Error> {
@@ -138,16 +170,53 @@ impl Screen {
     }
 
     fn text(&mut self, place: &'static str, text: &str) -> Result<(), Error> {
+        self.scan(place, text, false)
+    }
+
+    /// No number or id looks like a name or an email address, so these two are always checked.
+    fn scan(&mut self, place: &'static str, text: &str, structural: bool) -> Result<(), Error> {
         for ((kind, _), rule) in RULES.iter().zip(self.patterns) {
+            if structural && !matches!(*kind, "email" | "likely_name") {
+                continue;
+            }
             for found in rule.find_iter(text) {
-                let before = &text[..found.start()];
-                let after = &text[found.end()..];
+                self.found += 1;
+                if self.found > MAX_FINDINGS {
+                    return Err(Error::refused("screening_too_large"));
+                }
+                if *kind == "likely_name" && general_salutation(found.as_str(), &text[found.end()..]) {
+                    continue;
+                }
+                let first = text.floor_char_boundary(found.start().saturating_sub(CONTEXT));
+                let last = text.ceil_char_boundary(found.end().saturating_add(CONTEXT));
+                let before = &text[first..found.start()];
+                let after = &text[found.end()..last];
                 let previous = before.rfind(['!', '?', '\n']).map(|i| i + 1);
                 let previous_period = before.rfind(". ").map(|i| i + 2);
-                let start = previous.max(previous_period).unwrap_or(0);
+                let start = previous.max(previous_period).map_or(first, |i| first + i);
                 let next = after.find(['!', '?', '\n']).into_iter().chain(after.find(". ")).min();
-                let end = next.map_or(text.len(), |i| found.end() + i + 1);
+                let end = next.map_or(last, |i| found.end() + i + 1);
                 self.hit(kind, place, text[start..end].trim())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check text that can hold an address of the web, where "%40" can stand for "@".
+    fn address(&mut self, place: &'static str, text: &str) -> Result<(), Error> {
+        let before = self.found;
+        let decoded = percent_decoded(text);
+        self.text(place, &decoded)?;
+        if before == self.found && decoded != text { self.text(place, text) } else { Ok(()) }
+    }
+
+    /// Check the values of the attributes of one element.
+    fn attributes(&mut self, place: &'static str, local: &str, attributes: &[(String, String)]) -> Result<(), Error> {
+        for (name, value) in attributes {
+            if matches!(name.as_str(), "Target" | "instr" | "href" | "src") {
+                self.address(place, value)?;
+            } else {
+                self.scan(place, value, !wording(local, name) && structural(name, value))?;
             }
         }
         Ok(())
@@ -175,15 +244,12 @@ impl Screen {
                     if word && local == "comment" {
                         self.hit("comment", "file", "")?;
                     }
-                    for (name, value) in attributes(&element)? {
-                        if wording(local, &name) {
-                            self.text(place, &value)?;
-                        }
-                    }
+                    let attributes = attributes(&element)?;
+                    self.attributes(place, local, &attributes)?;
                     if stack.last() == Some(&Open::ControlSettings)
                         && let Some(control) = controls.last_mut()
                     {
-                        control.read(word, local, &attributes(&element)?);
+                        control.read(word, local, &attributes);
                     }
                     let open = match local {
                         "p" if word => {
@@ -192,11 +258,23 @@ impl Screen {
                         }
                         "t" | "delText" => Open::Text,
                         "instrText" | "delInstrText" if word => Open::Code,
-                        "fldChar" | "tab" | "br" | "cr" if word => {
+                        "fldChar" if word => {
                             if let Some(paragraph) = paragraphs.last_mut() {
-                                if local == "fldChar" { &mut paragraph.codes } else { &mut paragraph.text }.push(' ');
+                                paragraph.codes.push(' ');
                             }
                             Open::Other
+                        }
+                        "tab" | "br" | "cr" | "noBreakHyphen" if word => {
+                            if let Some(paragraph) = paragraphs.last_mut() {
+                                if paragraph.choices > 0 {
+                                    self.hit("alternate_text", place, "")?;
+                                }
+                                paragraph.text.push(if local == "noBreakHyphen" { '-' } else { ' ' });
+                            }
+                            Open::Other
+                        }
+                        "AlternateContent" if matches!(ns, ResolveResult::Bound(ns) if ns.into_inner() == COMPATIBILITY) => {
+                            paragraphs.last_mut().map_or(Open::Other, Paragraph::open_choices)
                         }
                         "sdt" if word => {
                             controls.push(Control { inline: !paragraphs.is_empty(), ..Control::default() });
@@ -229,8 +307,9 @@ impl Screen {
                         let paragraph = paragraphs.pop().ok_or_else(bad)?;
                         self.placeholder |= main && self.marker.is_match(&paragraph.text);
                         self.text(place, &paragraph.text)?;
-                        self.text(place, &paragraph.codes)?;
+                        self.address(place, &paragraph.codes)?;
                     }
+                    Some(Open::Choices) => paragraphs.last_mut().ok_or_else(bad)?.choices -= 1,
                     _ => {}
                 },
                 Event::Eof => break,
@@ -243,6 +322,13 @@ impl Screen {
     /// Word can split one word over many runs, so the text of a paragraph is joined first.
     fn characters(&mut self, place: &'static str, stack: &[Open], paragraphs: &mut [Paragraph], text: &str) -> Result<(), Error> {
         match (stack.last(), paragraphs.last_mut()) {
+            // A program shows only one of the texts, so the joined text is not certain. Word does
+            // this for an emoji, which has no letters or digits. A text box has its own paragraphs.
+            (Some(Open::Text | Open::Code), Some(paragraph)) if paragraph.choices > 0 => {
+                if text.chars().any(|c| c.is_alphanumeric() || c < '\u{2190}' && c != '\u{200d}') {
+                    self.hit("alternate_text", place, text.trim())?;
+                }
+            }
             (Some(Open::Text), Some(paragraph)) => paragraph.text.push_str(text),
             (Some(Open::Code), Some(paragraph)) => paragraph.codes.push_str(text),
             _ => self.text(place, text)?,
@@ -264,8 +350,29 @@ fn attributes(element: &BytesStart<'_>) -> Result<Vec<(String, String)>, Error> 
         .collect()
 }
 
-/// An attribute that can hold words of a person. Others hold numbers, colours and ids, which
-/// can look like a telephone number or a postal code.
+/// "Dear Sir or Madam" names nobody, but "Dear Sir John" does.
+fn general_salutation(found: &str, after: &str) -> bool {
+    let word = found.strip_prefix("Dear").map(str::trim_start).unwrap_or("");
+    let name_follows = after.starts_with(char::is_whitespace) && after.trim_start().starts_with(char::is_uppercase);
+    matches!(word, "Sir" | "Sirs" | "Madam" | "Mesdames" | "Counsel" | "Client") && !name_follows
+}
+
+/// A number, a measure, a colour, an id or a shape, which can look like a telephone number or a
+/// postal code and is not one.
+fn structural(attribute: &str, value: &str) -> bool {
+    if matches!(attribute, "style" | "path" | "v" | "points" | "eqn" | "fmla" | "adj" | "coordsize" | "coordorigin" | "gfxdata") {
+        return true;
+    }
+    let hex = |text: &str| text.bytes().all(|b| b.is_ascii_hexdigit());
+    let number = value.trim_start_matches('-').trim_end_matches(|c: char| c.is_ascii_lowercase() || c == '%');
+    let id = value.trim_start_matches('{').trim_end_matches('}');
+    hex(value.trim_start_matches('#'))
+        || number.split_once('.').map_or(number, |(whole, _)| whole).bytes().all(|b| b.is_ascii_digit())
+            && number.split_once('.').is_none_or(|(_, part)| part.bytes().all(|b| b.is_ascii_digit()))
+        || id.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && id.split('-').all(hex)
+}
+
+/// An attribute that always holds words of a person, also when they look like a number.
 fn wording(element: &str, attribute: &str) -> bool {
     match attribute {
         // Descriptions of drawings, screen tips, the text of a watermark, and names of things.
@@ -523,6 +630,181 @@ mod tests {
                 let mut xml = String::new();
                 std::io::Read::read_to_string(&mut entry, &mut xml).unwrap();
                 assert!(!xml.contains("docProps") && !xml.contains("customXml"), "{xml}");
+            }
+        }
+    }
+
+    const OFFICE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
+    const WORD_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+
+    fn rels(items: &[(&str, &str)]) -> Vec<u8> {
+        let items: String = items
+            .iter()
+            .enumerate()
+            .map(|(n, (ty, target))| format!("<Relationship Id=\"r{n}\" Type=\"{OFFICE}/{ty}\" Target=\"{target}\"/>"))
+            .collect();
+        format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{items}</Relationships>").into_bytes()
+    }
+    fn header(text: &str) -> Vec<u8> {
+        format!("<w:hdr xmlns:w=\"{W}\">{}</w:hdr>", para(text)).into_bytes()
+    }
+    fn kinds(hits: &[Hit]) -> Vec<(&str, &str)> {
+        hits.iter().map(|hit| (hit.kind, hit.place)).collect()
+    }
+
+    #[test]
+    fn text_that_only_some_programs_show_is_reported_but_an_emoji_and_a_text_box_are_not() {
+        let choices = |choice: &str, fallback: &str| {
+            format!(
+                "{CLEAN}<w:p><w:r><w:t>synthetic@exam</w:t></w:r><mc:AlternateContent xmlns:mc=\"{COMPATIBILITY}\"><mc:Choice Requires=\"w14\">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent></w:p>"
+            )
+        };
+        let run = |text: &str| format!("<w:r><w:t>{text}</w:t></w:r>");
+        assert!(found(&hits(&choices(&run("other"), &run("ple.invalid")), &[]), "alternate_text", "body"));
+        assert!(found(&hits(&choices("<w:r><w:tab/></w:r>", ""), &[]), "alternate_text", "body"));
+        assert_eq!(kinds(&hits(&choices("", &run("\u{1f600}")), &[])), []);
+        let text_box = format!("<w:r><w:pict><w:txbxContent>{}</w:txbxContent></w:pict></w:r>", para("Clean."));
+        assert_eq!(kinds(&hits(&choices(&text_box, &text_box), &[])), []);
+    }
+
+    #[test]
+    fn file_details_are_known_by_their_relationship_and_a_used_part_stays() {
+        let custom = format!("<data>{EMAIL}</data>");
+        let utf16: Vec<u8> = "<data/>".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let png = b"\x89PNG synthetic".to_vec();
+        let file = package(
+            CLEAN,
+            &[
+                ("_rels/.rels", RELS, rels(&[("officeDocument", "word/document.xml"), ("metadata/thumbnail", "media/preview.png")])),
+                (
+                    "word/_rels/document.xml.rels",
+                    RELS,
+                    rels(&[("customXml", "../data/item1.xml"), ("customXml", "../customXml/item2.xml"), ("header", "/docProps/Header%201.xml")]),
+                ),
+                ("data/item1.xml", "application/xml", custom.into_bytes()),
+                ("data/_rels/item1.xml.rels", RELS, rels(&[("customXmlProps", "props.xml")])),
+                ("data/props.xml", "application/xml", b"<props/>".to_vec()),
+                ("customXml/item2.xml", "application/xml", utf16),
+                ("media/preview.png", "image/png", png),
+                ("docProps/header 1.xml", &format!("{WORD_TYPE}.header+xml"), header("Clean.")),
+            ],
+        );
+        let (found_hits, copy) = prepare(&file).unwrap();
+        assert_eq!(kinds(&found_hits), []);
+        let copy = Package::open(&copy).unwrap();
+        assert_eq!(
+            copy.parts.keys().collect::<Vec<_>>(),
+            ["_rels/.rels", "docProps/header 1.xml", "word/_rels/document.xml.rels", "word/document.xml"]
+        );
+        let links = String::from_utf8(copy.parts["word/_rels/document.xml.rels"].1.clone()).unwrap();
+        assert!(links.contains("Header%201.xml") && !links.contains("item"), "{links}");
+    }
+
+    #[test]
+    fn a_picture_is_reported_where_it_is_used() {
+        let png = b"\x89PNG synthetic".to_vec();
+        let found_hits = hits(
+            CLEAN,
+            &[
+                ("word/header1.xml", &format!("{WORD_TYPE}.header+xml"), header("Clean.")),
+                ("word/_rels/header1.xml.rels", RELS, rels(&[("image", "media/image1.png")])),
+                ("word/media/image1.png", "image/png", png),
+            ],
+        );
+        assert_eq!(kinds(&found_hits), [("picture", "header")]);
+    }
+
+    #[test]
+    fn encoded_and_internal_link_targets_are_checked() {
+        let link = |target: &str, mode: &str| {
+            let xml = format!(
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"r1\" Type=\"{OFFICE}/hyperlink\" Target=\"{target}\"{mode}/></Relationships>"
+            );
+            hits(CLEAN, &[("word/_rels/document.xml.rels", RELS, xml.into_bytes())])
+        };
+        let external = link("mailto:synthetic%2Bclient%40example%2Einvalid", " TargetMode=\"External\"");
+        assert!(external.iter().any(|hit| hit.sentence.contains("synthetic+client@example.invalid")), "{external:?}");
+        assert!(found(&link(&format!("document.xml#{EMAIL}"), ""), "email", "link"));
+        let field = format!("{CLEAN}<w:p><w:r><w:instrText>HYPERLINK \"mailto:synthetic%40example%2einvalid\"</w:instrText></w:r></w:p>");
+        assert!(found(&hits(&field, &[]), "email", "body"));
+    }
+
+    #[test]
+    fn names_of_fonts_and_parts_are_checked_but_ids_are_not() {
+        let fonts = |value: &str| format!("<w:fonts xmlns:w=\"{W}\"><w:font><w:altName w:val=\"{value}\"/></w:font></w:fonts>").into_bytes();
+        let ty = format!("{WORD_TYPE}.fontTable+xml");
+        for value in [EMAIL, "416-555-0100", "Dr. Rowan"] {
+            assert_eq!(hits(CLEAN, &[("word/fontTable.xml", &ty, fonts(value))]).len(), 1, "{value}");
+        }
+        for value in ["A1B2C3", "4165550100", "-4165550100", "416555.0100pt", "{12345678-1234-1234-1234-123456789012}", "Calibri"] {
+            assert_eq!(kinds(&hits(CLEAN, &[("word/fontTable.xml", &ty, fonts(value))])), [], "{value}");
+        }
+        assert!(found(&hits(CLEAN, &[(&format!("word/{EMAIL}.xml"), &ty, fonts("Calibri"))]), "email", "name of a part of the file"));
+    }
+
+    #[test]
+    fn an_unused_default_type_is_accepted() {
+        let file = package(CLEAN, &[]);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(file)).unwrap();
+        let mut types = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("[Content_Types].xml").unwrap(), &mut types).unwrap();
+        let types = types.replace("<Override", "<Default Extension=\"fntdata\" ContentType=\"application/x-fontdata\"/><Override");
+        let build = |font: bool| {
+            let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let mut add = |name: &str, bytes: &[u8]| {
+                out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                out.write_all(bytes).unwrap();
+            };
+            add("[Content_Types].xml", types.as_bytes());
+            add("word/document.xml", &doc(CLEAN));
+            if font {
+                add("word/fonts/font1.fntdata", b"synthetic");
+            }
+            out.finish().unwrap().into_inner()
+        };
+        assert_eq!(kinds(&prepare(&build(false)).unwrap().0), []);
+        assert!(matches!(prepare(&build(true)), Err(Error::Refused { code: "unknown_type", .. })));
+    }
+
+    #[test]
+    fn many_equal_findings_take_little_time_and_stop() {
+        let many = |n| prepare(&package(&format!("{CLEAN}{}", para(&" $1".repeat(n))), &[]));
+        let (found_hits, copy) = many(5_000).unwrap();
+        assert!(copy.is_empty() && found_hits.iter().all(|hit| hit.kind == "money" && hit.sentence.len() <= 2 * CONTEXT + 2), "{}", found_hits.len());
+        assert!(matches!(many(MAX_FINDINGS + 1), Err(Error::Refused { code: "screening_too_large", .. })));
+    }
+
+    #[test]
+    fn a_general_salutation_is_not_a_name() {
+        for text in ["Dear Sir or Madam:", "Dear Sir/Madam,", "Dear Counsel:"] {
+            assert_eq!(kinds(&hits(&format!("{CLEAN}{}", para(text)), &[])), [], "{text}");
+        }
+        for text in ["Dear Sir Rowan,", "Dear Madam Rowan:", "Dear Rowan,"] {
+            assert!(found(&hits(&format!("{CLEAN}{}", para(text)), &[]), "likely_name", "body"), "{text}");
+        }
+    }
+
+    /// Checks real files that a person names, to compare results with a word processor.
+    #[test]
+    #[ignore = "needs LINCHPIN_SCREEN_FILES, a folder of Word files with invented data"]
+    fn local_files() {
+        let folder = std::path::PathBuf::from(std::env::var_os("LINCHPIN_SCREEN_FILES").unwrap());
+        let mut files: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "docx"))
+            .collect();
+        files.sort();
+        for path in files {
+            let start = std::time::Instant::now();
+            let result = prepare(&std::fs::read(&path).unwrap());
+            println!("{} {:?} {:?}", path.file_name().unwrap().display(), start.elapsed(), result.as_ref().map(|(hits, _)| hits));
+            if let Ok((_, copy)) = result
+                && !copy.is_empty()
+            {
+                std::fs::create_dir_all(folder.join("copies")).unwrap();
+                std::fs::write(folder.join("copies").join(path.file_name().unwrap()), copy).unwrap();
             }
         }
     }

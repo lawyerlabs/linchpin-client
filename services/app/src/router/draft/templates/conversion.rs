@@ -51,7 +51,7 @@ fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
         let status = StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY);
         if matches!(code.as_str(), "upload_screening" | "message_screening") {
             let (heading, words) = if code.as_str() == "upload_screening" {
-                ("The file was not sent", "Correct these in Word and choose the file again.")
+                ("The file was not sent", "Correct these and choose the file again. Equal text in the same place is listed one time.")
             } else {
                 ("Your correction was not sent", "Correct it and send it again.")
             };
@@ -68,6 +68,7 @@ fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
                         "picture" => "Picture",
                         "tracked_change" => "Tracked change",
                         "comment" => "Comment",
+                        "alternate_text" => "Text that is different in other programs",
                         _ => "Possible client information",
                     };
                     let place = hit.get("place").and_then(Value::as_str).unwrap_or("");

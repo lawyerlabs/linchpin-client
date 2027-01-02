@@ -322,6 +322,11 @@ fn assistant_screens_locally_and_checks_publisher_before_the_hosted_call() {
     let refusal = site.post(PERSON, route, upload_body(ordinary_control, true));
     refusal.is(422, "upload_screening");
     assert_eq!(refusal.json()["error"]["hits"][0]["kind"], "no_placeholder");
+    let mut named = upload_body("[Test Field]", true);
+    named["name"] = "Letter to Dr. Rowan".into();
+    let refusal = site.post(PERSON, route, named);
+    refusal.is(422, "upload_screening");
+    assert_eq!(refusal.json()["error"]["hits"], json!([{"kind":"likely_name","place":"name of the template","sentence":"Letter to Dr. Rowan"}]));
     assert!(host.calls.lock().unwrap().is_empty());
     let named_prompt = ordinary_control.replace("<w:text/>", "<w:text/><w:showingPlcHdr/>");
     site.good(PERSON, route, upload_body(&named_prompt, true));
