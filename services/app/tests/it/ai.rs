@@ -73,7 +73,7 @@ use linchpin_app::assistant::TestAccess;
 use linchpin_auth_client::admission::Phase;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-struct Access(Option<Phase>);
+pub(super) struct Access(pub(super) Option<Phase>);
 impl TestAccess for Access {
     fn management_actor(&self, subject: &Secret, phase: Phase, _: linchpin_auth_client::admission::AiOperation) -> Option<String> {
         self.actor(subject, phase)
@@ -86,7 +86,7 @@ impl TestAccess for Access {
     }
 }
 
-async fn post(state: AppState, origin: &str, body: &'static str) -> (StatusCode, String) {
+pub(super) async fn post(state: AppState, origin: &str, body: &'static str) -> (StatusCode, String) {
     let request = Request::post("/app/admin/ai/test")
         .header(header::HOST, HOST)
         .header(header::COOKIE, format!("__Host-auth-session={SESSION}"))

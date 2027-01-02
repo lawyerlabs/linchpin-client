@@ -648,7 +648,7 @@ async fn home(State(s): State<AppState>, headers: HeaderMap) -> Response {
 
 // Equality only: this tag cannot authenticate a request. A different browser
 // session must never be able to reopen another session's in-memory draft.
-fn session_tag(token: &str) -> String {
+pub(crate) fn session_tag(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 

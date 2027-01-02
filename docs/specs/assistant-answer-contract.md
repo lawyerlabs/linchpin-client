@@ -83,6 +83,13 @@ through a PR that the frontend owner reviews.
   `source_changed`; a configuration or access change fails with
   `policy_stale`. Both require a fresh preflight — the browser may not
   change the selection after review without a new preflight.
+  **The token is one-use**: it is removed when a run is accepted; a
+  later call with the same token fails with `preflight_expired`. A
+  refusal before that does not consume the token. So the UI may retry
+  the same token after `busy`, and a call by another user or session
+  cannot use the token up. `busy` is checked last: a token or source
+  that needs a fresh preflight gets its own reason, also when the
+  service is at its limit.
 - `notices` and `skipped_pages` come from the conversion pipeline. The UI
   shows them before sending and again with the answer. Notice codes:
   `unredacted`, `ocr_approximate`, `conversion_incomplete`.
@@ -149,8 +156,10 @@ Events, in this order:
 {"reason": "model_unavailable"}
 ```
 
-Cancellation: the UI cancels by aborting the request. The service stops
-the model call. A cancelled run never produces `done`. A local abort
+Cancellation: the UI cancels by aborting the request. The loopback
+service does not stop the model call: the call continues to its end or
+time limit, and keeps its place in the concurrency limit until then. Its
+result is discarded. A cancelled run never produces `done`. A local abort
 is cancellation from the UI's point of view: the UI ignores any event
 that arrives after it aborts. `cancelled` as a terminal event is a
 server-side outcome only (the server observed the abort before a
@@ -167,7 +176,7 @@ Status code plus body `{"reason": "<code>"}`. No other content.
 | `session_expired` | 401 | The staff session expired | No | Sign in again |
 | `forbidden_origin` | 403 | The `Origin` header is not the staff origin | No | Generic failure |
 | `ai_off` | 403 | The firm switched AI off | No | Feature off; ask an admin |
-| `not_entitled` | 404 | The firm has no assistant entitlement | No | Feature unavailable |
+| `not_entitled` | 404 | The firm has no assistant entitlement | No, except after a revocation during the call (below) | Feature unavailable |
 | `denied` | 403 | This user may not use the assistant | No | No permission |
 | `source_denied` | 403 | A selected source is not readable by this user | No | Remove the source |
 | `source_revoked` | 403 | Access to a selected source was revoked | No | Remove the source |
@@ -182,7 +191,7 @@ Status code plus body `{"reason": "<code>"}`. No other content.
 | `too_large` | 413 | Selected sources exceed the processing limit | No | Select fewer or smaller sources |
 | `model_unavailable` | 503 | The approved local model cannot be reached | Maybe | Try later; no other route is used |
 | `timeout` | 504 | The model did not answer in time | Yes | Try later or narrow the question |
-| `busy` | 429 | The service is at its concurrency limit | No | Try again shortly |
+| `busy` | 429 | The service is at its concurrency limit (the token is not consumed; the administrator's model test uses the same places) | No | Try again shortly |
 | `internal` | 500 | Any other failure | Unknown | Generic failure |
 
 The same codes appear in a terminal `error` event when the failure
@@ -193,8 +202,14 @@ and returns the terminal error (`denied`, `source_denied`,
 `source_revoked`, `policy_stale`, or `source_changed`); the model was
 called in that case, and the answer must not be shown.
 
-Every pre-call reason except `model_unavailable`, `timeout` and
-`internal` guarantees zero model calls. No reason ever triggers a
+The loopback service sends nothing until the model call ends. If the
+session or the `chat` grant is gone at that time, it returns
+`not_entitled` (404) as an error response, with no `delta` and no
+answer. This is the one case where `not_entitled` follows a model call.
+
+Every pre-call reason except `model_unavailable`, `timeout`,
+`internal` and the loopback case of `not_entitled` above guarantees
+zero model calls. No reason ever triggers a
 fallback to another model or route.
 
 ## 4. Mock service (B2)

@@ -14,6 +14,7 @@ use linchpin_app::{
 use serde_json::{Value, json};
 use std::{
     io::Write as _,
+    os::unix::fs::PermissionsExt,
     process::{Child, Command, Stdio},
     sync::{
         Mutex,
@@ -749,6 +750,350 @@ async fn personal_ai_connections() {
     admission.0.store(false, Ordering::SeqCst);
     assert!(!ask(&app, "/app/settings", "", &origin).await.1.contains("AI connections"));
     assert_eq!(ask(&app, "/app/settings/ai", "", &origin).await.0, 403);
+    server.abort();
+}
+
+/// Common setup for retry tests: listener, bearer, secret, app, origin and calls.
+/// Each test builds its own backend route handler and spawns the server task.
+struct RetryTestEnv {
+    listener: tokio::net::TcpListener,
+    bearer: String,
+    _secret: tempfile::NamedTempFile,
+    app: Router,
+    origin: String,
+    calls: Arc<Mutex<Vec<Value>>>,
+}
+
+async fn retry_test_env() -> RetryTestEnv {
+    retry_test_env_with(|_| {}).await
+}
+
+async fn retry_test_env_with(change: impl FnOnce(&mut AppState)) -> RetryTestEnv {
+    let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bearer = "d".repeat(64);
+    let secret = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(secret.path(), &bearer).unwrap();
+    // Ensure group/other have no permissions (credential() checks 0o077 mask).
+    std::fs::set_permissions(secret.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let config: AssistantPluginConfig =
+        serde_json::from_value(json!({"origin": format!("http://{addr}"), "credential_file": secret.path(), "saved_copies": false})).unwrap();
+    let gateway = AssistantGateway::configured(config).unwrap();
+    let mut state = make_staff_state_with_plan(assistant::plan_stub_with_chat(true));
+    state.bridge = Arc::new(Actor(Mutex::new(ADMIN_ID.into())));
+    state.auth_installation_id = FIRM.into();
+    state.plugins = Some(Arc::new(PluginState {
+        catalogue: None,
+        not_activated: Default::default(),
+        exchange: Arc::new(plugins::Exchange),
+        staff: Some(Arc::new(plugins::Exchange)),
+        forward: Arc::new(Admission(AtomicBool::new(true), AtomicBool::new(true))),
+    }));
+    change(&mut state);
+    let app = routes_with_assistant_gateway(state, false, Some(gateway));
+    let origin = format!("https://{HOST}");
+    RetryTestEnv { listener, bearer, _secret: secret, app, origin, calls }
+}
+
+#[tokio::test]
+async fn retry_429_clears_pending_and_allows_next_question() {
+    let first_call = Arc::new(AtomicBool::new(true));
+    let RetryTestEnv { listener, bearer, app, origin, calls, _secret } = retry_test_env().await;
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/turn", {
+        let first_call = first_call.clone();
+        let calls = calls.clone();
+        let bearer = bearer.clone();
+        post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+            let is_first = first_call.swap(false, Ordering::SeqCst);
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            async move {
+                assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                assert_eq!(turn["firm"], FIRM);
+                let revision = turn["revision"].as_u64().unwrap();
+                if is_first {
+                    calls.lock().unwrap().push(turn);
+                    (StatusCode::TOO_MANY_REQUESTS, Json(json!({})))
+                } else {
+                    let reply = json!({"revision": revision + 1, "answer": "test answer", "status": "complete"});
+                    calls.lock().unwrap().push(turn);
+                    (StatusCode::OK, Json(reply))
+                }
+            }
+        })
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("question"));
+    let request_before = field(&page, "request").to_owned();
+    let send1 = submit(&page, "agreement-v1-p2", "What is the notice period?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("Your question was not sent to the AI provider"), "{response}");
+    assert!(response.contains("What is the notice period?"), "{response}");
+    // Request id must change after 429 (pending cleared, next_request used).
+    let request_after = field(&response, "request").to_owned();
+    assert_ne!(request_after, request_before, "request id must change after 429");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let send2 = submit(&response, "agreement-v1-p2", "What about the rent?", "send");
+    let (status, response2) = ask(&app, PANEL, &send2, &origin).await;
+    assert_eq!(status, 200, "{response2}");
+    assert!(response2.contains("test answer"), "{response2}");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+    server.abort();
+    let _ = _secret;
+}
+
+#[tokio::test]
+async fn retry_503_keeps_pending_and_retry_succeeds() {
+    let first_call = Arc::new(AtomicBool::new(true));
+    let RetryTestEnv { listener, bearer, app, origin, calls, _secret } = retry_test_env().await;
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/turn", {
+        let first_call = first_call.clone();
+        let calls = calls.clone();
+        let bearer = bearer.clone();
+        post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+            let is_first = first_call.swap(false, Ordering::SeqCst);
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            async move {
+                assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                assert_eq!(turn["firm"], FIRM);
+                let revision = turn["revision"].as_u64().unwrap();
+                if is_first {
+                    calls.lock().unwrap().push(turn);
+                    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})))
+                } else {
+                    let reply = json!({"revision": revision + 1, "answer": "retry answer", "status": "complete"});
+                    calls.lock().unwrap().push(turn);
+                    (StatusCode::OK, Json(reply))
+                }
+            }
+        })
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    let request_before = field(&page, "request").to_owned();
+    let send1 = submit(&page, "agreement-v1-p2", "Same question?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("could not confirm"), "{response}");
+    assert!(response.contains("Same question?"), "{response}");
+    // Request id must stay the same after 503 (pending preserved, same request id).
+    let request_after = field(&response, "request").to_owned();
+    assert_eq!(request_after, request_before, "request id must stay the same after 503");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let send2 = submit(&response, "agreement-v1-p2", "Same question?", "send");
+    let (status, response2) = ask(&app, PANEL, &send2, &origin).await;
+    assert_eq!(status, 200, "{response2}");
+    assert!(response2.contains("retry answer"), "{response2}");
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1]["request"], calls[0]["request"], "503 retry must reuse the request id");
+        assert_eq!(calls[1]["question"], "Same question?", "503 retry must reuse the question");
+        assert_eq!(calls[1], calls[0]);
+    }
+    server.abort();
+}
+
+/// The first try has an unknown result. A refusal of the next one does not make the question unsent.
+#[tokio::test]
+async fn a_refused_retry_keeps_the_unknown_result_of_the_first_try() {
+    let RetryTestEnv { listener, app, origin, calls, _secret, .. } = retry_test_env().await;
+    let log = calls.clone();
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route(
+        "/v1/turn",
+        post(move |Json(turn): Json<Value>| {
+            let mut calls = log.lock().unwrap();
+            calls.push(turn);
+            let status =
+                [StatusCode::SERVICE_UNAVAILABLE, StatusCode::TOO_MANY_REQUESTS, StatusCode::FORBIDDEN, StatusCode::CONFLICT][calls.len() - 1];
+            async move { (status, Json(json!({}))) }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, mut page) = ask(&app, PANEL, "", &origin).await;
+    for expected in ["could not confirm", "still cannot confirm", "still cannot confirm", "can no longer continue"] {
+        let (status, next) = ask(&app, PANEL, &submit(&page, "agreement-v1-p2", "Sent before?", "send"), &origin).await;
+        assert_eq!(status, 200, "{next}");
+        assert!(next.contains(expected) && next.contains("Sent before?") && !next.contains("was not sent"), "{next}");
+        page = next;
+    }
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert!(calls.iter().all(|call| call == &calls[0]), "{calls:?}");
+    }
+    // The new chat does not get the question, because it may have been sent.
+    assert!(page.contains("does not go to the new chat"), "{page}");
+    let (status, fresh) = ask(&app, PANEL, &submit(&page, "", "", "clear"), &origin).await;
+    assert_eq!(status, 200, "{fresh}");
+    assert!(fresh.contains(">Send<") && !fresh.contains("Sent before?"), "{fresh}");
+    server.abort();
+}
+
+#[tokio::test]
+async fn retry_403_clears_pending_and_shows_access_message() {
+    let RetryTestEnv { listener, bearer, app, origin, calls, _secret } = retry_test_env().await;
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/turn", {
+        let calls = calls.clone();
+        let bearer = bearer.clone();
+        post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            async move {
+                assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                calls.lock().unwrap().push(turn);
+                (StatusCode::FORBIDDEN, Json(json!({})))
+            }
+        })
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("question"));
+    let request_before = field(&page, "request").to_owned();
+    let send1 = submit(&page, "agreement-v1-p2", "Check access?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("Your question was not sent"), "{response}");
+    assert!(response.contains("Check access?"), "{response}");
+    // Request id must change after 403 (pending cleared, next_request used).
+    let request_after = field(&response, "request").to_owned();
+    assert_ne!(request_after, request_before, "request id must change after 403");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+    let _ = _secret;
+}
+
+#[tokio::test]
+async fn retry_409_closes_the_chat_and_takes_the_question_to_a_new_one() {
+    let RetryTestEnv { listener, bearer, app, origin, calls, _secret } = retry_test_env().await;
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route("/v1/turn", {
+        let calls = calls.clone();
+        let bearer = bearer.clone();
+        post(move |headers: axum::http::HeaderMap, Json(turn): Json<Value>| {
+            let calls = calls.clone();
+            let bearer = bearer.clone();
+            async move {
+                assert_eq!(headers[axum::http::header::AUTHORIZATION], format!("Bearer {bearer}"));
+                calls.lock().unwrap().push(turn);
+                (StatusCode::CONFLICT, Json(json!({})))
+            }
+        })
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("question"));
+    let send1 = submit(&page, "agreement-v1-p2", "Continue?", "send");
+    let (status, response) = ask(&app, PANEL, &send1, &origin).await;
+    assert_eq!(status, 200, "{response}");
+    assert!(response.contains("can no longer continue"), "{response}");
+    assert!(response.contains("Start a new one"), "{response}");
+    // The closed chat shows the question and has no Send, also after the person opens the panel again.
+    for page in [response, ask(&app, PANEL, "", &origin).await.1] {
+        assert!(page.contains("<blockquote>Continue?</blockquote>") && !page.contains(">Send<"), "{page}");
+    }
+    let (_, closed) = ask(&app, PANEL, "", &origin).await;
+    let (status, again) = ask(&app, PANEL, &submit(&closed, "agreement-v1-p2", "Continue?", "send"), &origin).await;
+    assert_eq!(status, 200, "{again}");
+    assert!(again.contains("can no longer continue"), "{again}");
+    assert_eq!(calls.lock().unwrap().len(), 1, "a closed chat sent a question");
+    // The new chat has the question and the sample, and nothing is sent until the person sends it.
+    let (status, fresh) = ask(&app, PANEL, &submit(&again, "", "", "clear"), &origin).await;
+    assert_eq!(status, 200, "{fresh}");
+    assert!(fresh.contains(">Continue?</textarea>") && fresh.contains(">Send<"), "{fresh}");
+    assert!(fresh.contains(r#"<option value="agreement-v1-p2" selected>"#), "{fresh}");
+    assert_ne!(field(&fresh, "thread"), field(&again, "thread"));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+/// The task of a closed chat can end. The question still goes to the next chat and the next task.
+#[tokio::test]
+async fn a_closed_chat_keeps_its_question_when_its_task_ends() {
+    let RetryTestEnv { listener, app, origin, calls, _secret, .. } = retry_test_env().await;
+    let ended = Arc::new(AtomicBool::new(false));
+    let (turn_ended, log) = (ended.clone(), calls.clone());
+    let backend = Router::new()
+        .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/v1/personal-ai",
+            post(move || {
+                let (tasks, revision) = if ended.load(Ordering::SeqCst) { (vec!["writer"], "c") } else { (vec!["general", "writer"], "b") };
+                let choice = |task| {
+                    json!({"task": task, "model": "a".repeat(64), "label": "model-b", "provider": "Firm Shared",
+                           "local": false, "default": true, "available": true})
+                };
+                let choices: Vec<Value> = tasks.into_iter().map(choice).collect();
+                let tasks = json!({"revision": revision.repeat(64), "choices": choices});
+                async move { Json(json!({"endpoints": [], "openrouter_models": [], "active": null, "profiles": [], "tasks": tasks})) }
+            }),
+        )
+        .route(
+            "/v1/turn",
+            post(move |Json(turn): Json<Value>| {
+                log.lock().unwrap().push(turn);
+                turn_ended.store(true, Ordering::SeqCst);
+                async { (StatusCode::CONFLICT, Json(json!({}))) }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, page) = ask(&app, PANEL, "", &origin).await;
+    assert!(page.contains("Task and model") && page.contains(">Send<"), "{page}");
+    let (status, _) = ask(&app, PANEL, &submit(&page, "agreement-v1-p2", "Continue?", "send"), &origin).await;
+    assert_eq!(status, 200);
+    let (_, closed) = ask(&app, PANEL, "", &origin).await;
+    assert!(closed.contains("<blockquote>Continue?</blockquote>") && closed.contains("Start new chat") && !closed.contains(">Send<"), "{closed}");
+    let (status, fresh) = ask(&app, PANEL, &submit(&closed, "", "", "clear"), &origin).await;
+    assert_eq!(status, 200, "{fresh}");
+    assert!(!fresh.contains(">Send<"), "{fresh}");
+    let (status, writer) = ask(&app, PANEL, &format!("{}&choice=0", submit(&fresh, "", "", "switch_task")), &origin).await;
+    assert_eq!(status, 200, "{writer}");
+    assert!(writer.contains(">Continue?</textarea>") && writer.contains(">Send<"), "{writer}");
+    assert!(writer.contains(r#"<option value="agreement-v1-p2" selected>"#), "{writer}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    server.abort();
+}
+
+/// The setting for saved fields is an environment variable of the process, so this test starts itself again with it.
+#[tokio::test]
+async fn a_closed_chat_shows_no_saved_field_after_access_ends() {
+    if std::env::var("LINCHPIN_CHAT_DRAFT_CONTEXT").as_deref() != Ok("1") {
+        let name = "assistant_plugin::a_closed_chat_shows_no_saved_field_after_access_ends";
+        let run = Command::new(std::env::current_exe().unwrap()).args(["--exact", name]).env("LINCHPIN_CHAT_DRAFT_CONTEXT", "1").output().unwrap();
+        let text = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    let desk = draft::Desk::new(true);
+    desk.set_chat_link(true);
+    let RetryTestEnv { listener, app, origin, calls, _secret, .. } = retry_test_env_with(|state| {
+        state.bridge = Arc::new(Actor(Mutex::new(plugins::ADA.into())));
+        state.draft = Some(desk.draft.clone());
+    })
+    .await;
+    let log = calls.clone();
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route(
+        "/v1/turn",
+        post(move |Json(turn): Json<Value>| {
+            log.lock().unwrap().push(turn);
+            async { (StatusCode::CONFLICT, Json(json!({}))) }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let attach = format!("document={}&revision=1&field=deponent_name", desk.chat_context_sample().await);
+    let (status, panel) = ask(&app, "/app/assistant/panel/draft", &attach, &origin).await;
+    assert_eq!(status, 200, "{panel}");
+    let (status, closed) = ask(&app, PANEL, &submit(&panel, "saved-draft-field", "Notice", "send"), &origin).await;
+    assert_eq!(status, 200, "{closed}");
+    assert!(closed.contains("can no longer continue") && closed.contains("Synthetic Deponent"), "{closed}");
+    desk.set_chat_link(false);
+    let (status, refused) = ask(&app, PANEL, &submit(&closed, "saved-draft-field", "Notice", "send"), &origin).await;
+    assert_eq!(status, 403, "{refused}");
+    assert!(!refused.contains("Synthetic Deponent"), "{refused}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
     server.abort();
 }
 

@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::router::{AppState, now_secs, session_cookie};
+use crate::router::{AppState, now_secs, session_cookie, session_tag};
 use linchpin_auth_client::Secret;
 use linchpin_auth_client::admission::PlanProduct;
 use linchpin_auth_client::entitlement::ModuleId;
@@ -47,6 +47,8 @@ const MAX_SOURCE_ID_BYTES: usize = 64;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_SOURCE_BYTES: usize = 64 * 1024;
 const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Calls to the local model at one time: staff answers and the administrator's test together.
+const MODEL_CALLS: usize = 4;
 
 #[derive(Clone)]
 pub enum AssistantMode {
@@ -59,11 +61,13 @@ pub struct AssistantState {
     pub mode: AssistantMode,
     tokens: Mutex<HashMap<String, Binding>>,
     pub(crate) test: Option<Arc<tokio::sync::Mutex<Box<dyn TestAccess>>>>,
+    workers: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Clone)]
 struct Binding {
     user_id: String,
+    session: String,
     source_ids: Vec<String>,
     versions: Vec<String>,
     notices: Vec<SourceNotice>,
@@ -102,11 +106,21 @@ impl AssistantState {
     }
 
     pub fn disabled() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Disabled, test: None, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self {
+            mode: AssistantMode::Disabled,
+            test: None,
+            tokens: Mutex::new(HashMap::new()),
+            workers: Arc::new(tokio::sync::Semaphore::new(MODEL_CALLS)),
+        })
     }
 
     pub fn mock() -> Arc<Self> {
-        Arc::new(Self { mode: AssistantMode::Mock, test: None, tokens: Mutex::new(HashMap::new()) })
+        Arc::new(Self {
+            mode: AssistantMode::Mock,
+            test: None,
+            tokens: Mutex::new(HashMap::new()),
+            workers: Arc::new(tokio::sync::Semaphore::new(MODEL_CALLS)),
+        })
     }
 
     /// Loopback mode only for a literal loopback IP base URL with a
@@ -123,6 +137,7 @@ impl AssistantState {
             mode: AssistantMode::Loopback { client: Arc::new(client), model: display_name(model).to_owned() },
             test: access.map(|access| Arc::new(tokio::sync::Mutex::new(access))),
             tokens: Mutex::new(HashMap::new()),
+            workers: Arc::new(tokio::sync::Semaphore::new(MODEL_CALLS)),
         }))
     }
 }
@@ -256,18 +271,19 @@ pub(crate) async fn chat_grant(state: &AppState, session: Secret) -> Option<bool
     Some(snapshot.has_module(ModuleId::Chat))
 }
 
-/// The checks both assistant endpoints start with. Returns the assistant and the signed-in user ID.
-async fn admit(state: &AppState, headers: &HeaderMap) -> Result<(Arc<AssistantState>, String), Box<Response>> {
+/// The checks both assistant endpoints start with. Returns the assistant, the signed-in user ID and a tag of the session.
+async fn admit(state: &AppState, headers: &HeaderMap) -> Result<(Arc<AssistantState>, String, String), Box<Response>> {
     let refuse = |reason| Err(Box::new(reason_response(reason)));
     let Some(assistant) = state.assistant.clone() else { return refuse("not_entitled") };
     if !exact_origin(headers, &state.expected_hostname) {
         return refuse("forbidden_origin");
     }
     let (user_id, session) = assistant_identity(state, headers).await?;
+    let tag = session_tag(session.expose());
     if matches!(assistant.mode, AssistantMode::Disabled) || !assistant_entitled(state, &assistant, session).await {
         return refuse("not_entitled");
     }
-    Ok((assistant, user_id))
+    Ok((assistant, user_id, tag))
 }
 
 fn exact_origin(headers: &HeaderMap, host: &str) -> bool {
@@ -305,7 +321,7 @@ fn new_token() -> String {
 // ── preflight ──────────────────────────────────────────────────────────────
 
 pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (assistant, user_id) = match admit(&state, &headers).await {
+    let (assistant, user_id, session) = match admit(&state, &headers).await {
         Ok(admitted) => admitted,
         Err(r) => return *r,
     };
@@ -345,7 +361,7 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
     let now = now_secs();
     let mut tokens = assistant.tokens.lock().unwrap();
     tokens.retain(|_, binding| now.saturating_sub(binding.issued_at) <= TOKEN_TTL_SECS);
-    tokens.insert(token.clone(), Binding { user_id, source_ids, versions, notices: binding_notices, issued_at: now });
+    tokens.insert(token.clone(), Binding { user_id, session, source_ids, versions, notices: binding_notices, issued_at: now });
     drop(tokens);
     json_response(
         StatusCode::OK,
@@ -362,10 +378,62 @@ pub async fn preflight(State(state): State<AppState>, headers: HeaderMap, body: 
     )
 }
 
+/// A run that passed every check. Its token is used, and it has a place at the model.
+struct Accepted {
+    binding: Binding,
+    sources: Vec<Source>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl AssistantState {
+    /// Checks the token, takes a place at the model and removes the token, as one step. A refusal leaves the token as it was:
+    /// another person or session cannot use up the token, and `busy` comes only after the refusals that a retry cannot correct.
+    fn accept(
+        &self,
+        token: &str,
+        (user, session): (&str, &str),
+        revision: &str,
+        source_ids: &[String],
+        question: &str,
+    ) -> Result<Accepted, &'static str> {
+        let mut tokens = self.tokens.lock().unwrap();
+        let binding = tokens.get(token).ok_or("preflight_expired")?;
+        if binding.user_id != user
+            || binding.session != session
+            || binding.source_ids != source_ids
+            || now_secs().saturating_sub(binding.issued_at) > TOKEN_TTL_SECS
+        {
+            return Err("preflight_expired");
+        }
+        if revision != POLICY_REVISION {
+            return Err("policy_stale");
+        }
+        // Unusable or changed sources fail before any model call.
+        let mut sources: Vec<Source> = Vec::new();
+        for (id, version) in source_ids.iter().zip(binding.versions.iter()) {
+            match registry_source(id) {
+                Some(src) if src.version == version => sources.push(Source::new(src.id, src.text)),
+                Some(_) => return Err("source_changed"),
+                None => return Err(unusable_reason(id)),
+            }
+        }
+        if sources.iter().map(|s| s.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
+            return Err("too_large");
+        }
+        let permit = match &self.mode {
+            AssistantMode::Loopback { .. } => Some(Arc::clone(&self.workers).try_acquire_owned().map_err(|_| "busy")?),
+            AssistantMode::Mock if question == "mock:error-pre:busy" => return Err("busy"),
+            AssistantMode::Mock | AssistantMode::Disabled => None,
+        };
+        let binding = tokens.remove(token).ok_or("preflight_expired")?;
+        Ok(Accepted { binding, sources, permit })
+    }
+}
+
 // ── runs ───────────────────────────────────────────────────────────────────
 
 pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (assistant, user_id) = match admit(&state, &headers).await {
+    let (assistant, user_id, session) = match admit(&state, &headers).await {
         Ok(admitted) => admitted,
         Err(r) => return *r,
     };
@@ -386,43 +454,31 @@ pub async fn runs(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     {
         return reason_response("invalid_request");
     }
-    let binding = {
-        let tokens = assistant.tokens.lock().unwrap();
-        tokens.get(token).cloned()
+    let accepted = match assistant.accept(token, (&user_id, &session), revision, &source_ids, question) {
+        Ok(accepted) => accepted,
+        Err(reason) => return reason_response(reason),
     };
-    let Some(binding) = binding else {
-        return reason_response("preflight_expired");
-    };
-    if binding.user_id != user_id || binding.source_ids != source_ids {
-        return reason_response("preflight_expired");
-    }
-    if now_secs().saturating_sub(binding.issued_at) > TOKEN_TTL_SECS {
-        return reason_response("preflight_expired");
-    }
-    if revision != POLICY_REVISION {
-        return reason_response("policy_stale");
-    }
-    // Resolve sources; unusable or changed sources fail before any model call.
-    let mut resolved: Vec<Source> = Vec::new();
-    for (id, version) in source_ids.iter().zip(binding.versions.iter()) {
-        match registry_source(id) {
-            Some(src) if src.version == version => resolved.push(Source::new(src.id, src.text)),
-            Some(_) => return reason_response("source_changed"),
-            None => return reason_response(unusable_reason(id)),
-        }
-    }
-    if resolved.iter().map(|s| s.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
-        return reason_response("too_large");
-    }
+    let Accepted { binding, sources: resolved, permit } = accepted;
     match &assistant.mode {
         AssistantMode::Disabled => reason_response("not_entitled"),
         AssistantMode::Mock => mock_run(question, &resolved, &binding),
         // The model call blocks for up to its read timeout, so it must not hold a server thread.
         AssistantMode::Loopback { client, .. } => {
             let (client, question) = (client.clone(), question.to_owned());
-            tokio::task::spawn_blocking(move || loopback_run(&client, &question, &resolved, &binding))
-                .await
-                .unwrap_or_else(|_| reason_response("internal"))
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                loopback_run(&client, &question, &resolved, &binding)
+            })
+            .await
+            .unwrap_or_else(|_| reason_response("internal"));
+            // Re-check entitlement after model call; access may have been revoked.
+            let Ok((_, session)) = assistant_identity(&state, &headers).await else {
+                return reason_response("not_entitled");
+            };
+            if !assistant_entitled(&state, &assistant, session).await {
+                return reason_response("not_entitled");
+            }
+            result
         }
     }
 }
@@ -582,6 +638,7 @@ impl AssistantState {
         use TestResult::*;
         let (AssistantMode::Loopback { client, .. }, Some(lock)) = (&self.mode, &self.test) else { return Denied };
         let Ok(guard) = lock.clone().try_lock_owned() else { return Busy };
+        let Ok(permit) = Arc::clone(&self.workers).try_acquire_owned() else { return Busy };
         let access = Arc::new(guard);
         let check = access.clone();
         let actor = user.clone();
@@ -602,6 +659,7 @@ impl AssistantState {
         // A slow stream can outlive the page deadline. Keep the slot until the worker exits.
         let deadline = std::time::Instant::now() + MODEL_TIMEOUT;
         let worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             use linchpin_guard::{Decision, FailMode, GuardRequest, Message as GuardMessage, Role};
             const PROMPT: &str = "Reply with the word ready.";
             let pipeline = Pipeline::builder().build();

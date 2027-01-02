@@ -110,11 +110,21 @@ impl ShareForward for Wire {
                 let publisher = self.world.lock().unwrap().plugin.is_some_and(|p| p.templates);
                 (200, json!({"publisher": publisher, "templates": [], "damaged": 0, "unavailable": 0}))
             } else if request.path.ends_with("/templates/conversions/upload") && body["name"] == "Synthetic" {
-                (422, json!({"error": {"code": "upload_screening", "hits": [{"kind": "email", "sentence": "<synthetic>"}]}}))
+                (422, json!({"error": {"code": "upload_screening", "hits": [{"kind": "email", "place": "header", "sentence": "<synthetic>"}]}}))
             } else if request.path.ends_with("/templates/conversions/upload") {
                 (200, json!({"id": body["id"], "state": "preparing"}))
             } else if request.path.ends_with("/templates/conversions/accept") {
                 (200, json!({"id": "11111111111111111111111111111111", "cleanup_pending": true}))
+            } else if request.path.ends_with("/templates/conversions/message") && body["text"] == "screen me" {
+                (
+                    422,
+                    json!({"error": {"code": "message_screening", "hits": [
+                        {"kind": "picture", "place": "file", "sentence": ""},
+                        {"kind": "tracked_change", "place": "header", "sentence": "<b>synthetic</b>"},
+                        {"kind": "comment", "place": "file", "sentence": ""},
+                        {"kind": "email", "place": "correction", "sentence": "synthetic@example.invalid"}
+                    ]}}),
+                )
             } else if request.path.ends_with("/templates/conversions/message") {
                 (409, json!({"error": {"code": "revision_conflict", "message": "Read the latest fields."}}))
             } else if request.path.ends_with("/templates/conversions/read") {
@@ -253,6 +263,7 @@ async fn conversion_screening_is_text_and_cleanup_retry_keeps_the_choice() {
     let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", "multipart/form-data; boundary=test")];
     let stopped = desk.ask("POST", "/app/draft/templates/conversion/upload", upload, &headers).await;
     stopped.says(422, "&lt;synthetic&gt;");
+    assert!(stopped.text().contains("<li>Email address \u{2014} header: &lt;synthetic&gt;</li>"), "{}", stopped.text());
     assert!(!stopped.text().contains("<synthetic>"));
     assert_eq!(hidden(stopped.text(), "id"), id);
     desk.world().lost = Some(("conversions/upload", || ForwardError::Unknown));
@@ -274,6 +285,22 @@ async fn conversion_screening_is_text_and_cleanup_retry_keeps_the_choice() {
     assert_eq!(hidden(accepted.text(), "id"), id);
     assert_eq!(hidden(accepted.text(), "revision"), "2");
     assert_eq!(hidden(accepted.text(), "keep_blanks_as_text"), "yes");
+}
+
+#[tokio::test]
+async fn conversion_message_screening_shows_kinds_and_places() {
+    let desk = Desk::new(true);
+    desk.world().firm_conversion = true;
+    desk.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+    let page = desk.get("/app/draft/templates/new").await;
+    let id = hidden(page.text(), "id");
+    let stopped = desk.post("/app/draft/templates/conversion/message", &[("id", &id), ("revision", "1"), ("text", "screen me")]).await;
+    stopped.says(422, "<h2>Your correction was not sent</h2>");
+    assert!(stopped.text().contains("<li>Picture \u{2014} file</li>"), "{}", stopped.text());
+    assert!(stopped.text().contains("<li>Tracked change \u{2014} header: &lt;b&gt;synthetic&lt;/b&gt;</li>"), "{}", stopped.text());
+    assert!(stopped.text().contains("<li>Comment \u{2014} file</li>"), "{}", stopped.text());
+    assert!(stopped.text().contains("<li>Email address \u{2014} correction: synthetic@example.invalid</li>"), "{}", stopped.text());
+    assert!(!stopped.text().contains("<b>synthetic</b>"), "{}", stopped.text());
 }
 
 #[tokio::test]

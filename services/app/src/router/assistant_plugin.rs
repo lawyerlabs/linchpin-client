@@ -341,10 +341,25 @@ struct Thread {
     copy_id: String,
     delete: Option<assistant_copies::Deletion>,
     draft: Option<String>,
+    /// The Assistant service refuses more questions in this chat.
+    closed: bool,
     deadline: Option<i64>,
 }
 
+const CHAT_CLOSED: &str = "Assistant can no longer continue this chat. Start a new one.";
+const STILL_UNCONFIRMED: &str =
+    "Assistant still cannot confirm the outcome. Your question may have been sent. Check your AI connection, then try the same question again.";
+
 impl Thread {
+    /// A chat that the service closed gives its unsent question and sample to the next chat. A question
+    /// with an unknown result stays behind: a new request could send it two times.
+    fn carry_refused_question(&mut self, next: &mut Self) {
+        if self.closed && self.pending.is_none() {
+            next.draft = self.draft.take();
+            next.source = self.source.take().filter(|_| self.context.is_none());
+        }
+    }
+
     fn new(source: Option<String>) -> Result<Self, StatusCode> {
         Ok(Self {
             pin: None,
@@ -368,6 +383,7 @@ impl Thread {
             copy_id: opaque_id()?,
             delete: None,
             draft: None,
+            closed: false,
             deadline: None,
         })
     }
@@ -576,6 +592,7 @@ async fn turn(
             thread.carry_profiles(&mut next);
             next.pin = None;
             next.update_tasks(thread.tasks.clone())?;
+            thread.carry_refused_question(&mut next);
             *thread = next;
             return Ok("Started a new temporary chat.");
         }
@@ -593,6 +610,7 @@ async fn turn(
             thread.carry_profiles(&mut next);
             next.pin = None;
             next.update_tasks(thread.tasks.clone())?;
+            thread.carry_refused_question(&mut next);
             *thread = next;
             thread.matter = Some(selection);
             return Ok("Started a temporary matter chat.");
@@ -602,6 +620,9 @@ async fn turn(
     }
     thread.check_matter(gateway, headers, staff).await?;
     thread.check_context(state, headers, staff).await?;
+    if thread.closed {
+        return Ok(CHAT_CLOSED);
+    }
     let question = Question { source: form.source, question: form.question.trim().to_owned() };
     let valid_source = if thread.context.is_some() { question.source == context::SOURCE } else { sources().any(|(id, _)| id == question.source) };
     if !valid_source {
@@ -648,6 +669,8 @@ async fn turn(
         question: &question,
     })
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    // An earlier try had an unknown result. A refusal of this try does not say that the question was not sent.
+    let unconfirmed = thread.pending.is_some();
     thread.pending.get_or_insert_with(|| (question.clone(), thread.request.clone()));
     thread.draft = None;
     let remote = Arc::clone(gateway);
@@ -663,7 +686,37 @@ async fn turn(
     }
     let reply = match reply {
         Ok(reply) => reply,
-        Err(StatusCode::SERVICE_UNAVAILABLE) => return Ok("Assistant could not confirm the outcome. Try the same question again."),
+        Err(StatusCode::SERVICE_UNAVAILABLE) => {
+            thread.draft = Some(question.question);
+            return Ok("Assistant could not confirm the outcome. Try the same question again.");
+        }
+        Err(StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN) if unconfirmed => {
+            thread.draft = Some(question.question);
+            return Ok(STILL_UNCONFIRMED);
+        }
+        Err(StatusCode::TOO_MANY_REQUESTS) => {
+            thread.pending = None;
+            thread.request = next_request;
+            thread.draft = Some(question.question);
+            return Ok(
+                "Your question was not sent to the AI provider. The spending limit or request capacity was reached. Check your AI connection settings.",
+            );
+        }
+        Err(StatusCode::FORBIDDEN) => {
+            thread.pending = None;
+            thread.request = next_request;
+            thread.draft = Some(question.question);
+            return Ok("Your question was not sent. Check your session and AI connection access.");
+        }
+        Err(StatusCode::CONFLICT) => {
+            if !unconfirmed {
+                thread.pending = None;
+            }
+            thread.request = next_request;
+            thread.draft = Some(question.question);
+            thread.closed = true;
+            return Ok(CHAT_CLOSED);
+        }
         Err(status) => return Err(status),
     };
     let notice = match (reply.status, reply.answer) {
@@ -756,7 +809,19 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
          <input type=\"hidden\" name=\"revision\" value=\"{}\">",
         thread.id, thread.request, thread.revision
     );
-    let controls = if !thread.allowed_task() {
+    // A closed chat sends nothing, so the way to the next chat stays when its task is not available.
+    let controls = if thread.closed {
+        let question = html_escape(thread.draft.as_deref().unwrap_or(""));
+        let result = if thread.pending.is_some() {
+            "Assistant could not confirm the outcome of this question. It may have been sent, so it does not go to the new chat."
+        } else {
+            "This question was not answered. It goes with you to the new chat."
+        };
+        format!(
+            "<p>{result}</p><blockquote>{question}</blockquote>\
+             <input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"
+        )
+    } else if !thread.allowed_task() {
         String::new()
     } else if thread.turns.len() == MAX_TURNS {
         format!(

@@ -62,16 +62,41 @@ The built-in Assistant of the firm server does not change.
 
 ## Before an upload leaves
 
-The firm server stops the upload and lists each hit when:
+The firm server makes a copy of the file to send. The copy has no document properties,
+preview picture, list of people, labels or custom XML data.
 
-- the file has no placeholder, or
-- the body has an amount of money, an email address, a telephone number or a postal code, or
-- the body has a likely name of a person, for example after "Mr.", "Ms." or "Dear".
+The firm server checks every part that stays in the copy: the body, headers, footers,
+footnotes, endnotes, saved text blocks, settings, field codes, links, hidden text and the
+descriptions of pictures. It also checks the name that the person gives to the template. It
+stops the upload and lists each kind of hit with its place, when:
+
+- the body has no placeholder that the converter can use (one only in a header, a footer or the
+  result of a Word field is not sufficient), or
+- the file has a picture, a tracked change or a Word comment, or
+- a paragraph has text that only some programs show, or
+- a field or a control uses the document properties or the custom XML data that the copy does not have, or
+- any part has an amount of money, an email address, a telephone number or a postal code, or
+- any part has a likely name of a person, for example after "Mr.", "Ms." or "Dear".
+
+It lists equal text in the same place one time. A long paragraph can have more than one row for one
+value, because each row shows different words around it.
+
+Word saves a text box two times: once for new programs and once for old programs. The check reads
+both. A text box does not stop the upload, because that would stop most files that have one. If
+only one of the two has a placeholder, that placeholder does not count.
+
+The firm server finds the usual placeholders that the converter cannot use. It does not repeat each
+rule of the converter. The converter makes the last decision and refuses a file with no usable
+placeholder.
+
+The check finds patterns only. It does not know what a client detail is. A person
+must still use a file that has no client details, and must check the file before
+uploading it. The same pattern check applies to a correction sent by chat.
 
 The person corrects the file in Word and uploads it again. There is no "send anyway".
 
 **Warning:** software cannot guarantee this check. It can miss a name, a fact told in words and
-anything inside a picture. It can also stop a good file. The page says so, and the person
+the encoded data of a drawing. It can also stop a good file. The page says so, and the person
 confirms: "This file has no information about a real client."
 
 ## The package
