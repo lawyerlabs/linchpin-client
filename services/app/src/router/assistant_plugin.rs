@@ -347,11 +347,14 @@ struct Thread {
 }
 
 const CHAT_CLOSED: &str = "Assistant can no longer continue this chat. Start a new one.";
+const STILL_UNCONFIRMED: &str =
+    "Assistant still cannot confirm the outcome. Your question may have been sent. Check your AI connection, then try the same question again.";
 
 impl Thread {
-    /// A chat that the service closed gives its unanswered question and sample to the next chat.
+    /// A chat that the service closed gives its unsent question and sample to the next chat. A question
+    /// with an unknown result stays behind: a new request could send it two times.
     fn carry_refused_question(&mut self, next: &mut Self) {
-        if self.closed {
+        if self.closed && self.pending.is_none() {
             next.draft = self.draft.take();
             next.source = self.source.take().filter(|_| self.context.is_none());
         }
@@ -666,6 +669,8 @@ async fn turn(
         question: &question,
     })
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    // An earlier try had an unknown result. A refusal of this try does not say that the question was not sent.
+    let unconfirmed = thread.pending.is_some();
     thread.pending.get_or_insert_with(|| (question.clone(), thread.request.clone()));
     thread.draft = None;
     let remote = Arc::clone(gateway);
@@ -685,6 +690,10 @@ async fn turn(
             thread.draft = Some(question.question);
             return Ok("Assistant could not confirm the outcome. Try the same question again.");
         }
+        Err(StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN) if unconfirmed => {
+            thread.draft = Some(question.question);
+            return Ok(STILL_UNCONFIRMED);
+        }
         Err(StatusCode::TOO_MANY_REQUESTS) => {
             thread.pending = None;
             thread.request = next_request;
@@ -700,7 +709,9 @@ async fn turn(
             return Ok("Your question was not sent. Check your session and AI connection access.");
         }
         Err(StatusCode::CONFLICT) => {
-            thread.pending = None;
+            if !unconfirmed {
+                thread.pending = None;
+            }
             thread.request = next_request;
             thread.draft = Some(question.question);
             thread.closed = true;
@@ -801,8 +812,13 @@ fn render(thread: &Thread, notice: &str, gateway: &AssistantGateway) -> Response
     // A closed chat sends nothing, so the way to the next chat stays when its task is not available.
     let controls = if thread.closed {
         let question = html_escape(thread.draft.as_deref().unwrap_or(""));
+        let result = if thread.pending.is_some() {
+            "Assistant could not confirm the outcome of this question. It may have been sent, so it does not go to the new chat."
+        } else {
+            "This question was not answered. It goes with you to the new chat."
+        };
         format!(
-            "<p>This question was not answered. It goes with you to the new chat.</p><blockquote>{question}</blockquote>\
+            "<p>{result}</p><blockquote>{question}</blockquote>\
              <input type=\"hidden\" name=\"source\" value=\"\"><input type=\"hidden\" name=\"question\" value=\"\">{clear}"
         )
     } else if !thread.allowed_task() {
