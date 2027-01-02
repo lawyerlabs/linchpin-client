@@ -399,7 +399,10 @@ impl Screen {
                 let control = controls.pop().ok_or_else(bad)?;
                 self.placeholder |= main && control.placeholder();
             }
-            Open::Field => drop(self.fields.pop()),
+            Open::Field => {
+                let code = self.fields.pop().unwrap_or_default();
+                self.codes(place, &code)?;
+            }
             Open::Run => {
                 if let Some(paragraph) = paragraphs.last_mut() {
                     paragraph.end_run();
@@ -572,7 +575,8 @@ fn structural(element: &str, attribute: &str, value: &str) -> bool {
         || attribute == "val" && (element.starts_with("rsid") || matches!(element, "id" | "docId" | "nsid" | "tmpl" | "axId" | "crossAx"));
     let number = value.trim_start_matches('-').trim_end_matches(|c: char| c.is_ascii_lowercase() || c == '%');
     let (whole, part) = number.split_once('.').unwrap_or((number, ""));
-    colour && value.strip_prefix('#').unwrap_or(value).bytes().all(|b| b.is_ascii_hexdigit())
+    let rgb = value.strip_prefix('#').unwrap_or(value);
+    colour && rgb.len() == 6 && rgb.bytes().all(|b| b.is_ascii_hexdigit())
         || id && (hex || whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()))
 }
 
@@ -947,6 +951,8 @@ mod tests {
         let code = |text: &str| format!("<w:r><w:instrText xml:space=\"preserve\">{text}</w:instrText></w:r>");
         let split = format!("{}{}</w:p><w:p>{}{}{}", mark("begin"), code(" DOCPRO"), code("PERTY Matter "), mark("separate"), mark("end"));
         let nested = format!("{}{}{split}{}{}", mark("begin"), code(" IF "), code(" = 1 "), mark("end"));
+        let simple = format!("{CLEAN}<w:p><w:fldSimple w:instr=\"PAGE\">{}</w:fldSimple></w:p>", code(EMAIL));
+        assert!(found(&hits(&simple, &[]), "email", "body"));
         let no_end = format!("{}{}", mark("begin"), code(" TITLE "));
         for field in [split, nested, no_end] {
             let found_hits = hits(&format!("{CLEAN}<w:p>{field}</w:p>"), &[]);
@@ -1032,6 +1038,8 @@ mod tests {
         }
         let editor = |value: &str| hits(&format!("{CLEAN}<w:permStart w:id=\"4165550100\" w:ed=\"{value}\"/><w:permEnd w:id=\"4165550100\"/>"), &[]);
         assert_eq!(kinds(&editor("firm")), []);
+        let long_colour = "<v:fill xmlns:v=\"urn:schemas-microsoft-com:vml\" color2=\"4165550100\"/>";
+        assert!(found(&hits(&format!("{CLEAN}<w:p><w:r>{long_colour}</w:r></w:p>"), &[]), "telephone", "body"));
         assert!(found(&editor("4165550100"), "telephone", "body") && found(&editor("A1B2C3"), "postal_code", "body"));
         for colour in [
             "<w:color w:val=\"A1B2C3\"/>",
