@@ -101,7 +101,9 @@ impl Thread {
             return Ok(());
         }
         let pin = choice.pin(&options.revision);
-        let mut next = if let Some(at) = self.parked.iter().position(|t| t.pin.as_ref().is_some_and(|p| choice.matches(p))) {
+        let at = self.parked.iter().position(|t| t.pin.as_ref().is_some_and(|p| choice.matches(p)));
+        let fresh = at.is_none();
+        let mut next = if let Some(at) = at {
             self.parked.remove(at)
         } else {
             let mut fresh = Self::new(None)?;
@@ -122,8 +124,9 @@ impl Thread {
         if previous.allowed_task() && previous.pin.is_some() && (!previous.turns.is_empty() || previous.pending.is_some() || previous.draft.is_some())
         {
             self.parked.push(previous);
-        } else if self.draft.is_none() && self.pending.is_none() {
-            // The chat that the person leaves is gone. Its unsent question stays.
+        } else if fresh && previous.pending.is_none() {
+            // The chat that the person leaves is gone. A question that was not sent goes to the new chat.
+            // A question with an unknown result does not: a new request could ask it two times.
             self.draft = previous.draft;
             self.source = self.source.take().or(previous.source.filter(|_| previous.context.is_none()));
         }
@@ -164,5 +167,68 @@ impl Thread {
         <details class="reveal"><summary>Change task and model</summary><fieldset><legend>Task and model</legend>{options}</fieldset>
         <p>Switch back to resume this chat. Unsent text will be lost.</p>{change}</details></form>"#
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Question;
+    use super::*;
+
+    fn options(tasks: &[&str], revision: &str) -> Options {
+        let choice = |task: &&str| Choice {
+            task: (*task).to_owned(),
+            model: "a".repeat(64),
+            provider: "Firm Shared".into(),
+            label: "model".into(),
+            local: false,
+            default: true,
+            available: true,
+        };
+        Options { revision: revision.repeat(64), choices: tasks.iter().map(choice).collect() }
+    }
+
+    /// A General chat with an unanswered question, beside a Writer chat when `writer` is true. General then ends.
+    fn general_ended(writer: bool) -> Thread {
+        let mut thread = Thread::new(Some("rent-v1".into())).unwrap();
+        thread.update_tasks(Some(options(&["general", "writer"], "b"))).unwrap();
+        if writer {
+            thread.switch_task(1).unwrap();
+            thread.turns.push(("Writer question".into(), "Writer answer".into()));
+            thread.source = Some("writer-sample".into());
+            thread.switch_task(0).unwrap();
+        }
+        thread.source = Some("general-sample".into());
+        thread.draft = Some("Unanswered".into());
+        thread.closed = true;
+        thread
+    }
+
+    #[test]
+    fn a_question_that_was_not_sent_goes_to_a_new_chat_with_its_sample() {
+        let mut thread = general_ended(false);
+        thread.update_tasks(Some(options(&["writer"], "c"))).unwrap();
+        thread.switch_task(0).unwrap();
+        assert_eq!((thread.draft.as_deref(), thread.source.as_deref()), (Some("Unanswered"), Some("general-sample")));
+    }
+
+    #[test]
+    fn a_resumed_chat_gets_no_question_of_another_chat() {
+        let mut thread = general_ended(true);
+        thread.update_tasks(Some(options(&["writer"], "c"))).unwrap();
+        thread.switch_task(0).unwrap();
+        assert_eq!(thread.turns.len(), 1);
+        assert_eq!((thread.draft.as_deref(), thread.source.as_deref()), (None, Some("writer-sample")));
+    }
+
+    #[test]
+    fn a_question_with_an_unknown_result_does_not_become_a_new_request() {
+        let mut thread = general_ended(false);
+        thread.closed = false;
+        let question = Question { source: "general-sample".into(), question: "Unanswered".into() };
+        thread.pending = Some((question, thread.request.clone()));
+        thread.update_tasks(Some(options(&["writer"], "c"))).unwrap();
+        thread.switch_task(0).unwrap();
+        assert!(thread.draft.is_none() && thread.pending.is_none());
     }
 }
