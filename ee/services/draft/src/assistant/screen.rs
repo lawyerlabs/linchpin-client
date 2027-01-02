@@ -21,6 +21,13 @@ pub struct Hit {
     pub sentence: String,
 }
 
+/// Whether a hit of this kind can be confirmed by a person, so the upload
+/// continues with the cleaned copy. Every other kind stops the file, and an
+/// unknown kind stops by default.
+pub(crate) fn confirmable(kind: &str) -> bool {
+    matches!(kind, "picture" | "money" | "email" | "telephone" | "postal_code" | "likely_name" | "comment" | "alternate_text")
+}
+
 const WORD: [&str; 2] = ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"];
 const COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const MAX_REPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -131,7 +138,8 @@ pub(crate) fn check_name(name: &str) -> Result<Vec<Hit>, Error> {
 }
 
 /// Check every part of a Word file, and give the copy to send. The copy has no document
-/// properties, preview picture, people, labels or custom XML data. With a hit there is no copy.
+/// properties, preview picture, people, labels or custom XML data. With a hit that stops the file
+/// there is no copy.
 pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
     let mut package = Package::read(docx)?;
     package.remove_file_details()?;
@@ -156,7 +164,7 @@ pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
     if !screen.placeholder {
         screen.hit("no_placeholder", "body", "")?;
     }
-    let copy = if screen.hits.is_empty() { package.write()? } else { Vec::new() };
+    let copy = if screen.hits.iter().all(|hit| confirmable(hit.kind)) { package.write()? } else { Vec::new() };
     Ok((screen.hits, copy))
 }
 
@@ -1079,7 +1087,7 @@ mod tests {
     fn many_equal_findings_take_little_time_and_stop() {
         let many = |n| prepare(&package(&format!("{CLEAN}{}", para(&" $1".repeat(n))), &[]));
         let (found_hits, copy) = many(5_000).unwrap();
-        assert!(copy.is_empty() && found_hits.len() <= 3, "{}", found_hits.len());
+        assert!(!copy.is_empty() && found_hits.len() <= 3, "{}", found_hits.len());
         assert!(found_hits.iter().all(|hit| hit.kind == "money" && hit.sentence.len() <= 2 * CONTEXT + 2));
         assert!(matches!(many(MAX_FINDINGS + 1), Err(Error::Refused { code: "screening_too_large", .. })));
     }

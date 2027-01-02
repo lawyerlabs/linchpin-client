@@ -23,18 +23,75 @@ fn valid_uuid(id: &str) -> bool {
         )
 }
 
-fn upload_page(staff: &Staff, id: &str, name: &str, said: &str, status: StatusCode) -> Page {
-    let main = format!(
-        "<h1>New template</h1>{said}<p>Choose a Word file with placeholders in place of client information. The file and your corrections are sent to LawyerLabs for preparation.</p>\
-         <p>A picture, also a logo in the header, stops the file. The check can miss names and facts in words. It can also stop a file that is safe. Correct a stopped file in Word and choose it again.</p>\
-         <form method=\"post\" action=\"{BASE}/upload\" enctype=\"multipart/form-data\">{}\
+/// A confirmation value from the service is 64 lowercase hex characters.
+fn valid_confirm(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The confirmation value of a post. It must have the tick and the form of a value from the service.
+fn confirmation<'a>(staff: &Staff, value: Option<&'a str>, checked: Option<&str>) -> Result<Option<&'a str>, super::super::Stop> {
+    match value {
+        Some(value) if checked != Some("yes") || !valid_confirm(value) => Err(staff.bad()),
+        value => Ok(value),
+    }
+}
+
+const CHECKED_LIST: &str = "I checked this list. Nothing in it is about a real client.";
+/// For a retry, which shows no list.
+const CHECKED_BEFORE: &str = "I checked what Linchpin found. Nothing in it is about a real client.";
+
+fn confirm_box(statement: &str) -> String {
+    format!("<p><label><input type=\"checkbox\" name=\"checked\" value=\"yes\" required> {statement}</label></p>")
+}
+
+/// A hit that must be corrected in Word before the file can be sent.
+fn stopping_kind(kind: &str) -> bool {
+    matches!(kind, "no_placeholder" | "tracked_change" | "file_detail")
+}
+
+fn upload_form(id: &str, name: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"{BASE}/upload\" enctype=\"multipart/form-data\">{}\
          <p><label for=\"template-name\">Template name</label><input id=\"template-name\" name=\"name\" maxlength=\"120\" value=\"{}\" required></p>\
          <p><label for=\"template-file\">Word file</label><input id=\"template-file\" type=\"file\" name=\"docx\" accept=\".docx\" required></p>\
          <p><label><input type=\"checkbox\" name=\"confirmed\" value=\"yes\" required> This file has no information about a real client.</label></p>\
-         <p>{}</p></form><p><a href=\"{LIST}\">Back to Firm templates</a></p>",
+         <p>{}</p></form>",
         hidden("id", id),
         html_escape(name),
         Button::main("Prepare template").submit()
+    )
+}
+
+fn upload_page(staff: &Staff, id: &str, name: &str, said: &str, status: StatusCode) -> Page {
+    let main = format!(
+        "<h1>New template</h1>{said}<p>Choose a Word file with placeholders in place of client information. The file and your corrections are sent to LawyerLabs for preparation.</p>\
+         <p>Linchpin checks the file before it is sent. It lists pictures and possible client details, and you confirm them. The check can miss names and facts in words.</p>\
+         {form}<p><a href=\"{LIST}\">Back to Firm templates</a></p>",
+        form = upload_form(id, name)
+    );
+    Ok(staff.respond(status, &main))
+}
+
+/// The form that sends the same file again. The server keeps nothing between the two steps.
+fn confirm_form_upload(id: &str, name: &str, file: &[u8], confirm: &str, statement: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"{BASE}/upload\" enctype=\"multipart/form-data\">{}{}{}{}\
+         <input type=\"hidden\" name=\"file\" value=\"{}\">{}<p>{}</p></form>",
+        hidden("id", id),
+        hidden("name", name),
+        hidden("confirmed", "yes"),
+        hidden("confirmed_finds", confirm),
+        STANDARD.encode(file),
+        confirm_box(statement),
+        Button::main("Send file").submit()
+    )
+}
+
+/// The page that asks a person to confirm, so the person does not choose the file again.
+fn confirm_page(staff: &Staff, id: &str, name: &str, above: &str, form: &str, status: StatusCode) -> Page {
+    let main = format!(
+        "<h1>New template</h1>{above}{form}<h2>Choose a different file</h2>{}<p><a href=\"{LIST}\">Back to Firm templates</a></p>",
+        upload_form(id, name)
     );
     Ok(staff.respond(status, &main))
 }
@@ -46,45 +103,55 @@ pub(crate) async fn new(State(s): State<AppState>, headers: HeaderMap) -> Page {
     upload_page(&staff, &id, "", "", StatusCode::OK)
 }
 
+/// The list of hits, in words for a person. When `mark_stopping` is set, a
+/// hit that must be corrected in Word says so.
+fn hits_list(hits: &[Value], mark_stopping: bool) -> String {
+    let rows: String = hits
+        .iter()
+        .map(|hit| {
+            let kind_name = hit.get("kind").and_then(Value::as_str).unwrap_or("");
+            let kind = match kind_name {
+                "no_placeholder" => "No placeholder was found",
+                "money" => "Amount of money",
+                "email" => "Email address",
+                "telephone" => "Telephone number",
+                "postal_code" => "Postal code",
+                "likely_name" => "Possible name",
+                "picture" => "Picture",
+                "tracked_change" => "Tracked change",
+                "comment" => "Comment",
+                "file_detail" => "Field or part that uses the properties or data of the file. Change it to ordinary text",
+                "alternate_text" => "Text that is different in other programs",
+                _ => "Possible client information",
+            };
+            let place = hit.get("place").and_then(Value::as_str).unwrap_or("");
+            let sentence = hit.get("sentence").and_then(Value::as_str).unwrap_or("");
+            let mut row = kind.to_owned();
+            if !place.is_empty() {
+                row += &format!(" — {}", html_escape(place));
+            }
+            if !sentence.is_empty() {
+                row += &format!(": {}", html_escape(sentence));
+            }
+            if mark_stopping && stopping_kind(kind_name) {
+                row += "<br>Correct this in Word.";
+            }
+            format!("<li>{row}</li>")
+        })
+        .collect();
+    format!("<ul>{rows}</ul>")
+}
+
 fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
-    if let Fail::Refused { status, code, message, hits, .. } = fail {
+    if let Fail::Refused { status, code, message, screening, .. } = fail {
         let status = StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY);
         if matches!(code.as_str(), "upload_screening" | "message_screening") {
             let (heading, words) = if code.as_str() == "upload_screening" {
-                ("The file was not sent", "Correct these and choose the file again. Equal text in the same place is listed one time.")
+                ("The file was not sent", "Correct the file in Word and choose it again. Equal text in the same place is listed one time.")
             } else {
                 ("Your correction was not sent", "Correct it and send it again.")
             };
-            let rows: String = hits
-                .iter()
-                .map(|hit| {
-                    let kind = match hit.get("kind").and_then(Value::as_str).unwrap_or("") {
-                        "no_placeholder" => "No placeholder was found",
-                        "money" => "Amount of money",
-                        "email" => "Email address",
-                        "telephone" => "Telephone number",
-                        "postal_code" => "Postal code",
-                        "likely_name" => "Possible name",
-                        "picture" => "Picture",
-                        "tracked_change" => "Tracked change",
-                        "comment" => "Comment",
-                        "file_detail" => "Field or part that uses the properties or data of the file. Change it to ordinary text",
-                        "alternate_text" => "Text that is different in other programs",
-                        _ => "Possible client information",
-                    };
-                    let place = hit.get("place").and_then(Value::as_str).unwrap_or("");
-                    let sentence = hit.get("sentence").and_then(Value::as_str).unwrap_or("");
-                    let mut row = kind.to_owned();
-                    if !place.is_empty() {
-                        row += &format!(" — {}", html_escape(place));
-                    }
-                    if !sentence.is_empty() {
-                        row += &format!(": {}", html_escape(sentence));
-                    }
-                    format!("<li>{row}</li>")
-                })
-                .collect();
-            return (status, format!("<h2>{heading}</h2>{}<ul>{rows}</ul>", alert(words)));
+            return (status, format!("<h2>{heading}</h2>{}{}", alert(words), hits_list(&screening.hits, code.as_str() == "upload_screening")));
         }
         if !message.is_empty() {
             return (status, alert(message));
@@ -98,7 +165,11 @@ pub(crate) async fn upload(State(s): State<AppState>, headers: HeaderMap, mut bo
     let staff = publisher(&s, &headers, true).await?;
     let mut fields = BTreeMap::new();
     while let Some(field) = body.next_field().await.map_err(|_| staff.bad())? {
-        let name = field.name().filter(|n| matches!(*n, "id" | "name" | "docx" | "confirmed")).ok_or_else(|| staff.bad())?.to_owned();
+        let name = field
+            .name()
+            .filter(|n| matches!(*n, "id" | "name" | "docx" | "file" | "confirmed" | "confirmed_finds" | "checked"))
+            .ok_or_else(|| staff.bad())?
+            .to_owned();
         let bytes = field.bytes().await.map_err(|_| staff.bad())?;
         if fields.insert(name, bytes).is_some() {
             return Err(staff.bad());
@@ -110,12 +181,47 @@ pub(crate) async fn upload(State(s): State<AppState>, headers: HeaderMap, mut bo
     if text("confirmed") != Some("yes") {
         return Err(staff.bad());
     }
-    let file = fields.get("docx").filter(|b| !b.is_empty() && b.len() <= 10 * 1024 * 1024).ok_or_else(|| staff.bad())?;
-    let request = json!({"caller": staff.person, "id": id, "name": name, "docx": STANDARD.encode(file), "confirmed": true});
+    // Exactly one file source: the chosen file, or the file carried in the
+    // confirm form. The server keeps nothing between the two steps.
+    let has_docx = fields.contains_key("docx");
+    let has_file = fields.contains_key("file");
+    if has_docx == has_file {
+        return Err(staff.bad());
+    }
+    let file: Vec<u8> = if has_docx {
+        fields["docx"].to_vec()
+    } else {
+        let encoded = text("file").ok_or_else(|| staff.bad())?;
+        STANDARD.decode(encoded).map_err(|_| staff.bad())?
+    };
+    if file.is_empty() || file.len() > 10 * 1024 * 1024 {
+        return Err(staff.bad());
+    }
+    let confirmed_finds = confirmation(&staff, text("confirmed_finds"), text("checked"))?;
+    let mut request = json!({"caller": staff.person, "id": id, "name": name, "docx": STANDARD.encode(&file), "confirmed": true});
+    if let Some(value) = confirmed_finds {
+        request["confirmed_finds"] = value.into();
+    }
     match staff.call::<Value>("templates/conversions/upload", request).await {
         Ok(conversion) => show(&staff, id, &conversion, "", ""),
         Err(fail) => {
             let (status, said) = error(&staff, &fail);
+            if let Fail::Refused { code, screening, .. } = &fail
+                && code == "upload_screening"
+                && valid_confirm(&screening.confirm)
+            {
+                let above =
+                    format!("<h2>Check what was found</h2><p>The file was not sent. Look at each item.</p>{}", hits_list(&screening.hits, false));
+                let form = confirm_form_upload(id, name, &file, &screening.confirm, CHECKED_LIST);
+                return confirm_page(&staff, id, name, &above, &form, status);
+            }
+            if fail.unsure()
+                && let Some(value) = confirmed_finds
+            {
+                let above = format!("<h2>Send the file again</h2>{said}<p>The result is not known. This form keeps the same conversion.</p>");
+                let form = confirm_form_upload(id, name, &file, value, CHECKED_BEFORE);
+                return confirm_page(&staff, id, name, &above, &form, status);
+            }
             let retry = if fail.unsure() {
                 format!("{said}<p>The result is not known. To retry, choose the same file and name; this form keeps the same conversion.</p>")
             } else {
@@ -133,6 +239,8 @@ pub(crate) struct FormData {
     revision: Option<u64>,
     text: Option<String>,
     keep_blanks_as_text: Option<String>,
+    confirmed_finds: Option<String>,
+    checked: Option<String>,
 }
 
 fn check<'a>(staff: &Staff, body: &'a FormData) -> Result<&'a str, super::super::Stop> {
@@ -147,6 +255,28 @@ fn form_start(action: &str, id: &str, revision: Option<u64>) -> String {
 fn carry_correction(text: &str) -> String {
     let text = html_escape(text).replace('\r', "&#13;").replace('\n', "&#10;");
     format!("<input type=\"hidden\" name=\"text\" value=\"{text}\">")
+}
+
+fn correction_form(id: &str, revision: u64, text: &str) -> String {
+    format!(
+        "{}<p><label for=\"correction\">Correction</label><textarea id=\"correction\" name=\"text\" maxlength=\"1000\" required>\n{}</textarea></p><p>{}</p></form>",
+        form_start("message", id, Some(revision)),
+        html_escape(text),
+        Button::soft("Retry correction").submit()
+    )
+}
+
+/// The form that sends the correction as it was checked, with a second form to change it.
+fn confirm_forms_message(id: &str, revision: u64, text: &str, confirm: &str, statement: &str) -> String {
+    format!(
+        "{}{}{}{}<p>{}</p></form><h2>Change the correction</h2>{}",
+        form_start("message", id, Some(revision)),
+        carry_correction(text),
+        hidden("confirmed_finds", confirm),
+        confirm_box(statement),
+        Button::main("Send correction").submit(),
+        correction_form(id, revision, text)
+    )
 }
 
 fn show(staff: &Staff, id: &str, conversion: &Value, said: &str, correction: &str) -> Page {
@@ -305,19 +435,34 @@ pub(crate) async fn message(State(s): State<AppState>, headers: HeaderMap, Form(
     let id = check(&staff, &body)?;
     let revision = body.revision.ok_or_else(|| staff.bad())?;
     let text = body.text.as_deref().filter(|s| !s.trim().is_empty() && s.chars().count() <= 1000).ok_or_else(|| staff.bad())?;
-    match staff.call::<Value>("templates/conversions/message", json!({"caller": staff.person, "id": id, "revision": revision, "text": text})).await {
+    let confirmed_finds = confirmation(&staff, body.confirmed_finds.as_deref(), body.checked.as_deref())?;
+    let mut request = json!({"caller": staff.person, "id": id, "revision": revision, "text": text});
+    if let Some(value) = confirmed_finds {
+        request["confirmed_finds"] = value.into();
+    }
+    match staff.call::<Value>("templates/conversions/message", request).await {
         Ok(value) => show(&staff, id, &value, "", ""),
         Err(fail) => {
             let (status, said) = error(&staff, &fail);
+            if let Fail::Refused { code, screening, .. } = &fail
+                && code == "message_screening"
+                && valid_confirm(&screening.confirm)
+            {
+                let main = format!(
+                    "<h1>Correct fields</h1><h2>Check what was found</h2><p>The correction was not sent. Look at each item.</p>{}{}",
+                    hits_list(&screening.hits, false),
+                    confirm_forms_message(id, revision, text, &screening.confirm, CHECKED_LIST)
+                );
+                return Ok(staff.respond(status, &main));
+            }
             let retry = if fail.is("revision_conflict") {
                 format!("{}{}<p>{}</p></form>", form_start("read", id, None), carry_correction(text), Button::soft("Read current fields").submit())
+            } else if fail.unsure()
+                && let Some(value) = confirmed_finds
+            {
+                confirm_forms_message(id, revision, text, value, CHECKED_BEFORE)
             } else {
-                format!(
-                    "{}<p><label for=\"correction\">Correction</label><textarea id=\"correction\" name=\"text\" maxlength=\"1000\" required>\n{}</textarea></p><p>{}</p></form>",
-                    form_start("message", id, Some(revision)),
-                    html_escape(text),
-                    Button::soft("Retry correction").submit()
-                )
+                correction_form(id, revision, text)
             };
             Ok(staff.respond(status, &format!("<h1>Correct fields</h1>{said}{retry}")))
         }

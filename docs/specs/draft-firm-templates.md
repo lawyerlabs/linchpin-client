@@ -1,6 +1,6 @@
 # Firm templates in Draft
 
-**Status:** Accepted by the owner 2026-12-29. Three decisions at the end stay open.
+**Status:** Accepted by the owner 2026-12-29. Two decisions at the end stay open.
 
 **Record:** the ninth amendment to
 [ADR 0026](../adr/linchpin/0026-draft-app-plugin.md).
@@ -93,7 +93,16 @@ The check finds patterns only. It does not know what a client detail is. A perso
 must still use a file that has no client details, and must check the file before
 uploading it. The same pattern check applies to a correction sent by chat.
 
-The person corrects the file in Word and uploads it again. There is no "send anyway".
+Some hits stop the file. The person corrects the file in Word and uploads it again. A hit stops
+the file when the body has no usable placeholder, when the file has a tracked change, or when a
+field uses data that the copy does not have.
+
+Every other hit can be confirmed. The page lists each hit. The person checks that nothing in the
+list is about a real client. Then the same file is sent. The confirmation value binds to the file,
+the name, the conversion and the list shown. A changed file, name or list needs a new confirmation.
+A correction follows the same rule, and its value also binds to the revision.
+
+A person can confirm by mistake. A client detail in the file then leaves the firm.
 
 **Warning:** software cannot guarantee this check. It can miss a name, a fact told in words and
 the encoded data of a drawing. It can also stop a good file. The page says so, and the person
@@ -150,7 +159,8 @@ a blank line.
 |---|---|
 | List | Templates, version and date. **New template** for publishers |
 | Upload | The file rules and the warning |
-| Stopped | Each hit with its sentence, and how to correct it in Word |
+| Stopped | Each hit with its sentence, and how to correct it in Word. No confirm form |
+| Confirm | Each hit, and a form to confirm that none is about a real client. The same file is sent |
 | Waiting | "LawyerLabs is preparing your template" and the state |
 | Table | The fields by group. A reply box in the right panel |
 | Review | The whole document with fields marked. **Publish** |
@@ -171,7 +181,7 @@ contract goes first, in its own pull request.
 
 ## Acceptance criteria
 
-1. A file with no placeholder, or with a listed hit, is not sent.
+1. A file with no placeholder, a tracked change, or a field that uses data the copy does not have is not sent. A file with any other listed hit is sent only after a person confirms the list.
 2. A package with a changed byte or an unknown key is refused.
 3. A person without the tick cannot import or publish, also by a direct request.
 4. All wording and layout outside the fields is the same in the template and the document.
@@ -188,10 +198,8 @@ contract goes first, in its own pull request.
 
 ## Open decisions for the owner
 
-1. **Letterhead.** A header or footer often has the firm's own address and telephone. The proposal
-   checks contact details in the body only. Accept that a client detail in a header is not stopped?
-2. **One firm per package?** The signature does not name an installation. A package of one firm
+1. **One firm per package?** The signature does not name an installation. A package of one firm
    also loads on another. Recommendation: add the installation to the signed manifest with the
    connection (slice c).
-3. **Signing key.** How it rotates, and which public key is in the firm release. The firm server
+2. **Signing key.** How it rotates, and which public key is in the firm release. The firm server
    has no production public key yet.

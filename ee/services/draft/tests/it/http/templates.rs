@@ -262,7 +262,7 @@ impl linchpin_draft_service::assistant::Hosted for SyntheticHost {
                 json!({"error":{"code":"revision_conflict","message":"Read the latest table."},"unknown":"ignored"}),
             ),
             Request::Message(body) => {
-                assert_eq!(body["text"], "Use one group");
+                assert!(matches!(body["text"].as_str(), Some("Use one group" | "Use one group for test@example.test")), "{body}");
                 ("message", StatusCode::OK, json!({"id":id,"state":"ready","revision":2,"table":{"groups":[]}}))
             }
             Request::Accept(body) => {
@@ -621,4 +621,153 @@ fn assistant_message_passes_clean_text() {
     let reply = site.good(PERSON, "templates/conversions/message", msg);
     assert_eq!(reply["revision"], 2, "message should succeed with clean text");
     assert!(host.calls.lock().unwrap().contains(&"message"), "host should receive the message call");
+}
+
+const PNG_1X1: &[u8] = &[
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84,
+    120, 218, 99, 252, 95, 15, 0, 3, 3, 2, 0, 239, 162, 167, 91, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+
+const LETTERHEAD_ID: &str = "4a5b6c7d-8e9f-4a1b-9c2d-3e4f5a6b7c8d";
+
+/// A file with a picture and a telephone number in the header, a placeholder
+/// in the body, and document properties.
+fn letterhead_docx() -> Vec<u8> {
+    letterhead_docx_with_phone("416-555-0100")
+}
+
+fn letterhead_docx_with_phone(phone: &str) -> Vec<u8> {
+    let types = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+        <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+        <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+        <Default Extension=\"png\" ContentType=\"image/png\"/>\
+        <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+        <Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/>\
+        <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/></Types>";
+    let rels = "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\
+        <Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/></Relationships>";
+    let document_rels = "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+        <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>\
+        <Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/></Relationships>";
+    let doc = "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>\
+        <w:p><w:r><w:t>[Test Field]</w:t></w:r></w:p></w:body></w:document>";
+    let header = format!(
+        "<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+        <w:p><w:r><w:t>Call {phone}</w:t></w:r></w:p></w:hdr>"
+    );
+    let core = "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\">\
+        <dc:creator>Synthetic Author</dc:creator></cp:coreProperties>";
+    zip_bytes(&[
+        ("[Content_Types].xml", types.as_bytes().to_vec()),
+        ("_rels/.rels", rels.as_bytes().to_vec()),
+        ("word/document.xml", doc.as_bytes().to_vec()),
+        ("word/_rels/document.xml.rels", document_rels.as_bytes().to_vec()),
+        ("word/header1.xml", header.as_bytes().to_vec()),
+        ("word/media/image1.png", PNG_1X1.to_vec()),
+        ("docProps/core.xml", core.as_bytes().to_vec()),
+    ])
+}
+
+fn letterhead_body() -> Value {
+    json!({"caller": PERSON, "id": LETTERHEAD_ID, "name": "Synthetic letterhead", "docx": STANDARD.encode(letterhead_docx()), "confirmed": true})
+}
+
+fn confirm_of(answer: &Answer) -> String {
+    let value = answer.json()["error"]["confirm"].as_str().unwrap_or_else(|| panic!("no confirm in {}", answer.body)).to_owned();
+    assert!(value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{value}");
+    value
+}
+
+#[test]
+fn a_letterhead_is_refused_with_a_confirm_and_nothing_leaves() {
+    let (site, host) = assistant_site(true);
+    let refusal = site.post(PERSON, "templates/conversions/upload", letterhead_body());
+    refusal.is(422, "upload_screening");
+    let body = refusal.json();
+    let kinds: BTreeSet<_> = body["error"]["hits"].as_array().unwrap().iter().map(|hit| hit["kind"].as_str().unwrap()).collect();
+    assert!(kinds.contains("picture") && kinds.contains("telephone"), "{kinds:?}");
+    let confirm = confirm_of(&refusal);
+    assert!(host.calls.lock().unwrap().is_empty());
+
+    let mut confirmed = letterhead_body();
+    confirmed["confirmed_finds"] = confirm.into();
+    site.good(PERSON, "templates/conversions/upload", confirmed);
+    assert_eq!(*host.calls.lock().unwrap(), ["upload"]);
+    let uploads = host.uploads.lock().unwrap();
+    let (_, sent) = uploads.values().next().unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(sent.clone())).unwrap();
+    let names: Vec<_> = (0..archive.len()).map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned()).collect();
+    assert!(!names.iter().any(|name| name.starts_with("docProps/")), "{names:?}");
+}
+
+#[test]
+fn a_confirm_value_binds_to_the_file_name_and_id() {
+    let (site, host) = assistant_site(true);
+    let confirm = confirm_of(&site.post(PERSON, "templates/conversions/upload", letterhead_body()));
+    let try_with = |change: &dyn Fn(&mut Value)| {
+        let mut body = letterhead_body();
+        change(&mut body);
+        body["confirmed_finds"] = confirm.clone().into();
+        site.post(PERSON, "templates/conversions/upload", body).is(422, "upload_screening");
+    };
+    try_with(&|body| body["name"] = "Another name".into());
+    try_with(&|body| body["id"] = CONVERSION.into());
+    try_with(&|body| {
+        body["docx"] = STANDARD.encode(letterhead_docx_with_phone("416-555-0199")).into();
+    });
+    assert!(host.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn stopping_finds_have_no_confirm_and_refuse_even_with_a_made_up_value() {
+    let (site, host) = assistant_site(true);
+    let tracked = docx_with_text(
+        "<w:p><w:r><w:rPr><w:rPrChange w:id=\"1\" w:author=\"Synthetic Author\" w:date=\"2027-01-01T00:00:00Z\"/></w:rPr><w:t>[Test Field] test@example.test</w:t></w:r></w:p>",
+    );
+    let mut body = upload_body("[Test Field]", true);
+    body["docx"] = STANDARD.encode(tracked).into();
+    body["confirmed_finds"] = "0".repeat(64).into();
+    let refusal = site.post(PERSON, "templates/conversions/upload", body);
+    refusal.is(422, "upload_screening");
+    // One find that stops the file is sufficient, also with a find that a person can confirm.
+    let hits = refusal.json()["error"]["hits"].clone();
+    for kind in ["tracked_change", "email"] {
+        assert!(hits.as_array().unwrap().iter().any(|hit| hit["kind"] == kind), "{hits}");
+    }
+    assert!(refusal.json()["error"].get("confirm").is_none());
+
+    let mut body = upload_body("No placeholder here.", true);
+    body["confirmed_finds"] = "0".repeat(64).into();
+    let refusal = site.post(PERSON, "templates/conversions/upload", body);
+    refusal.is(422, "upload_screening");
+    assert!(refusal.json()["error"].get("confirm").is_none());
+    assert!(host.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_correction_is_refused_then_sent_with_its_confirm_value() {
+    let (site, host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let message = |text: &str, confirm: Option<&str>| {
+        let mut body = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":text});
+        if let Some(value) = confirm {
+            body["confirmed_finds"] = value.into();
+        }
+        body
+    };
+    let text = "Use one group for test@example.test";
+    let refusal = site.post(PERSON, "templates/conversions/message", message(text, None));
+    refusal.is(422, "message_screening");
+    assert_eq!(*host.calls.lock().unwrap(), ["upload"]);
+    let confirm = confirm_of(&refusal);
+    site.good(PERSON, "templates/conversions/message", message(text, Some(&confirm)));
+    assert_eq!(*host.calls.lock().unwrap(), ["upload", "message"]);
+
+    // A changed correction with the old value is refused again.
+    let (site, host) = assistant_site(true);
+    site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
+    let confirm = confirm_of(&site.post(PERSON, "templates/conversions/message", message(text, None)));
+    site.post(PERSON, "templates/conversions/message", message("Use one group for other@example.test", Some(&confirm))).is(422, "message_screening");
+    assert_eq!(*host.calls.lock().unwrap(), ["upload"]);
 }
