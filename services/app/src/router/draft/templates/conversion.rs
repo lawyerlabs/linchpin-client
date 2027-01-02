@@ -49,7 +49,12 @@ pub(crate) async fn new(State(s): State<AppState>, headers: HeaderMap) -> Page {
 fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
     if let Fail::Refused { status, code, message, hits, .. } = fail {
         let status = StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY);
-        if code == "upload_screening" {
+        if matches!(code.as_str(), "upload_screening" | "message_screening") {
+            let (heading, words) = if code.as_str() == "upload_screening" {
+                ("The file was not sent", "Correct these in Word and choose the file again.")
+            } else {
+                ("Your correction was not sent", "Correct it and send it again.")
+            };
             let rows: String = hits
                 .iter()
                 .map(|hit| {
@@ -60,17 +65,24 @@ fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
                         "telephone" => "Telephone number",
                         "postal_code" => "Postal code",
                         "likely_name" => "Possible name",
-                        "images" => "Picture or image",
-                        "comments" => "Comment",
-                        "tracked_changes" => "Tracked change",
-                        "custom_xml" => "Custom XML data",
+                        "picture" => "Picture",
+                        "tracked_change" => "Tracked change",
+                        "comment" => "Comment",
                         _ => "Possible client information",
                     };
+                    let place = hit.get("place").and_then(Value::as_str).unwrap_or("");
                     let sentence = hit.get("sentence").and_then(Value::as_str).unwrap_or("");
-                    format!("<li>{}: {}</li>", kind, html_escape(sentence))
+                    let mut row = kind.to_owned();
+                    if !place.is_empty() {
+                        row += &format!(" — {}", html_escape(place));
+                    }
+                    if !sentence.is_empty() {
+                        row += &format!(": {}", html_escape(sentence));
+                    }
+                    format!("<li>{row}</li>")
                 })
                 .collect();
-            return (status, format!("{}<ul>{rows}</ul>", alert("The file was not sent. Correct these in Word and choose the file again.")));
+            return (status, format!("<h2>{heading}</h2>{}<ul>{rows}</ul>", alert(words)));
         }
         if !message.is_empty() {
             return (status, alert(message));
