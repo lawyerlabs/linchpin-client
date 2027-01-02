@@ -337,7 +337,9 @@ mod tests {
     }
     /// A package whose main part holds a placeholder, plus extra parts by name and type.
     fn package(body: &str, extra: &[(&str, &str, Vec<u8>)]) -> Vec<u8> {
-        let mut types = String::from("<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>");
+        let mut types = String::from(
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+        );
         types += &format!("<Override PartName=\"/word/document.xml\" ContentType=\"{MAIN_TYPE}\"/>");
         for (name, ty, _) in extra {
             types += &format!("<Override PartName=\"/{name}\" ContentType=\"{ty}\"/>");
@@ -381,7 +383,11 @@ mod tests {
         assert!(found(&hits(CLEAN, &[("word/footer1.xml", &format!("{base}footer+xml"), footer.into_bytes())]), "email", "footer"));
         assert!(found(&hits(CLEAN, &[("word/footnotes.xml", &format!("{base}footnotes+xml"), foot.into_bytes())]), "email", "footnote"));
         assert!(found(&hits(CLEAN, &[("word/endnotes.xml", &format!("{base}endnotes+xml"), end.into_bytes())]), "email", "endnote"));
-        assert!(found(&hits(CLEAN, &[("word/glossary/document.xml", &format!("{base}document.glossary+xml"), gloss.into_bytes())]), "email", "saved text block"));
+        assert!(found(
+            &hits(CLEAN, &[("word/glossary/document.xml", &format!("{base}document.glossary+xml"), gloss.into_bytes())]),
+            "email",
+            "saved text block"
+        ));
     }
 
     #[test]
@@ -392,19 +398,26 @@ mod tests {
 
     #[test]
     fn text_in_a_text_box_is_checked() {
-        let body = format!("{CLEAN}<w:p><w:r><w:pict xmlns:v=\"urn:schemas-microsoft-com:vml\"><v:shape><w:txbxContent>{}</w:txbxContent></v:shape></w:pict></w:r></w:p>", para(&format!("Write to {EMAIL}.")));
+        let body = format!(
+            "{CLEAN}<w:p><w:r><w:pict xmlns:v=\"urn:schemas-microsoft-com:vml\"><v:shape><w:txbxContent>{}</w:txbxContent></v:shape></w:pict></w:r></w:p>",
+            para(&format!("Write to {EMAIL}."))
+        );
         assert!(found(&hits(&body, &[]), "email", "body"));
     }
 
     #[test]
     fn picture_alternative_text_is_checked() {
-        let body = format!("{CLEAN}<w:p><w:r><w:drawing xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:inline><wp:docPr id=\"1\" name=\"Picture 1\" descr=\"{EMAIL}\"/></wp:inline></w:drawing></w:r></w:p>");
+        let body = format!(
+            "{CLEAN}<w:p><w:r><w:drawing xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\"><wp:inline><wp:docPr id=\"1\" name=\"Picture 1\" descr=\"{EMAIL}\"/></wp:inline></w:drawing></w:r></w:p>"
+        );
         assert!(found(&hits(&body, &[]), "email", "body"));
     }
 
     #[test]
     fn email_in_a_field_code_is_checked() {
-        let body = format!("{CLEAN}<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> HYPERLINK \"mailto:{EMAIL}\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>mail</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
+        let body = format!(
+            "{CLEAN}<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> HYPERLINK \"mailto:{EMAIL}\" </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>mail</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
+        );
         assert!(found(&hits(&body, &[]), "email", "body"));
     }
 
@@ -424,7 +437,9 @@ mod tests {
 
     #[test]
     fn a_comment_is_reported_even_with_clean_text() {
-        let comments = format!("<w:comments xmlns:w=\"{W}\"><w:comment w:id=\"0\" w:author=\"Synthetic Author\"><w:p><w:r><w:t>Nothing here.</w:t></w:r></w:p></w:comment></w:comments>");
+        let comments = format!(
+            "<w:comments xmlns:w=\"{W}\"><w:comment w:id=\"0\" w:author=\"Synthetic Author\"><w:p><w:r><w:t>Nothing here.</w:t></w:r></w:p></w:comment></w:comments>"
+        );
         let ty = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
         let found_hits = hits(CLEAN, &[("word/comments.xml", ty, comments.into_bytes())]);
         assert!(found(&found_hits, "comment", "file"), "{found_hits:?}");
@@ -432,7 +447,9 @@ mod tests {
 
     #[test]
     fn tracked_formatting_is_reported() {
-        let body = format!("{CLEAN}<w:p><w:r><w:rPr><w:rPrChange w:id=\"1\" w:author=\"Synthetic Author\" w:date=\"2027-01-01T00:00:00Z\"/></w:rPr><w:t>Clean.</w:t></w:r></w:p>");
+        let body = format!(
+            "{CLEAN}<w:p><w:r><w:rPr><w:rPrChange w:id=\"1\" w:author=\"Synthetic Author\" w:date=\"2027-01-01T00:00:00Z\"/></w:rPr><w:t>Clean.</w:t></w:r></w:p>"
+        );
         assert!(found(&hits(&body, &[]), "tracked_change", "body"));
     }
 
@@ -447,11 +464,19 @@ mod tests {
     #[test]
     fn realistic_file_is_accepted_and_copy_drops_file_details() {
         let rels_ns = "http://schemas.openxmlformats.org/package/2006/relationships";
-        let root_rels = format!("<Relationships xmlns=\"{rels_ns}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties\" Target=\"docProps/app.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/thumbnail\" Target=\"docProps/thumbnail.jpeg\"/></Relationships>");
-        let doc_rels = format!("<Relationships xmlns=\"{rels_ns}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>");
-        let core = format!("<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator>{EMAIL}</dc:creator><dc:title>Synthetic template</dc:title></cp:coreProperties>");
+        let root_rels = format!(
+            "<Relationships xmlns=\"{rels_ns}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties\" Target=\"docProps/app.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/thumbnail\" Target=\"docProps/thumbnail.jpeg\"/></Relationships>"
+        );
+        let doc_rels = format!(
+            "<Relationships xmlns=\"{rels_ns}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml\" Target=\"../customXml/item1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
+        );
+        let core = format!(
+            "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:creator>{EMAIL}</dc:creator><dc:title>Synthetic template</dc:title></cp:coreProperties>"
+        );
         let app = "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>Synthetic Word</Application></Properties>";
-        let custom = format!("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\"><property name=\"ClientEmail\" lcid=\"1033\">{EMAIL}</property></Properties>");
+        let custom = format!(
+            "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/custom-properties\"><property name=\"ClientEmail\" lcid=\"1033\">{EMAIL}</property></Properties>"
+        );
         let item = format!("<data><email>{EMAIL}</email></data>");
         let body = format!("{CLEAN}<w:p><w:r><w:t>Dear [Client Name], this letter is clean.</w:t></w:r></w:p>");
         let extra: Vec<(&str, &str, Vec<u8>)> = vec![
@@ -463,7 +488,11 @@ mod tests {
             ("docProps/thumbnail.jpeg", "image/jpeg", vec![0xff, 0xd8, 0xff, 0x00]),
             ("customXml/item1.xml", "application/vnd.openxmlformats-officedocument.customXml+xml", item.into_bytes()),
             ("customXml/itemProps1.xml", "application/vnd.openxmlformats-officedocument.customXmlProperties+xml", b"<itemProps/>".to_vec()),
-            ("word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml", format!("<w:styles xmlns:w=\"{W}\"/>").into_bytes()),
+            (
+                "word/styles.xml",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+                format!("<w:styles xmlns:w=\"{W}\"/>").into_bytes(),
+            ),
         ];
         let original = package(&body, &extra);
         let (first_hits, first) = prepare(&original).unwrap();
@@ -500,7 +529,9 @@ mod tests {
 
     #[test]
     fn merge_field_after_dear_is_not_a_name() {
-        let body = format!("{CLEAN}<w:p><w:r><w:t>Dear </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> MERGEFIELD ClientName </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>");
+        let body = format!(
+            "{CLEAN}<w:p><w:r><w:t>Dear </w:t></w:r><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> MERGEFIELD ClientName </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>"
+        );
         let found_hits = hits(&body, &[]);
         assert!(!found_hits.iter().any(|hit| hit.kind == "likely_name"), "{found_hits:?}");
         assert!(found_hits.is_empty(), "{found_hits:?}");
