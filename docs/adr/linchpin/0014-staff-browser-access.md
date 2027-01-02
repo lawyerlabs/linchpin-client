@@ -122,8 +122,8 @@ online-first operation. Evidence below is from `linchpin-apps-dev` at
      safe, or applies it at next launch;
    - unsaved-work warnings and same-origin form submission helpers.
    [ADR 0018](0018-staff-workspace-browser-enhancement.md) adds a narrow
-   exception for workspace navigation, local Share preview and same-tab
-   Share retention.
+   exception for workspace navigation, local Share preview, same-tab
+   Share retention and one pinned editor script.
 
    This departs from Craft rule 11 (Rust only, no handwritten JavaScript).
    Reason: a PWA requires a service worker and a manifest, and #280

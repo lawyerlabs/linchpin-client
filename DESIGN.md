@@ -346,11 +346,14 @@ update the plugin and the staff app at different times.
 
 - **Lists are for finding work.** Each row shows a readable name, state and date.
   Never use an internal ID as the name. Design and test lists with 200 items.
-- **Review is a step, not a tab.** The workspace shows exactly what will go out.
-  The panels stay visible and read-only. The final send or publish action is in
-  the workspace header. A change to what will go out still invalidates the
-  review. Each send needs its own review; there is no bulk send.
-- **The workspace header has one main action.** Other actions are soft or quiet.
+- **Review is a step, not a tab.** One area shows exactly what will go out, and
+  it is read-only. The final send or publish action is in the header of that
+  area. In Sign and Share, the area is the workspace, and the panels stay
+  visible and read-only. For a reply to an open message, the area is the side
+  panel that has the reply. An edit removes the action until the item is
+  reviewed again. Each send needs its own review; there is no bulk send.
+- **Each screen has one main action.** It is in the workspace header, or in the
+  header of the side panel for a reply. Other actions are soft or quiet.
 - **The right strip has two groups.** App-wide tools, such as Record and Assistant, are above the separator and stay the same everywhere. Tools for the
   open task or document, such as Fields, are below it. Show a tool only when it
   works.
