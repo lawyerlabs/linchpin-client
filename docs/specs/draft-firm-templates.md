@@ -85,6 +85,10 @@ Word saves a text box two times: once for new programs and once for old programs
 both. A text box does not stop the upload, because that would stop most files that have one. If
 only one of the two has a placeholder, that placeholder does not count.
 
+The firm server finds the usual placeholders that the converter cannot use. It does not repeat each
+rule of the converter. The converter makes the last decision and refuses a file with no usable
+placeholder.
+
 The check finds patterns only. It does not know what a client detail is. A person
 must still use a file that has no client details, and must check the file before
 uploading it. The same pattern check applies to a correction sent by chat.
