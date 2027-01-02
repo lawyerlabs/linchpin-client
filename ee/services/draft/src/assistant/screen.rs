@@ -7,7 +7,10 @@ use quick_xml::reader::NsReader;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::{Error, docx::checked_document, docx::screen_parts};
+use crate::{
+    Error,
+    docx::{checked_document, extract_wml_text, has_tracked_changes},
+};
 
 #[derive(Debug, Serialize)]
 pub struct Hit {
@@ -35,6 +38,16 @@ const RULES: [(&str, &str); 5] = [
     ("likely_name", r"\b(?:Mr|Mrs|Ms|Miss|Dr)\.?\s+\p{Lu}[\p{L}'’-]+|\bDear\s+\p{Lu}[\p{L}'’-]+"),
 ];
 
+/// Content types for WML text parts whose text is screened.
+const WML_TEXT_CTS: &[&str] = &[
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml",
+];
+
 /// Check arbitrary text against the same RULES used for document screening.
 /// Returns hits with the same format as `check()`.
 pub fn check_text(text: &str) -> Result<Vec<Hit>, Error> {
@@ -53,32 +66,20 @@ pub fn check_text(text: &str) -> Result<Vec<Hit>, Error> {
 /// Screen all document parts and relationship targets.
 /// Checks text in body, headers, footers, footnotes, endnotes, and glossary.
 /// Detects images, comments, tracked changes, and custom XML.
+/// Checks all external relationship targets.
+#[allow(clippy::cognitive_complexity)]
 pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
-    let parts = screen_parts(docx)?;
+    let (links, main, entries) = checked_document(docx)?;
     let mut hits = Vec::new();
-
-    // Check for refused part types
-    if parts.has_images {
-        hits.push(Hit { kind: "images", sentence: String::new() });
-    }
-    if parts.has_comments {
-        hits.push(Hit { kind: "comments", sentence: String::new() });
-    }
-    if parts.has_tracked_changes {
-        hits.push(Hit { kind: "tracked_changes", sentence: String::new() });
-    }
-    if parts.has_custom_xml {
-        hits.push(Hit { kind: "custom_xml", sentence: String::new() });
-    }
 
     static PATTERNS: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| RULES.iter().map(|(_, rule)| Regex::new(rule)).collect::<Result<Vec<_>, _>>().ok());
     let patterns = patterns.as_ref().ok_or(Error::Unavailable)?;
     let mut reported_bytes = 0;
 
-    // Check RULES against all non-body part text
-    for (kind, text) in &parts.other_texts {
-        for ((rkind, _), rule) in RULES.iter().zip(patterns) {
+    // Helper: check text against RULES, appending hits
+    let check_text = |text: &str, hits: &mut Vec<Hit>, patterns: &[Regex], reported_bytes: &mut usize| -> Result<(), Error> {
+        for ((kind, _), rule) in RULES.iter().zip(patterns) {
             for found in rule.find_iter(text) {
                 let before = &text[..found.start()];
                 let after = &text[found.end()..];
@@ -88,32 +89,75 @@ pub fn check(docx: &[u8]) -> Result<Vec<Hit>, Error> {
                 let next = after.find(['!', '?', '\n']).into_iter().chain(after.find(". ")).min();
                 let end = next.map_or(text.len(), |i| found.end() + i + 1);
                 let sentence = text[start..end].trim();
-                reported_bytes += sentence.len() + 32;
-                if reported_bytes > 2 * 1024 * 1024 {
+                *reported_bytes += sentence.len() + 32;
+                if *reported_bytes > 2 * 1024 * 1024 {
                     return Err(Error::refused("screening_too_large"));
                 }
-                let loc = format!("[{}] {}", kind, sentence);
-                hits.push(Hit { kind: rkind, sentence: loc.into() });
+                hits.push(Hit { kind, sentence: sentence.into() });
             }
+        }
+        Ok(())
+    };
+
+    // Check relationship targets (all external relationships, not just hyperlinks)
+    for link in &links {
+        let decoded = link.replace("%20", " ").replace("%40", "@");
+        check_text(&decoded, &mut hits, patterns, &mut reported_bytes)?;
+    }
+
+    // Check all entries by content type
+    let mut has_images = false;
+    let mut has_comments = false;
+    let mut has_custom_xml = false;
+
+    let mut has_tracked = false;
+    for (name, (bytes, ct)) in &entries {
+        let ct_str = ct.as_str();
+        // Detect images by content type
+        if ct_str.starts_with("image/") {
+            has_images = true;
+        }
+        // Detect comments
+        if ct_str.contains("comments+xml") && !ct_str.contains("Ids") && !ct_str.contains("Extended") && !ct_str.contains("Extensible") {
+            has_comments = true;
+        }
+        // Detect custom XML by content type or path
+        if ct_str.contains("customXml") || name.starts_with("customXml/") {
+            has_custom_xml = true;
+        }
+        // Extract text from WML text parts (except main document, handled by body parser)
+        let is_body = name.contains("document") && !name.contains("glossary");
+        if WML_TEXT_CTS.contains(&ct_str)
+            && !is_body
+            && let Ok(paragraphs) = extract_wml_text(bytes)
+        {
+            for para in &paragraphs {
+                check_text(para, &mut hits, patterns, &mut reported_bytes)?;
+            }
+        }
+        // Check for tracked changes in all WML parts
+        if WML_TEXT_CTS.contains(&ct_str)
+            && let Ok(true) = has_tracked_changes(bytes)
+        {
+            has_tracked = true;
         }
     }
 
-    // Check RULES against relationship targets (mailto:, URLs)
-    for target in &parts.relationship_targets {
-        for ((rkind, _), rule) in RULES.iter().zip(patterns) {
-            if rule.find(target).is_some() {
-                reported_bytes += target.len() + 32;
-                if reported_bytes > 2 * 1024 * 1024 {
-                    return Err(Error::refused("screening_too_large"));
-                }
-                let loc = format!("[relationship] {}", target);
-                hits.push(Hit { kind: rkind, sentence: loc.into() });
-            }
-        }
+    // Add refusal hits for detected features
+    if has_images {
+        hits.push(Hit { kind: "images", sentence: "The document contains images which are not allowed.".into() });
+    }
+    if has_comments {
+        hits.push(Hit { kind: "comments", sentence: "The document contains comments which are not allowed.".into() });
+    }
+    if has_custom_xml {
+        hits.push(Hit { kind: "custom_xml", sentence: "The document contains custom XML data which is not allowed.".into() });
+    }
+    if has_tracked {
+        hits.push(Hit { kind: "tracked_changes", sentence: "The document contains tracked changes which are not allowed.".into() });
     }
 
-    // Process main document body (existing logic for placeholder detection)
-    let (_, main) = checked_document(docx)?;
+    // Process main document body (existing logic for placeholder detection and body text screening)
     let mut reader = NsReader::from_reader(main.as_slice());
     reader.config_mut().expand_empty_elements = true;
     let mut stack = Vec::new();

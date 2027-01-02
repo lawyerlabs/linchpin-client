@@ -197,14 +197,14 @@ fn message(service: &Service, token: &Secret, body: Message) -> Outcome<Reply> {
     if body.revision == 0 || text.is_empty() || text.chars().count() > 1000 {
         return Err(Fail::Invalid);
     }
-    let hits = screen::check_text(text)?;
-    if !hits.is_empty() {
-        return Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":"upload_screening","hits":hits}})));
-    }
     let (assistant, first, person) = admit(service, token, &body.caller)?;
     let (id, hosted_id) = scoped_id(&body.id, &person)?;
     let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
+    let hits = screen::check_text(text)?;
+    if !hits.is_empty() {
+        return Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":"upload_screening","hits":hits}})));
+    }
     let grant = effect(service, token, &first, &body.caller)?;
     let result = assistant.call(&hosted_id, Request::Message(json!({"revision": body.revision, "text": text})));
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;

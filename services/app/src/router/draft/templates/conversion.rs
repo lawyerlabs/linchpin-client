@@ -60,6 +60,10 @@ fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
                         "telephone" => "Telephone number",
                         "postal_code" => "Postal code",
                         "likely_name" => "Possible name",
+                        "images" => "Picture or image",
+                        "comments" => "Comment",
+                        "tracked_changes" => "Tracked change",
+                        "custom_xml" => "Custom XML data",
                         _ => "Possible client information",
                     };
                     let sentence = hit.get("sentence").and_then(Value::as_str).unwrap_or("");
