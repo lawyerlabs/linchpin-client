@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Utc};
 use linchpin_draft_contract::{FieldType, Values};
-use linchpin_draft_service::{ApplyRunner, ContentValues, Error, Id, SaveKind, Store, ValuesFrom, check_docx, strip_document_properties};
+use linchpin_draft_service::{ApplyRunner, ContentValues, Error, Id, SaveKind, Store, ValuesFrom, check_docx};
 use serde_json::Value;
 use zip::write::SimpleFileOptions;
 

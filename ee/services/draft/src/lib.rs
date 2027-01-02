@@ -16,7 +16,7 @@ pub mod store;
 
 pub use apply_child::{Applied, ApplyJob, ApplyRunner, Disconnected, Rebuilt};
 pub use audit::{AuditAction, AuditEvent, AuditKind, AuditLog, AuditResult};
-pub use docx::{MAX_DOCX_BYTES, MAX_ENTRIES, MAX_EXPANDED_BYTES, check_docx, strip_document_properties};
+pub use docx::{MAX_DOCX_BYTES, MAX_ENTRIES, MAX_EXPANDED_BYTES, check_docx};
 pub use error::Error;
 pub use ids::Id;
 pub use records::{
