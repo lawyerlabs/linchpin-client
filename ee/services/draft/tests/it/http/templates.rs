@@ -220,6 +220,7 @@ pub(super) struct SyntheticHost {
     package: Value,
     calls: Arc<Mutex<Vec<&'static str>>>,
     uploads: Arc<Mutex<std::collections::BTreeMap<String, HostUpload>>>,
+    corrections: Arc<Mutex<Vec<String>>>,
     gate: Arc<Mutex<Option<HostGate>>>,
     drop_next_cleanup: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -262,7 +263,8 @@ impl linchpin_draft_service::assistant::Hosted for SyntheticHost {
                 json!({"error":{"code":"revision_conflict","message":"Read the latest table."},"unknown":"ignored"}),
             ),
             Request::Message(body) => {
-                assert!(matches!(body["text"].as_str(), Some("Use one group" | "Use one group for test@example.test")), "{body}");
+                self.corrections.lock().unwrap().push(body["text"].as_str().unwrap().to_owned());
+                let id = if body["text"] == "Answer for another" { CONVERSION } else { id };
                 ("message", StatusCode::OK, json!({"id":id,"state":"ready","revision":2,"table":{"groups":[]}}))
             }
             Request::Accept(body) => {
@@ -290,6 +292,7 @@ fn assistant_site(valid: bool) -> (Site, SyntheticHost) {
         package: json!({"template_json":package["manifest"],"signature_json":package["signature"],"template_docx":package["docx"]}),
         calls: Arc::default(),
         uploads: Arc::default(),
+        corrections: Arc::default(),
         gate: Arc::default(),
         drop_next_cleanup: Arc::default(),
     };
@@ -620,7 +623,10 @@ fn assistant_message_passes_clean_text() {
     let msg = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":"Use one group"});
     let reply = site.good(PERSON, "templates/conversions/message", msg);
     assert_eq!(reply["revision"], 2, "message should succeed with clean text");
-    assert!(host.calls.lock().unwrap().contains(&"message"), "host should receive the message call");
+    assert_eq!(*host.corrections.lock().unwrap(), ["Use one group"]);
+    // The host did the work, but its answer is for a different conversion.
+    let odd = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":"Answer for another"});
+    assert_eq!(site.post(PERSON, "templates/conversions/message", odd).json()["error"]["code"], "outcome_unknown");
 }
 
 const PNG_1X1: &[u8] = &[
@@ -784,6 +790,7 @@ fn a_correction_is_refused_then_sent_with_its_confirm_value() {
     let confirm = confirm_of(&refusal);
     site.good(PERSON, "templates/conversions/message", message(text, Some(&confirm)));
     assert_eq!(*host.calls.lock().unwrap(), ["upload", "message"]);
+    assert_eq!(*host.corrections.lock().unwrap(), [text]);
 
     // A changed correction with the old value is refused again.
     let (site, host) = assistant_site(true);

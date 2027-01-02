@@ -95,7 +95,8 @@ uploading it. The same pattern check applies to a correction sent by chat.
 
 Some hits stop the file. The person corrects the file in Word and uploads it again. A hit stops
 the file when the body has no usable placeholder, when the file has a tracked change, or when a
-field uses data that the copy does not have.
+field uses data that the copy does not have. It also stops the file when the document uses a part
+that the copy must not have, for example the preview picture of the file.
 
 Every other hit can be confirmed. The page lists each hit. The person checks that nothing in the
 list is about a real client. Then the firm server sends the cleaned copy of the same file. A
@@ -183,7 +184,7 @@ contract goes first, in its own pull request.
 
 ## Acceptance criteria
 
-1. A file with no placeholder, a tracked change, or a field that uses data the copy does not have
+1. A file with no placeholder, a tracked change, or a field or part that uses data the copy must not have
    is not sent. A file with any other listed hit is sent only after a person confirms the list.
 2. A package with a changed byte or an unknown key is refused.
 3. A person without the tick cannot import or publish, also by a direct request.

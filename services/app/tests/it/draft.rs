@@ -1486,8 +1486,8 @@ async fn conversion_message_confirm_form_sends_the_correction() {
     desk.world().lost = None;
     // The longest correction fits in the form, also with letters that take more room.
     let long = "\u{1f600}".repeat(1000);
-    let posted = desk.post("/app/draft/templates/conversion/message", &[("id", &id), ("revision", "1"), ("text", &long)]).await;
-    assert_ne!(posted.status, 413);
+    desk.post("/app/draft/templates/conversion/message", &[("id", &id), ("revision", "1"), ("text", &long)]).await;
+    assert_eq!(desk.calls("conversions/message").last().unwrap()["text"], long);
     let odd = [("id", id.as_str()), ("revision", "1"), ("text", "not readable"), ("confirmed_finds", &confirm), ("checked", "yes")];
     let odd = desk.post("/app/draft/templates/conversion/message", &odd).await;
     odd.says(502, "Linchpin cannot confirm the result.");

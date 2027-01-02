@@ -216,7 +216,8 @@ fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
     let grant = effect(service, token, &first, &body.caller)?;
     let result = assistant.call(&hosted_id, Request::Upload { name, docx: &copy });
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
-    conversion_view(&body.id, &hosted_id, result?)
+    // The host did the work, so an answer that is not usable is not a refusal.
+    conversion_view(&body.id, &hosted_id, result?).map_err(|_| Fail::OutcomeUnknown)
 }
 
 fn read(service: &Service, token: &Secret, body: One) -> Outcome<Reply> {
@@ -246,7 +247,8 @@ fn message(service: &Service, token: &Secret, body: Message) -> Outcome<Reply> {
     let grant = effect(service, token, &first, &body.caller)?;
     let result = assistant.call(&hosted_id, Request::Message(json!({"revision": body.revision, "text": text})));
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
-    conversion_view(&body.id, &hosted_id, result?)
+    // The host did the work, so an answer that is not usable is not a refusal.
+    conversion_view(&body.id, &hosted_id, result?).map_err(|_| Fail::OutcomeUnknown)
 }
 
 fn accept(service: &Service, token: &Secret, body: Accept) -> Outcome<Reply> {

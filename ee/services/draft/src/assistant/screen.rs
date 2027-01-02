@@ -197,7 +197,8 @@ struct Screen {
     found: usize,
     placeholder: bool,
     /// The code of each open Word field in this part. A code can go over more than one paragraph.
-    fields: Vec<String>,
+    /// There is none after the separator, where the result of the field starts.
+    fields: Vec<Option<String>>,
 }
 
 impl Screen {
@@ -284,11 +285,11 @@ impl Screen {
         }
         let code = match attributes.iter().find(|(name, _)| name == "fldCharType").map(|(_, value)| value.as_str()) {
             Some("begin") => {
-                self.fields.push(String::new());
+                self.fields.push(Some(String::new()));
                 None
             }
-            Some("separate") => self.fields.last_mut().map(std::mem::take),
-            Some("end") => self.fields.pop(),
+            Some("separate") => self.fields.last_mut().and_then(Option::take),
+            Some("end") => self.fields.pop().flatten(),
             _ => None,
         };
         code.map_or(Ok(()), |code| self.codes(place, &code))
@@ -408,8 +409,7 @@ impl Screen {
                 self.placeholder |= main && control.placeholder();
             }
             Open::Field => {
-                let code = self.fields.pop().unwrap_or_default();
-                self.codes(place, &code)?;
+                self.fields.pop();
             }
             Open::Run => {
                 if let Some(paragraph) = paragraphs.last_mut() {
@@ -473,7 +473,8 @@ impl Screen {
                             Open::Other
                         }
                         "fldSimple" if word => {
-                            self.fields.push(String::new());
+                            // The code is an attribute, so the text in it is the result.
+                            self.fields.push(None);
                             Open::Field
                         }
                         "tab" | "br" | "cr" | "noBreakHyphen" if word => {
@@ -519,30 +520,35 @@ impl Screen {
             }
         }
         // A damaged file can have a field with no end.
-        while let Some(code) = self.fields.pop() {
-            self.codes(place, &code)?;
+        while let Some(field) = self.fields.pop() {
+            self.codes(place, &field.unwrap_or_default())?;
         }
         Ok(())
     }
 
     /// Word can split one word over many runs, so the text of a paragraph is joined first.
     fn characters(&mut self, place: &'static str, stack: &[Open], paragraphs: &mut [Paragraph], text: &str) -> Result<(), Error> {
+        if let (Some(open @ (Open::Text | Open::Code)), Some(paragraph)) = (stack.last(), paragraphs.last_mut()) {
+            // Word keeps ordinary text before the separator as a part of the code.
+            if let Some(Some(code)) = self.fields.last_mut() {
+                code.push_str(text);
+            } else if *open == Open::Code {
+                paragraph.codes.push_str(text);
+            }
+        }
         match (stack.last(), paragraphs.last_mut()) {
             // A program shows only one of the texts, so the joined text is not certain. Word does
             // this for an emoji, which has no letters or digits. A text box has its own paragraphs.
-            (Some(open @ (Open::Text | Open::Code)), Some(paragraph)) if paragraph.choices > 0 => {
+            (Some(Open::Text | Open::Code), Some(paragraph)) if paragraph.choices > 0 => {
                 if text.chars().any(|c| c.is_alphanumeric() || c < '\u{2190}' && c != '\u{200d}') {
                     self.hit("alternate_text", place, text.trim())?;
-                }
-                if *open == Open::Code {
-                    self.fields.last_mut().unwrap_or(&mut paragraph.codes).push_str(text);
                 }
             }
             (Some(Open::Text), Some(paragraph)) => {
                 paragraph.text.push_str(text);
                 paragraph.blanks.push_str(if !self.fields.is_empty() { "\n" } else { text });
             }
-            (Some(Open::Code), Some(paragraph)) => self.fields.last_mut().unwrap_or(&mut paragraph.codes).push_str(text),
+            (Some(Open::Code), Some(_)) => {}
             _ => self.text(place, text)?,
         }
         Ok(())
@@ -931,16 +937,18 @@ mod tests {
                 assert_eq!(kinds(&found_hits), [("file_detail", "body")], "{code}");
             }
         }
-        let field = |code: &str| {
+        // A code can be in ordinary text also.
+        let field = |tag: &str, code: &str| {
             let mark = |ty: &str| format!("<w:r><w:fldChar w:fldCharType=\"{ty}\"/></w:r>");
-            format!("{}<w:r><w:instrText>{code}</w:instrText></w:r>{}{}", mark("begin"), mark("separate"), mark("end"))
+            format!("{}<w:r><w:{tag}>{code}</w:{tag}></w:r>{}{}", mark("begin"), mark("separate"), mark("end"))
         };
-        for (choice, fallback) in [("TITLE", "TITLE"), ("PAGE", "TITLE"), ("TITLE", "PAGE")] {
+        assert!(found(&hits(&format!("{CLEAN}<w:p>{}</w:p>", field("t", "TITLE")), &[]), "file_detail", "body"));
+        for (tag, choice, fallback) in [("instrText", "TITLE", "TITLE"), ("instrText", "PAGE", "TITLE"), ("t", "TITLE", "PAGE")] {
             let found_hits = hits(
                 &format!(
                     "{CLEAN}<w:p><mc:AlternateContent xmlns:mc=\"{COMPATIBILITY}\"><mc:Choice Requires=\"w14\">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent></w:p>",
-                    field(choice),
-                    field(fallback)
+                    field(tag, choice),
+                    field(tag, fallback)
                 ),
                 &[],
             );
