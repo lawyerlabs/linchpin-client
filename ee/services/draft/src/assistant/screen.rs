@@ -21,6 +21,13 @@ pub struct Hit {
     pub sentence: String,
 }
 
+/// Whether a hit of this kind can be confirmed by a person, so the upload
+/// continues with the cleaned copy. Every other kind stops the file, and an
+/// unknown kind stops by default.
+pub(crate) fn confirmable(kind: &str) -> bool {
+    matches!(kind, "picture" | "money" | "email" | "telephone" | "postal_code" | "likely_name" | "comment" | "alternate_text")
+}
+
 const WORD: [&str; 2] = ["http://schemas.openxmlformats.org/wordprocessingml/2006/main", "http://purl.oclc.org/ooxml/wordprocessingml/main"];
 const COMPATIBILITY: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const MAX_REPORT_BYTES: usize = 2 * 1024 * 1024;
@@ -96,6 +103,8 @@ struct Alternates {
 enum Open {
     Paragraph,
     Text,
+    /// Text of a drawing or another part that is not Word text. Word does not read a field code in it.
+    OtherText,
     Code,
     Run,
     TextBox,
@@ -106,6 +115,12 @@ enum Open {
     BlockChoices,
     Choice,
     Other,
+}
+
+impl Open {
+    fn text(word: bool) -> Self {
+        if word { Self::Text } else { Self::OtherText }
+    }
 }
 
 const RULES: [(&str, &str); 5] = [
@@ -131,7 +146,8 @@ pub(crate) fn check_name(name: &str) -> Result<Vec<Hit>, Error> {
 }
 
 /// Check every part of a Word file, and give the copy to send. The copy has no document
-/// properties, preview picture, people, labels or custom XML data. With a hit there is no copy.
+/// properties, preview picture, people, labels or custom XML data. With a hit that stops the file
+/// there is no copy.
 pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
     let mut package = Package::read(docx)?;
     package.remove_file_details()?;
@@ -139,7 +155,7 @@ pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
     let mut screen = Screen::new()?;
     for (name, (ty, bytes)) in &package.parts {
         screen.text("name of a part of the file", name)?;
-        if !ty.starts_with("image/") && package.kept_details.contains(&name.to_lowercase()) {
+        if package.kept_details.contains(&name.to_lowercase()) {
             screen.hit("file_detail", "file", "")?;
         }
         if ty.starts_with("image/") {
@@ -156,7 +172,7 @@ pub(crate) fn prepare(docx: &[u8]) -> Result<(Vec<Hit>, Vec<u8>), Error> {
     if !screen.placeholder {
         screen.hit("no_placeholder", "body", "")?;
     }
-    let copy = if screen.hits.is_empty() { package.write()? } else { Vec::new() };
+    let copy = if screen.hits.iter().all(|hit| confirmable(hit.kind)) { package.write()? } else { Vec::new() };
     Ok((screen.hits, copy))
 }
 
@@ -189,7 +205,8 @@ struct Screen {
     found: usize,
     placeholder: bool,
     /// The code of each open Word field in this part. A code can go over more than one paragraph.
-    fields: Vec<String>,
+    /// There is none after the separator, where the result of the field starts.
+    fields: Vec<Option<String>>,
 }
 
 impl Screen {
@@ -276,11 +293,11 @@ impl Screen {
         }
         let code = match attributes.iter().find(|(name, _)| name == "fldCharType").map(|(_, value)| value.as_str()) {
             Some("begin") => {
-                self.fields.push(String::new());
+                self.fields.push(Some(String::new()));
                 None
             }
-            Some("separate") => self.fields.last_mut().map(std::mem::take),
-            Some("end") => self.fields.pop(),
+            Some("separate") => self.fields.last_mut().and_then(Option::take),
+            Some("end") => self.fields.pop().flatten(),
             _ => None,
         };
         code.map_or(Ok(()), |code| self.codes(place, &code))
@@ -400,8 +417,7 @@ impl Screen {
                 self.placeholder |= main && control.placeholder();
             }
             Open::Field => {
-                let code = self.fields.pop().unwrap_or_default();
-                self.codes(place, &code)?;
+                self.fields.pop();
             }
             Open::Run => {
                 if let Some(paragraph) = paragraphs.last_mut() {
@@ -458,14 +474,15 @@ impl Screen {
                         }
                         "r" if word => paragraphs.last_mut().map_or(Open::Run, Paragraph::start_run),
                         "txbxContent" if word => Open::TextBox,
-                        "t" | "delText" => Open::Text,
+                        "t" | "delText" => Open::text(word),
                         "instrText" | "delInstrText" if word => Open::Code,
                         "fldChar" if word => {
                             self.field_mark(place, paragraphs.last_mut(), &attributes)?;
                             Open::Other
                         }
                         "fldSimple" if word => {
-                            self.fields.push(String::new());
+                            // The code is an attribute, so the text in it is the result.
+                            self.fields.push(None);
                             Open::Field
                         }
                         "tab" | "br" | "cr" | "noBreakHyphen" if word => {
@@ -511,27 +528,35 @@ impl Screen {
             }
         }
         // A damaged file can have a field with no end.
-        while let Some(code) = self.fields.pop() {
-            self.codes(place, &code)?;
+        while let Some(field) = self.fields.pop() {
+            self.codes(place, &field.unwrap_or_default())?;
         }
         Ok(())
     }
 
     /// Word can split one word over many runs, so the text of a paragraph is joined first.
     fn characters(&mut self, place: &'static str, stack: &[Open], paragraphs: &mut [Paragraph], text: &str) -> Result<(), Error> {
+        if let (Some(open @ (Open::Text | Open::Code)), Some(paragraph)) = (stack.last(), paragraphs.last_mut()) {
+            // Word keeps ordinary text before the separator as a part of the code.
+            if let Some(Some(code)) = self.fields.last_mut() {
+                code.push_str(text);
+            } else if *open == Open::Code {
+                paragraph.codes.push_str(text);
+            }
+        }
         match (stack.last(), paragraphs.last_mut()) {
             // A program shows only one of the texts, so the joined text is not certain. Word does
             // this for an emoji, which has no letters or digits. A text box has its own paragraphs.
-            (Some(Open::Text | Open::Code), Some(paragraph)) if paragraph.choices > 0 => {
+            (Some(Open::Text | Open::OtherText | Open::Code), Some(paragraph)) if paragraph.choices > 0 => {
                 if text.chars().any(|c| c.is_alphanumeric() || c < '\u{2190}' && c != '\u{200d}') {
                     self.hit("alternate_text", place, text.trim())?;
                 }
             }
-            (Some(Open::Text), Some(paragraph)) => {
+            (Some(Open::Text | Open::OtherText), Some(paragraph)) => {
                 paragraph.text.push_str(text);
                 paragraph.blanks.push_str(if !self.fields.is_empty() { "\n" } else { text });
             }
-            (Some(Open::Code), Some(paragraph)) => self.fields.last_mut().unwrap_or(&mut paragraph.codes).push_str(text),
+            (Some(Open::Code), Some(_)) => {}
             _ => self.text(place, text)?,
         }
         Ok(())
@@ -902,6 +927,13 @@ mod tests {
 
         let control = "<w:sdt><w:sdtPr><w:dataBinding w:storeItemID=\"{12345678-1234-1234-1234-123456789012}\"/></w:sdtPr><w:sdtContent/></w:sdt>";
         assert_eq!(kinds(&hits(&format!("{CLEAN}{control}"), &[])), [("file_detail", "body")]);
+        // A preview picture that the document also shows would stay in the copy as the preview.
+        let (preview, copy) = used(&[
+            ("_rels/.rels", RELS, rels(&[("officeDocument", "word/document.xml"), ("metadata/thumbnail", "word/media/image1.png")])),
+            ("word/_rels/document.xml.rels", RELS, rels(&[("image", "media/image1.png")])),
+            ("word/media/image1.png", "image/png", b"\x89PNG synthetic".to_vec()),
+        ]);
+        assert!(found(&preview, "file_detail", "file") && copy.is_empty(), "{preview:?}");
         let simple = |code: &str| hits(&format!("{CLEAN}<w:p><w:fldSimple w:instr=\"{code}\"/></w:p>"), &[]);
         let long = |code: &str| {
             let mark = |ty: &str| format!("<w:r><w:fldChar w:fldCharType=\"{ty}\"/></w:r>");
@@ -912,6 +944,27 @@ mod tests {
             for found_hits in [simple(code), long(code)] {
                 assert_eq!(kinds(&found_hits), [("file_detail", "body")], "{code}");
             }
+        }
+        // A code can be in ordinary text also.
+        let field = |tag: &str, code: &str| {
+            let mark = |ty: &str| format!("<w:r><w:fldChar w:fldCharType=\"{ty}\"/></w:r>");
+            format!("{}<w:r><w:{tag}>{code}</w:{tag}></w:r>{}{}", mark("begin"), mark("separate"), mark("end"))
+        };
+        assert!(found(&hits(&format!("{CLEAN}<w:p>{}</w:p>", field("t", "TITLE")), &[]), "file_detail", "body"));
+        // Text of a drawing is not a part of the code, so it does not hide the name.
+        let drawing = "<w:r><a:t xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">Clean</a:t></w:r>";
+        let hidden = field("instrText", "TITLE").replacen("</w:r>", &format!("</w:r>{drawing}"), 1);
+        assert!(found(&hits(&format!("{CLEAN}<w:p>{hidden}</w:p>"), &[]), "file_detail", "body"));
+        for (tag, choice, fallback) in [("instrText", "TITLE", "TITLE"), ("instrText", "PAGE", "TITLE"), ("t", "TITLE", "PAGE")] {
+            let found_hits = hits(
+                &format!(
+                    "{CLEAN}<w:p><mc:AlternateContent xmlns:mc=\"{COMPATIBILITY}\"><mc:Choice Requires=\"w14\">{}</mc:Choice><mc:Fallback>{}</mc:Fallback></mc:AlternateContent></w:p>",
+                    field(tag, choice),
+                    field(tag, fallback)
+                ),
+                &[],
+            );
+            assert!(found(&found_hits, "file_detail", "body"), "{found_hits:?}");
         }
         for code in [" MERGEFIELD Title ", " PAGE ", " NUMPAGES ", " DATE "] {
             for found_hits in [simple(code), long(code)] {
@@ -1079,7 +1132,7 @@ mod tests {
     fn many_equal_findings_take_little_time_and_stop() {
         let many = |n| prepare(&package(&format!("{CLEAN}{}", para(&" $1".repeat(n))), &[]));
         let (found_hits, copy) = many(5_000).unwrap();
-        assert!(copy.is_empty() && found_hits.len() <= 3, "{}", found_hits.len());
+        assert!(!copy.is_empty() && found_hits.len() <= 3, "{}", found_hits.len());
         assert!(found_hits.iter().all(|hit| hit.kind == "money" && hit.sentence.len() <= 2 * CONTEXT + 2));
         assert!(matches!(many(MAX_FINDINGS + 1), Err(Error::Refused { code: "screening_too_large", .. })));
     }

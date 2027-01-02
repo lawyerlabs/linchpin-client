@@ -28,6 +28,10 @@ pub(super) const PREFIX: &str = "firm-";
 const LIST: &str = "/app/draft/templates";
 /// The Word file, the manifest and the signature of one package.
 pub(super) const MAX_IMPORT: usize = 11 * 1024 * 1024;
+/// A file of up to 10 MiB carried as base64 in a hidden field, with room for the rest of the form.
+pub(super) const MAX_CONFIRM_UPLOAD: usize = (10_usize * 1024 * 1024).div_ceil(3) * 4 + 64 * 1024;
+/// A correction of 1000 characters, each up to 12 bytes in a form, with room for the other fields.
+pub(super) const MAX_CORRECTION: usize = 16 * 1024;
 /// The files of a package, as the fields of the import form and of the import request.
 const FILES: [(&str, &str, &str); 3] = [
     ("docx", "Word file (template.docx)", ".docx"),

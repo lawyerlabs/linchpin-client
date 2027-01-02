@@ -45,7 +45,7 @@ PR.
 **Amended a ninth time:** accepted by the operator 2026-12-29. Decision 8 lets a firm use
 its own Word documents as templates. A LawyerLabs hosted service converts and signs them.
 Decisions 1 and 5 change to match. Only the package check and fill are built.
-[The spec](../../specs/draft-firm-templates.md) holds the detail and four open decisions.
+[The spec](../../specs/draft-firm-templates.md) holds the detail and the open decisions.
 
 **Date:** 2026-12-22
 
@@ -513,7 +513,7 @@ save it. A second person cannot see it. If the tab closes, unsaved work is lost.
 | Apply damages staff text | Apply changes only tagged parts, refuses a damaged document and keeps the earlier version. | A library defect is possible. |
 | False or changed content from LegalX | A signature with a separate key, a digest for each file, the contract rules, and no return to a lower release number. | Theft of the signing key. Keep it off the download server and rotate it with a Linchpin release. |
 | Content download shows data about the firm | The request holds only the firm key, the release number and the contract version. A proxy permits one host. | LegalX knows that the firm uses Draft, and when its stack checks. |
-| A real client document leaves the firm | A document with placeholders only, a warning that stops the upload, and a confirmation | Software can miss a detail, above all in a picture or in free words. |
+| A real client document leaves the firm | A document with placeholders only, a check that a person must confirm before the upload, and a confirmation | Software can miss a detail, above all in a picture or in free words. |
 | A false or changed template package | An Ed25519 signature, a digest and the contract rules, checked on the firm server | Theft of the signing key. |
 | Firm wording at LawyerLabs | Delete after delivery, 24 hours at most. No outside AI provider. No person can open an upload through the service. No client values are sent | An administrator of the server can have technical access. |
 | Wrong or old court form | A named official source, a version record and a visible form date. | Content can ship before a lawyer reviews it, and staff see no warning. Rules can change between releases. |

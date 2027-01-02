@@ -109,12 +109,28 @@ impl ShareForward for Wire {
             let (status, reply) = if request.path.ends_with("/templates/list") {
                 let publisher = self.world.lock().unwrap().plugin.is_some_and(|p| p.templates);
                 (200, json!({"publisher": publisher, "templates": [], "damaged": 0, "unavailable": 0}))
-            } else if request.path.ends_with("/templates/conversions/upload") && body["name"] == "Synthetic" {
-                (422, json!({"error": {"code": "upload_screening", "hits": [{"kind": "email", "place": "header", "sentence": "<synthetic>"}]}}))
+            } else if request.path.ends_with("/templates/conversions/upload") && body["name"] == "Synthetic" && body.get("confirmed_finds").is_none()
+            {
+                (
+                    422,
+                    json!({"error": {"code": "upload_screening", "confirm": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "hits": [{"kind": "email", "place": "header", "sentence": "<synthetic>"}]}}),
+                )
+            } else if request.path.contains("/templates/conversions/") && (body["name"] == "Not readable" || body["text"] == "not readable") {
+                (200, json!({"id": "another", "state": "ready"}))
             } else if request.path.ends_with("/templates/conversions/upload") {
                 (200, json!({"id": body["id"], "state": "preparing"}))
             } else if request.path.ends_with("/templates/conversions/accept") {
                 (200, json!({"id": "11111111111111111111111111111111", "cleanup_pending": true}))
+            } else if request.path.ends_with("/templates/conversions/message")
+                && body["text"] == "confirm me"
+                && body.get("confirmed_finds").is_none()
+            {
+                (
+                    422,
+                    json!({"error": {"code": "message_screening", "confirm": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "hits": [{"kind": "email", "place": "correction", "sentence": "synthetic@example.invalid"}]}}),
+                )
+            } else if request.path.ends_with("/templates/conversions/message") && body["text"] == "confirm me" {
+                (200, json!({"id": body["id"], "state": "ready", "revision": 2, "proposed_by": "model", "table": {"groups": [], "left_as_text": []}}))
             } else if request.path.ends_with("/templates/conversions/message") && body["text"] == "screen me" {
                 (
                     422,
@@ -1386,4 +1402,96 @@ async fn serve_the_browser_test() {
         .fallback_service(routes(state));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", set("DRAFT_BROWSER_PORT").parse::<u16>().unwrap())).await.unwrap();
     axum::serve(listener, app).await.unwrap();
+}
+
+#[tokio::test]
+async fn conversion_upload_confirm_form_resends_the_same_file() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let desk = Desk::new(true);
+    desk.world().firm_conversion = true;
+    desk.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+    let page = desk.get("/app/draft/templates/new").await;
+    let id = hidden(page.text(), "id");
+    let headers = [SIGNED_IN[0], SIGNED_IN[1], ("origin", ORIGIN), ("content-type", "multipart/form-data; boundary=test")];
+    let part = |name: &str, value: &str| format!("--test\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n");
+    let upload = |parts: &[(&str, &str)]| {
+        let fields = [("id", id.as_str()), ("name", "Synthetic"), ("confirmed", "yes")];
+        fields.iter().chain(parts).map(|(name, value)| part(name, value)).collect::<String>() + "--test--\r\n"
+    };
+    let path = "/app/draft/templates/conversion/upload";
+    let file = STANDARD.encode("synthetic");
+    let stopped = desk.ask("POST", path, upload(&[("docx", "synthetic")]), &headers).await;
+    stopped.says(422, "Check what was found");
+    assert!(stopped.text().contains("The file was not sent. Look at each item."), "{}", stopped.text());
+    assert!(stopped.text().contains("I checked this list. Nothing in it is about a real client."), "{}", stopped.text());
+    assert!(stopped.text().contains("Choose a different file"), "{}", stopped.text());
+    let confirm = hidden(stopped.text(), "confirmed_finds");
+    assert_eq!(hidden(stopped.text(), "file"), file);
+    assert_eq!(hidden(stopped.text(), "id"), id);
+    assert_eq!(hidden(stopped.text(), "name"), "Synthetic");
+
+    // Without the tick, with both file sources or with neither, the service gets nothing.
+    let confirmed = [("confirmed_finds", confirm.as_str()), ("checked", "yes"), ("file", file.as_str())];
+    for parts in [&[confirmed[0], confirmed[2]][..], &[("docx", "synthetic"), ("file", &file)], &[]] {
+        desk.ask("POST", path, upload(parts), &headers).await.says(400, "");
+    }
+    assert_eq!(desk.calls("conversions/upload").len(), 1);
+
+    // With no answer, the page keeps the file and the value for the retry.
+    desk.world().lost = Some(("conversions/upload", || ForwardError::Unknown));
+    let unknown = desk.ask("POST", path, upload(&confirmed), &headers).await;
+    unknown.says(502, "Linchpin cannot confirm the result.");
+    for (field, value) in [("id", id.as_str()), ("name", "Synthetic"), ("file", &file), ("confirmed_finds", &confirm)] {
+        assert_eq!(hidden(unknown.text(), field), value);
+    }
+    assert!(!unknown.text().contains("this list"), "{}", unknown.text());
+
+    desk.world().lost = None;
+    // An answer that the page cannot show keeps the file and the value also.
+    let odd = desk.ask("POST", path, upload(&confirmed).replace("Synthetic", "Not readable"), &headers).await;
+    odd.says(502, "Linchpin cannot confirm the result.");
+    assert_eq!(hidden(odd.text(), "file"), file);
+    assert_eq!(hidden(odd.text(), "confirmed_finds"), confirm);
+    desk.ask("POST", path, upload(&confirmed), &headers).await.says(200, "preparing");
+    let sent = &desk.calls("conversions/upload")[3];
+    assert_eq!(sent["docx"], file);
+    assert_eq!(sent["confirmed_finds"], confirm);
+}
+
+#[tokio::test]
+async fn conversion_message_confirm_form_sends_the_correction() {
+    let desk = Desk::new(true);
+    desk.world().firm_conversion = true;
+    desk.world().plugin = Some(PluginAccess { access: true, licence_active: true, templates: true });
+    let page = desk.get("/app/draft/templates/new").await;
+    let id = hidden(page.text(), "id");
+    let stopped = desk.post("/app/draft/templates/conversion/message", &[("id", &id), ("revision", "1"), ("text", "confirm me")]).await;
+    stopped.says(422, "Check what was found");
+    assert!(stopped.text().contains("Send correction"), "{}", stopped.text());
+    assert_eq!(hidden(stopped.text(), "text"), "confirm me");
+    assert_eq!(hidden(stopped.text(), "revision"), "1");
+    let confirm = hidden(stopped.text(), "confirmed_finds");
+    assert_eq!(desk.calls("conversions/message").len(), 1);
+    desk.post("/app/draft/templates/conversion/message", &[("id", &id), ("revision", "1"), ("text", "confirm me"), ("confirmed_finds", &confirm)])
+        .await
+        .says(400, "");
+    assert_eq!(desk.calls("conversions/message").len(), 1);
+    let confirmed = [("id", id.as_str()), ("revision", "1"), ("text", "confirm me"), ("confirmed_finds", &confirm), ("checked", "yes")];
+    desk.world().lost = Some(("conversions/message", || ForwardError::Unknown));
+    let unknown = desk.post("/app/draft/templates/conversion/message", &confirmed).await;
+    unknown.says(502, "Linchpin cannot confirm the result.");
+    assert_eq!(hidden(unknown.text(), "confirmed_finds"), confirm);
+    assert_eq!(hidden(unknown.text(), "revision"), "1");
+    assert_eq!(hidden(unknown.text(), "text"), "confirm me");
+    desk.world().lost = None;
+    // The longest correction fits in the form, also with letters that take more room.
+    let long = "\u{1f600}".repeat(1000);
+    desk.post("/app/draft/templates/conversion/message", &[("id", &id), ("revision", "1"), ("text", &long)]).await;
+    assert_eq!(desk.calls("conversions/message").last().unwrap()["text"], long);
+    let odd = [("id", id.as_str()), ("revision", "1"), ("text", "not readable"), ("confirmed_finds", &confirm), ("checked", "yes")];
+    let odd = desk.post("/app/draft/templates/conversion/message", &odd).await;
+    odd.says(502, "Linchpin cannot confirm the result.");
+    assert_eq!(hidden(odd.text(), "confirmed_finds"), confirm);
+    desk.post("/app/draft/templates/conversion/message", &confirmed).await.says(200, "Fields found");
+    assert_eq!(desk.calls("conversions/message").last().unwrap()["confirmed_finds"], confirm);
 }

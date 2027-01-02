@@ -61,6 +61,8 @@ struct Upload {
     name: String,
     docx: String,
     confirmed: bool,
+    #[serde(default)]
+    confirmed_finds: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +79,8 @@ struct Message {
     id: String,
     revision: u64,
     text: String,
+    #[serde(default)]
+    confirmed_finds: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -159,12 +163,36 @@ fn conversion_view(id: &str, hosted_id: &str, mut value: Value) -> Outcome<Reply
     ok(Value::Object(output))
 }
 
-/// Nothing with a hit leaves the firm.
-fn screened(code: &str, hits: &[screen::Hit]) -> Outcome<()> {
+/// A value that binds a confirmation to exactly what was shown: the domain
+/// label, then each variable part with a length prefix. A different label is
+/// used for an upload and for a correction.
+fn confirm_value(label: &str, parts: &[&[u8]]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(label.as_bytes());
+    for part in parts {
+        digest.update((part.len() as u64).to_be_bytes());
+        digest.update(part);
+    }
+    digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Nothing with a hit leaves the firm, unless every hit can be confirmed and
+/// the request carries the value for exactly what was shown. Without it, the reply
+/// gives that value, so the page can ask for the confirmation.
+fn screened(code: &str, hits: &[screen::Hit], confirmed_finds: Option<&str>, expected: &str) -> Outcome<()> {
     if hits.is_empty() {
+        // A value is given only with a list, so this one is for something else.
+        return if confirmed_finds.is_none() { Ok(()) } else { Err(Fail::Invalid) };
+    }
+    let confirmable = hits.iter().all(|hit| screen::confirmable(hit.kind));
+    if confirmable && confirmed_finds == Some(expected) {
         return Ok(());
     }
-    Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":code,"hits":hits}})))
+    let mut error = json!({"code": code, "hits": hits});
+    if confirmable {
+        error["confirm"] = expected.into();
+    }
+    Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error": error})))
 }
 
 fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
@@ -180,13 +208,16 @@ fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
     let docx = STANDARD.decode(body.docx).map_err(|_| Fail::Invalid)?;
     let (mut hits, copy) = screen::prepare(&docx)?;
     hits.extend(screen::check_name(name)?);
-    screened("upload_screening", &hits)?;
+    let serialized = serde_json::to_vec(&hits).map_err(|_| Fail::Unavailable)?;
+    let expected = confirm_value("linchpin-draft-upload-confirm/v1", &[id.as_str().as_bytes(), name.as_bytes(), &docx, &serialized]);
+    screened("upload_screening", &hits, body.confirmed_finds.as_deref(), &expected)?;
     let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
     let grant = effect(service, token, &first, &body.caller)?;
     let result = assistant.call(&hosted_id, Request::Upload { name, docx: &copy });
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
-    conversion_view(&body.id, &hosted_id, result?)
+    // The host did the work, so an answer that is not usable is not a refusal.
+    conversion_view(&body.id, &hosted_id, result?).map_err(|_| Fail::OutcomeUnknown)
 }
 
 fn read(service: &Service, token: &Secret, body: One) -> Outcome<Reply> {
@@ -206,11 +237,18 @@ fn message(service: &Service, token: &Secret, body: Message) -> Outcome<Reply> {
     let (id, hosted_id) = scoped_id(&body.id, &person)?;
     let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
-    screened("message_screening", &screen::check_text(text)?)?;
+    let hits = screen::check_text(text)?;
+    let serialized = serde_json::to_vec(&hits).map_err(|_| Fail::Unavailable)?;
+    let expected = confirm_value(
+        "linchpin-draft-message-confirm/v1",
+        &[id.as_str().as_bytes(), body.revision.to_string().as_bytes(), text.as_bytes(), &serialized],
+    );
+    screened("message_screening", &hits, body.confirmed_finds.as_deref(), &expected)?;
     let grant = effect(service, token, &first, &body.caller)?;
     let result = assistant.call(&hosted_id, Request::Message(json!({"revision": body.revision, "text": text})));
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
-    conversion_view(&body.id, &hosted_id, result?)
+    // The host did the work, so an answer that is not usable is not a refusal.
+    conversion_view(&body.id, &hosted_id, result?).map_err(|_| Fail::OutcomeUnknown)
 }
 
 fn accept(service: &Service, token: &Secret, body: Accept) -> Outcome<Reply> {

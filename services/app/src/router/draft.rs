@@ -62,9 +62,15 @@ pub fn routes() -> Router<AppState> {
         .route("/app/draft/editor/{*path}", get(editor::file))
         .route("/app/draft/templates", get(templates::list))
         .route("/app/draft/templates/new", get(templates::conversion::new))
-        .route("/app/draft/templates/conversion/upload", post(templates::conversion::upload).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))
-        .route("/app/draft/templates/conversion/read", post(templates::conversion::read).layer(small()))
-        .route("/app/draft/templates/conversion/message", post(templates::conversion::message).layer(small()))
+        .route(
+            "/app/draft/templates/conversion/upload",
+            post(templates::conversion::upload).layer(DefaultBodyLimit::max(templates::MAX_CONFIRM_UPLOAD)),
+        )
+        .route("/app/draft/templates/conversion/read", post(templates::conversion::read).layer(DefaultBodyLimit::max(templates::MAX_CORRECTION)))
+        .route(
+            "/app/draft/templates/conversion/message",
+            post(templates::conversion::message).layer(DefaultBodyLimit::max(templates::MAX_CORRECTION)),
+        )
         .route("/app/draft/templates/conversion/accept", post(templates::conversion::accept).layer(small()))
         .route("/app/draft/templates/conversion/cancel", post(templates::conversion::cancel).layer(small()))
         .route("/app/draft/templates/import", post(templates::import).layer(DefaultBodyLimit::max(templates::MAX_IMPORT)))
@@ -114,8 +120,19 @@ pub(super) enum Fail {
         reason: String,
         at: String,
         message: String,
-        hits: Vec<serde_json::Value>,
+        /// Boxed to keep the error small.
+        screening: Box<Screening>,
     },
+}
+
+/// What the upload check found.
+#[derive(Debug, Deserialize)]
+pub(super) struct Screening {
+    #[serde(default)]
+    hits: Vec<serde_json::Value>,
+    /// The value that a confirmation must carry. Empty when a hit stops the file.
+    #[serde(default)]
+    confirm: String,
 }
 
 /// The delegated token, and the Auth user ID.
@@ -156,8 +173,8 @@ async fn call_raw(draft: &Arc<DraftState>, token: &str, path: &str, body: Bytes)
         at: String,
         #[serde(default)]
         message: String,
-        #[serde(default)]
-        hits: Vec<serde_json::Value>,
+        #[serde(flatten)]
+        screening: Screening,
     }
     let wire: Wire = serde_json::from_slice(&reply.body).map_err(|_| Fail::Unexpected)?;
     Err(Fail::Refused {
@@ -166,7 +183,7 @@ async fn call_raw(draft: &Arc<DraftState>, token: &str, path: &str, body: Bytes)
         reason: wire.error.reason,
         at: wire.error.at,
         message: wire.error.message,
-        hits: wire.error.hits,
+        screening: Box::new(wire.error.screening),
     })
 }
 
