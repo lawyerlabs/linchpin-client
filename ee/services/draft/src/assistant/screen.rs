@@ -47,6 +47,9 @@ struct Paragraph {
     /// The text that can hold a placeholder for the converter: not inside a Word field, and with a
     /// new line for each tab and break.
     blanks: String,
+    /// Where the current run starts in `blanks`, and if it has a mark of a Word field. The
+    /// converter takes such a run as a part of the field.
+    run: (usize, bool),
     /// The field codes, apart from the text: "Dear { MERGEFIELD Name }" holds no name.
     codes: String,
     /// The number of open choices between texts for different programs.
@@ -54,6 +57,25 @@ struct Paragraph {
 }
 
 impl Paragraph {
+    /// A paragraph inside the open elements. Of two texts for different programs only one is shown,
+    /// but a text box is in the file two times.
+    fn new(stack: &[Open]) -> Self {
+        let around = stack.iter().rev().find(|open| matches!(open, Open::Choice | Open::TextBox));
+        Self { choices: usize::from(around == Some(&Open::Choice)), ..Self::default() }
+    }
+
+    fn start_run(&mut self) -> Open {
+        self.run = (self.blanks.len(), false);
+        Open::Run
+    }
+
+    fn end_run(&mut self) {
+        if self.run.1 {
+            self.blanks.truncate(self.run.0);
+            self.blanks.push('\n');
+        }
+    }
+
     fn open_choices(&mut self) -> Open {
         self.choices += 1;
         Open::Choices
@@ -75,6 +97,8 @@ enum Open {
     Paragraph,
     Text,
     Code,
+    Run,
+    TextBox,
     Field,
     Control,
     ControlSettings,
@@ -164,8 +188,8 @@ struct Screen {
     reported: usize,
     found: usize,
     placeholder: bool,
-    /// The number of open Word fields in this part.
-    fields: usize,
+    /// The code of each open Word field in this part. A code can go over more than one paragraph.
+    fields: Vec<String>,
 }
 
 impl Screen {
@@ -179,7 +203,7 @@ impl Screen {
             })
             .as_ref()
             .ok_or(Error::Unavailable)?;
-        Ok(Self { patterns, marker, hits: Vec::new(), seen: BTreeSet::new(), reported: 0, found: 0, placeholder: false, fields: 0 })
+        Ok(Self { patterns, marker, hits: Vec::new(), seen: BTreeSet::new(), reported: 0, found: 0, placeholder: false, fields: Vec::new() })
     }
 
     fn hit(&mut self, kind: &'static str, place: &'static str, sentence: &str) -> Result<(), Error> {
@@ -244,16 +268,22 @@ impl Screen {
         if decoded == text { Ok(()) } else { self.text(place, text) }
     }
 
-    /// The start or the end of a Word field.
-    fn field_mark(&mut self, paragraph: Option<&mut Paragraph>, attributes: &[(String, String)]) {
-        match attributes.iter().find(|(name, _)| name == "fldCharType").map(|(_, value)| value.as_str()) {
-            Some("begin") => self.fields += 1,
-            Some("end") => self.fields = self.fields.saturating_sub(1),
-            _ => {}
-        }
+    /// The start, the middle or the end of a Word field.
+    fn field_mark(&mut self, place: &'static str, paragraph: Option<&mut Paragraph>, attributes: &[(String, String)]) -> Result<(), Error> {
         if let Some(paragraph) = paragraph {
             paragraph.codes.push('\n');
+            paragraph.run.1 = true;
         }
+        let code = match attributes.iter().find(|(name, _)| name == "fldCharType").map(|(_, value)| value.as_str()) {
+            Some("begin") => {
+                self.fields.push(String::new());
+                None
+            }
+            Some("separate") => self.fields.last_mut().map(std::mem::take),
+            Some("end") => self.fields.pop(),
+            _ => None,
+        };
+        code.map_or(Ok(()), |code| self.codes(place, &code))
     }
 
     /// Check field codes, one on each line. The copy has no properties of the file, so a field that
@@ -341,6 +371,57 @@ impl Screen {
         Ok(())
     }
 
+    /// A tab, a break or a hyphen in the text.
+    fn space(&mut self, place: &'static str, paragraph: Option<&mut Paragraph>, local: &str) -> Result<(), Error> {
+        let Some(paragraph) = paragraph else { return Ok(()) };
+        if paragraph.choices > 0 {
+            self.hit("alternate_text", place, "")?;
+        }
+        let (text, blank) = if local == "noBreakHyphen" { ('-', '-') } else { (' ', '\n') };
+        paragraph.text.push(text);
+        paragraph.blanks.push(blank);
+        Ok(())
+    }
+
+    /// The end of an element.
+    fn end(
+        &mut self,
+        place: &'static str,
+        main: bool,
+        open: Open,
+        controls: &mut Vec<Control>,
+        paragraphs: &mut Vec<Paragraph>,
+        alternates: &mut Vec<Alternates>,
+    ) -> Result<(), Error> {
+        let bad = || Error::refused("bad_xml");
+        match open {
+            Open::Control => {
+                let control = controls.pop().ok_or_else(bad)?;
+                self.placeholder |= main && control.placeholder();
+            }
+            Open::Field => drop(self.fields.pop()),
+            Open::Run => {
+                if let Some(paragraph) = paragraphs.last_mut() {
+                    paragraph.end_run();
+                }
+            }
+            Open::Paragraph => {
+                let paragraph = paragraphs.pop().ok_or_else(bad)?;
+                self.placeholder |= main && self.has_placeholder(&paragraph.blanks);
+                self.text(place, &paragraph.text)?;
+                self.codes(place, &paragraph.codes)?;
+            }
+            Open::Choices | Open::BlockChoices | Open::Choice => {
+                if open == Open::Choices {
+                    paragraphs.last_mut().ok_or_else(bad)?.choices -= 1;
+                }
+                self.alternates(alternates, Some(open));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Check the text, field codes, labels and descriptions of one XML part.
     fn part(&mut self, place: &'static str, xml: &[u8], main: bool) -> Result<(), Error> {
         let bad = || Error::refused("bad_xml");
@@ -350,7 +431,7 @@ impl Screen {
         let mut controls = Vec::<Control>::new();
         let mut paragraphs = Vec::<Paragraph>::new();
         let mut alternates = Vec::<Alternates>::new();
-        self.fields = 0;
+        self.fields.clear();
         loop {
             match reader.read_event().map_err(|_| bad())? {
                 Event::Start(element) => {
@@ -369,28 +450,23 @@ impl Screen {
                     }
                     let open = match local {
                         "p" if word => {
-                            paragraphs.push(Paragraph::default());
+                            paragraphs.push(Paragraph::new(&stack));
                             Open::Paragraph
                         }
+                        "r" if word => paragraphs.last_mut().map_or(Open::Run, Paragraph::start_run),
+                        "txbxContent" if word => Open::TextBox,
                         "t" | "delText" => Open::Text,
                         "instrText" | "delInstrText" if word => Open::Code,
                         "fldChar" if word => {
-                            self.field_mark(paragraphs.last_mut(), &attributes);
+                            self.field_mark(place, paragraphs.last_mut(), &attributes)?;
                             Open::Other
                         }
                         "fldSimple" if word => {
-                            self.fields += 1;
+                            self.fields.push(String::new());
                             Open::Field
                         }
                         "tab" | "br" | "cr" | "noBreakHyphen" if word => {
-                            if let Some(paragraph) = paragraphs.last_mut() {
-                                if paragraph.choices > 0 {
-                                    self.hit("alternate_text", place, "")?;
-                                }
-                                let (text, blank) = if local == "noBreakHyphen" { ('-', '-') } else { (' ', '\n') };
-                                paragraph.text.push(text);
-                                paragraph.blanks.push(blank);
-                            }
+                            self.space(place, paragraphs.last_mut(), local)?;
                             Open::Other
                         }
                         "AlternateContent" if matches!(ns, ResolveResult::Bound(ns) if ns.into_inner() == COMPATIBILITY) => {
@@ -401,7 +477,7 @@ impl Screen {
                             self.open_choice(&mut alternates, local == "Fallback")
                         }
                         "sdt" if word => {
-                            controls.push(Control { inline: !paragraphs.is_empty(), in_field: self.fields > 0, ..Control::default() });
+                            controls.push(Control { inline: !paragraphs.is_empty(), in_field: !self.fields.is_empty(), ..Control::default() });
                             Open::Control
                         }
                         "sdtPr" if word && stack.last() == Some(&Open::Control) => Open::ControlSettings,
@@ -422,29 +498,18 @@ impl Screen {
                 // A person cannot see these in Word.
                 Event::Comment(text) => self.text(place, text.as_ref())?,
                 Event::PI(text) => self.text(place, text.as_ref())?,
-                Event::End(_) => match stack.pop() {
-                    Some(Open::Control) => {
-                        let control = controls.pop().ok_or_else(bad)?;
-                        self.placeholder |= main && control.placeholder();
+                Event::End(_) => {
+                    if let Some(open) = stack.pop() {
+                        self.end(place, main, open, &mut controls, &mut paragraphs, &mut alternates)?;
                     }
-                    Some(Open::Field) => self.fields = self.fields.saturating_sub(1),
-                    Some(Open::Paragraph) => {
-                        let paragraph = paragraphs.pop().ok_or_else(bad)?;
-                        self.placeholder |= main && self.has_placeholder(&paragraph.blanks);
-                        self.text(place, &paragraph.text)?;
-                        self.codes(place, &paragraph.codes)?;
-                    }
-                    Some(ended @ (Open::Choices | Open::BlockChoices | Open::Choice)) => {
-                        if ended == Open::Choices {
-                            paragraphs.last_mut().ok_or_else(bad)?.choices -= 1;
-                        }
-                        self.alternates(&mut alternates, Some(ended));
-                    }
-                    _ => {}
-                },
+                }
                 Event::Eof => break,
                 _ => {}
             }
+        }
+        // A damaged file can have a field with no end.
+        while let Some(code) = self.fields.pop() {
+            self.codes(place, &code)?;
         }
         Ok(())
     }
@@ -461,9 +526,9 @@ impl Screen {
             }
             (Some(Open::Text), Some(paragraph)) => {
                 paragraph.text.push_str(text);
-                paragraph.blanks.push_str(if self.fields > 0 { "\n" } else { text });
+                paragraph.blanks.push_str(if !self.fields.is_empty() { "\n" } else { text });
             }
-            (Some(Open::Code), Some(paragraph)) => paragraph.codes.push_str(text),
+            (Some(Open::Code), Some(paragraph)) => self.fields.last_mut().unwrap_or(&mut paragraph.codes).push_str(text),
             _ => self.text(place, text)?,
         }
         Ok(())
@@ -497,8 +562,9 @@ fn structural(element: &str, attribute: &str, value: &str) -> bool {
     if matches!(attribute, "style" | "path" | "v" | "points" | "eqn" | "fmla" | "adj" | "coordsize" | "coordorigin" | "gfxdata") {
         return true;
     }
-    let hex = value.trim_start_matches('#').bytes().all(|b| b.is_ascii_hexdigit());
+    let hex = value.bytes().all(|b| b.is_ascii_hexdigit());
     let colour = matches!(attribute, "fill" | "lastClr")
+        || attribute == "color2" && matches!(element, "fill" | "stroke")
         || attribute.to_ascii_lowercase().ends_with("color")
         || attribute == "val" && matches!(element, "color" | "srgbClr");
     let id = attribute.starts_with("rsid")
@@ -506,7 +572,8 @@ fn structural(element: &str, attribute: &str, value: &str) -> bool {
         || attribute == "val" && (element.starts_with("rsid") || matches!(element, "id" | "docId" | "nsid" | "tmpl" | "axId" | "crossAx"));
     let number = value.trim_start_matches('-').trim_end_matches(|c: char| c.is_ascii_lowercase() || c == '%');
     let (whole, part) = number.split_once('.').unwrap_or((number, ""));
-    colour && hex || id && (hex || whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()))
+    colour && value.strip_prefix('#').unwrap_or(value).bytes().all(|b| b.is_ascii_hexdigit())
+        || id && (hex || whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()))
 }
 
 impl Control {
@@ -534,7 +601,7 @@ impl Control {
     }
 
     fn placeholder(&self) -> bool {
-        self.content && !self.in_field && (self.field || (self.inline && self.label && self.prompt && !self.fixed))
+        self.content && self.inline && !self.in_field && (self.field || (self.label && self.prompt && !self.fixed))
     }
 }
 
@@ -851,18 +918,40 @@ mod tests {
 
     #[test]
     fn a_placeholder_counts_only_if_each_program_shows_one() {
-        let choices = |choice: &str, fallback: &str| {
-            let xml = format!(
-                "<mc:AlternateContent xmlns:mc=\"{COMPATIBILITY}\"><mc:Choice Requires=\"w14\">{}</mc:Choice>{fallback}</mc:AlternateContent>",
-                para(choice)
-            );
-            kinds(&hits(&xml, &[])).contains(&("no_placeholder", "body"))
+        let text_box = |text: &str| format!("<w:txbxContent>{}</w:txbxContent>", para(text));
+        let both = |choice: &str, fallback: &str| {
+            format!(
+                "<mc:AlternateContent xmlns:mc=\"{COMPATIBILITY}\"><mc:Choice Requires=\"w14\">{choice}</mc:Choice>{fallback}</mc:AlternateContent>"
+            )
         };
-        let fallback = |text: &str| format!("<mc:Fallback>{}</mc:Fallback>", para(text));
+        let choices = |choice: &str, fallback: &str| {
+            let found_hits = hits(&format!("<w:p><w:r>{}</w:r></w:p>", both(&text_box(choice), fallback)), &[]);
+            assert!(kinds(&found_hits).iter().all(|hit| hit == &("no_placeholder", "body")), "{found_hits:?}");
+            !found_hits.is_empty()
+        };
+        let fallback = |text: &str| format!("<mc:Fallback>{}</mc:Fallback>", text_box(text));
         assert!(!choices("[Name]", &fallback("[Name]")));
         assert!(choices("[Name]", &fallback("Clean.")));
         assert!(choices("Clean.", &fallback("[Name]")));
         assert!(choices("[Name]", ""));
+        // Outside a text box, a paragraph that only some programs show stops the upload.
+        let paragraphs = both(&para("[Name] first"), &format!("<mc:Fallback>{}</mc:Fallback>", para("[Name] other")));
+        for body in [format!("{CLEAN}{paragraphs}"), format!("{CLEAN}<w:p><w:r><w:txbxContent>{paragraphs}</w:txbxContent></w:r></w:p>")] {
+            assert_eq!(kinds(&hits(&body, &[])), [("alternate_text", "body"), ("alternate_text", "body")]);
+        }
+    }
+
+    #[test]
+    fn a_field_code_over_two_paragraphs_is_checked() {
+        let mark = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+        let code = |text: &str| format!("<w:r><w:instrText xml:space=\"preserve\">{text}</w:instrText></w:r>");
+        let split = format!("{}{}</w:p><w:p>{}{}{}", mark("begin"), code(" DOCPRO"), code("PERTY Matter "), mark("separate"), mark("end"));
+        let nested = format!("{}{}{split}{}{}", mark("begin"), code(" IF "), code(" = 1 "), mark("end"));
+        let no_end = format!("{}{}", mark("begin"), code(" TITLE "));
+        for field in [split, nested, no_end] {
+            let found_hits = hits(&format!("{CLEAN}<w:p>{field}</w:p>"), &[]);
+            assert_eq!(kinds(&found_hits), [("file_detail", "body")], "{field}");
+        }
     }
 
     /// The converter refuses a file with no placeholder that it can use. This check must agree with it.
@@ -882,6 +971,8 @@ mod tests {
             (format!("{complex}{text}"), true),
             (format!("{}{}{}{}", mark("begin"), mark("separate"), control(&clean), mark("end")), false),
             (control(&clean), true),
+            (format!("</w:p>{}<w:p>", control(&format!("<w:p>{clean}</w:p>"))), false),
+            (format!("{}<w:r><w:fldChar w:fldCharType=\"end\"/><w:t>[Name]</w:t></w:r>", mark("begin")), false),
             (run("<w:t>[Client</w:t><w:tab/><w:t>Name]</w:t>"), false),
             (run("<w:t>[1]</w:t>"), false),
             (run("<w:t>[1] [Name]</w:t>"), true),
@@ -942,7 +1033,11 @@ mod tests {
         let editor = |value: &str| hits(&format!("{CLEAN}<w:permStart w:id=\"4165550100\" w:ed=\"{value}\"/><w:permEnd w:id=\"4165550100\"/>"), &[]);
         assert_eq!(kinds(&editor("firm")), []);
         assert!(found(&editor("4165550100"), "telephone", "body") && found(&editor("A1B2C3"), "postal_code", "body"));
-        for colour in ["<w:color w:val=\"A1B2C3\"/>", "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"A1B2C3\"/>"] {
+        for colour in [
+            "<w:color w:val=\"A1B2C3\"/>",
+            "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"A1B2C3\"/>",
+            "<v:fill xmlns:v=\"urn:schemas-microsoft-com:vml\" color2=\"#A1B2C3\"/>",
+        ] {
             assert_eq!(kinds(&hits(&format!("{CLEAN}<w:p><w:r><w:rPr>{colour}</w:rPr></w:r></w:p>"), &[])), [], "{colour}");
         }
         assert!(found(&hits(CLEAN, &[(&format!("word/{EMAIL}.xml"), &ty, fonts("Calibri"))]), "email", "name of a part of the file"));
