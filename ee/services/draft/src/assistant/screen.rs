@@ -37,11 +37,16 @@ struct Control {
     label: bool,
     prompt: bool,
     fixed: bool,
+    /// The control is inside a Word field, where the converter puts no field.
+    in_field: bool,
 }
 
 #[derive(Default)]
 struct Paragraph {
     text: String,
+    /// The text that can hold a placeholder for the converter: not inside a Word field, and with a
+    /// new line for each tab and break.
+    blanks: String,
     /// The field codes, apart from the text: "Dear { MERGEFIELD Name }" holds no name.
     codes: String,
     /// The number of open choices between texts for different programs.
@@ -70,6 +75,7 @@ enum Open {
     Paragraph,
     Text,
     Code,
+    Field,
     Control,
     ControlSettings,
     Choices,
@@ -158,6 +164,8 @@ struct Screen {
     reported: usize,
     found: usize,
     placeholder: bool,
+    /// The number of open Word fields in this part.
+    fields: usize,
 }
 
 impl Screen {
@@ -166,12 +174,12 @@ impl Screen {
         let (patterns, marker) = PATTERNS
             .get_or_init(|| {
                 let rules = RULES.iter().map(|(_, rule)| Regex::new(rule)).collect::<Result<Vec<_>, _>>().ok()?;
-                let marker = Regex::new(r"\[[^\[\]\r\n]*\p{L}[^\[\]\r\n]*\]|\$\{[a-zA-Z][a-zA-Z0-9_]*\}").ok()?;
+                let marker = Regex::new(r"\[[^\[\]\r\n\t]{1,150}\]|\$\{[a-zA-Z][a-zA-Z0-9_]{0,99}\}").ok()?;
                 Some((rules, marker))
             })
             .as_ref()
             .ok_or(Error::Unavailable)?;
-        Ok(Self { patterns, marker, hits: Vec::new(), seen: BTreeSet::new(), reported: 0, found: 0, placeholder: false })
+        Ok(Self { patterns, marker, hits: Vec::new(), seen: BTreeSet::new(), reported: 0, found: 0, placeholder: false, fields: 0 })
     }
 
     fn hit(&mut self, kind: &'static str, place: &'static str, sentence: &str) -> Result<(), Error> {
@@ -224,20 +232,52 @@ impl Screen {
         Ok(())
     }
 
+    /// If the text has a placeholder that the converter accepts. "[1]" has no letter and is not one.
+    fn has_placeholder(&self, text: &str) -> bool {
+        self.marker.find_iter(text).any(|found| found.as_str().chars().any(char::is_alphabetic))
+    }
+
     /// Check text that can hold an address of the web, where "%40" can stand for "@".
     fn address(&mut self, place: &'static str, text: &str) -> Result<(), Error> {
-        let before = self.hits.len();
         let decoded = percent_decoded(text);
         self.text(place, &decoded)?;
-        if before == self.hits.len() && decoded != text { self.text(place, text) } else { Ok(()) }
+        if decoded == text { Ok(()) } else { self.text(place, text) }
+    }
+
+    /// The start or the end of a Word field.
+    fn field_mark(&mut self, paragraph: Option<&mut Paragraph>, attributes: &[(String, String)]) {
+        match attributes.iter().find(|(name, _)| name == "fldCharType").map(|(_, value)| value.as_str()) {
+            Some("begin") => self.fields += 1,
+            Some("end") => self.fields = self.fields.saturating_sub(1),
+            _ => {}
+        }
+        if let Some(paragraph) = paragraph {
+            paragraph.codes.push('\n');
+        }
     }
 
     /// Check field codes, one on each line. The copy has no properties of the file, so a field that
     /// shows one would lose its text.
     fn codes(&mut self, place: &'static str, codes: &str) -> Result<(), Error> {
-        const PROPERTIES: [&str; 8] = ["DOCPROPERTY", "INFO", "TITLE", "SUBJECT", "AUTHOR", "KEYWORDS", "COMMENTS", "LASTSAVEDBY"];
+        const PROPERTIES: [&str; 14] = [
+            "DOCPROPERTY",
+            "INFO",
+            "TITLE",
+            "SUBJECT",
+            "AUTHOR",
+            "KEYWORDS",
+            "COMMENTS",
+            "LASTSAVEDBY",
+            "CREATEDATE",
+            "SAVEDATE",
+            "PRINTDATE",
+            "EDITTIME",
+            "REVNUM",
+            "TEMPLATE",
+        ];
         for code in codes.lines() {
-            let name = code.split_whitespace().next().unwrap_or("");
+            // A switch can follow the name with no space.
+            let name = code.trim_start().split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or("");
             if PROPERTIES.iter().any(|property| name.eq_ignore_ascii_case(property)) {
                 self.hit("file_detail", place, code.trim())?;
             }
@@ -252,7 +292,7 @@ impl Screen {
             self.hit("tracked_change", place, "")?;
         }
         if local == "comment" {
-            self.hit("comment", "file", "")?;
+            self.hit("comment", place, "")?;
         }
         Ok(())
     }
@@ -295,7 +335,7 @@ impl Screen {
             } else if matches!(name.as_str(), "Target" | "href" | "src") {
                 self.address(place, value)?;
             } else {
-                self.scan(place, value, !wording(local, name) && structural(name, value))?;
+                self.scan(place, value, structural(local, name, value))?;
             }
         }
         Ok(())
@@ -310,6 +350,7 @@ impl Screen {
         let mut controls = Vec::<Control>::new();
         let mut paragraphs = Vec::<Paragraph>::new();
         let mut alternates = Vec::<Alternates>::new();
+        self.fields = 0;
         loop {
             match reader.read_event().map_err(|_| bad())? {
                 Event::Start(element) => {
@@ -334,17 +375,21 @@ impl Screen {
                         "t" | "delText" => Open::Text,
                         "instrText" | "delInstrText" if word => Open::Code,
                         "fldChar" if word => {
-                            if let Some(paragraph) = paragraphs.last_mut() {
-                                paragraph.codes.push('\n');
-                            }
+                            self.field_mark(paragraphs.last_mut(), &attributes);
                             Open::Other
+                        }
+                        "fldSimple" if word => {
+                            self.fields += 1;
+                            Open::Field
                         }
                         "tab" | "br" | "cr" | "noBreakHyphen" if word => {
                             if let Some(paragraph) = paragraphs.last_mut() {
                                 if paragraph.choices > 0 {
                                     self.hit("alternate_text", place, "")?;
                                 }
-                                paragraph.text.push(if local == "noBreakHyphen" { '-' } else { ' ' });
+                                let (text, blank) = if local == "noBreakHyphen" { ('-', '-') } else { (' ', '\n') };
+                                paragraph.text.push(text);
+                                paragraph.blanks.push(blank);
                             }
                             Open::Other
                         }
@@ -356,7 +401,7 @@ impl Screen {
                             self.open_choice(&mut alternates, local == "Fallback")
                         }
                         "sdt" if word => {
-                            controls.push(Control { inline: !paragraphs.is_empty(), ..Control::default() });
+                            controls.push(Control { inline: !paragraphs.is_empty(), in_field: self.fields > 0, ..Control::default() });
                             Open::Control
                         }
                         "sdtPr" if word && stack.last() == Some(&Open::Control) => Open::ControlSettings,
@@ -382,9 +427,10 @@ impl Screen {
                         let control = controls.pop().ok_or_else(bad)?;
                         self.placeholder |= main && control.placeholder();
                     }
+                    Some(Open::Field) => self.fields = self.fields.saturating_sub(1),
                     Some(Open::Paragraph) => {
                         let paragraph = paragraphs.pop().ok_or_else(bad)?;
-                        self.placeholder |= main && self.marker.is_match(&paragraph.text);
+                        self.placeholder |= main && self.has_placeholder(&paragraph.blanks);
                         self.text(place, &paragraph.text)?;
                         self.codes(place, &paragraph.codes)?;
                     }
@@ -413,7 +459,10 @@ impl Screen {
                     self.hit("alternate_text", place, text.trim())?;
                 }
             }
-            (Some(Open::Text), Some(paragraph)) => paragraph.text.push_str(text),
+            (Some(Open::Text), Some(paragraph)) => {
+                paragraph.text.push_str(text);
+                paragraph.blanks.push_str(if self.fields > 0 { "\n" } else { text });
+            }
             (Some(Open::Code), Some(paragraph)) => paragraph.codes.push_str(text),
             _ => self.text(place, text)?,
         }
@@ -442,52 +491,22 @@ fn general_salutation(found: &str, after: &str) -> bool {
     matches!(word, "Sir" | "Sirs" | "Madam" | "Mesdames" | "Counsel" | "Client") && !name_follows
 }
 
-/// A number, a measure, a colour, an id or a shape, which can look like a telephone number or a
-/// postal code and is not one.
-fn structural(attribute: &str, value: &str) -> bool {
+/// An id, a measure, a colour or a shape can look like a telephone number or a postal code and is
+/// not one. Only the attributes named here can hold one of these. Each other value is text.
+fn structural(element: &str, attribute: &str, value: &str) -> bool {
     if matches!(attribute, "style" | "path" | "v" | "points" | "eqn" | "fmla" | "adj" | "coordsize" | "coordorigin" | "gfxdata") {
         return true;
     }
-    let hex = |text: &str| text.bytes().all(|b| b.is_ascii_hexdigit());
+    let hex = value.trim_start_matches('#').bytes().all(|b| b.is_ascii_hexdigit());
+    let colour = matches!(attribute, "fill" | "lastClr")
+        || attribute.to_ascii_lowercase().ends_with("color")
+        || attribute == "val" && matches!(element, "color" | "srgbClr");
+    let id = attribute.starts_with("rsid")
+        || matches!(attribute, "id" | "paraId" | "textId" | "relativeHeight" | "x" | "y" | "cx" | "cy" | "w" | "h" | "l" | "t" | "r" | "b")
+        || attribute == "val" && (element.starts_with("rsid") || matches!(element, "id" | "docId" | "nsid" | "tmpl" | "axId" | "crossAx"));
     let number = value.trim_start_matches('-').trim_end_matches(|c: char| c.is_ascii_lowercase() || c == '%');
-    let id = value.trim_start_matches('{').trim_end_matches('}');
-    hex(value.trim_start_matches('#'))
-        || number.split_once('.').map_or(number, |(whole, _)| whole).bytes().all(|b| b.is_ascii_digit())
-            && number.split_once('.').is_none_or(|(_, part)| part.bytes().all(|b| b.is_ascii_digit()))
-        || id.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && id.split('-').all(hex)
-}
-
-/// An attribute that always holds words of a person, also when they look like a number.
-fn wording(element: &str, attribute: &str) -> bool {
-    match attribute {
-        // Descriptions of drawings, screen tips, the text of a watermark, and names of things.
-        "descr" | "title" | "alt" | "tooltip" | "string" | "name" | "instr" | "displayText" | "author" | "initials" => true,
-        // Names of fonts and places.
-        "typeface" | "ascii" | "hAnsi" | "eastAsia" | "cs" | "anchor" | "lastValue" => true,
-        "val" => matches!(
-            element,
-            "alias"
-                | "tag"
-                | "docVar"
-                | "name"
-                | "aliases"
-                | "lvlText"
-                | "default"
-                | "helpText"
-                | "statusText"
-                | "listEntry"
-                | "query"
-                | "connectString"
-                | "mailSubject"
-                | "addressFieldName"
-                | "altName"
-                | "attr"
-                | "tblCaption"
-                | "tblDescription"
-        ),
-        "value" => element == "listItem",
-        _ => false,
-    }
+    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    colour && hex || id && (hex || whole.bytes().chain(part.bytes()).all(|b| b.is_ascii_digit()))
 }
 
 impl Control {
@@ -515,7 +534,7 @@ impl Control {
     }
 
     fn placeholder(&self) -> bool {
-        self.content && (self.field || (self.inline && self.label && self.prompt && !self.fixed))
+        self.content && !self.in_field && (self.field || (self.inline && self.label && self.prompt && !self.fixed))
     }
 }
 
@@ -640,7 +659,7 @@ mod tests {
         );
         let ty = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
         let found_hits = hits(CLEAN, &[("word/comments.xml", ty, comments.into_bytes())]);
-        assert!(found(&found_hits, "comment", "file"), "{found_hits:?}");
+        assert!(found(&found_hits, "comment", "comment"), "{found_hits:?}");
     }
 
     #[test]
@@ -818,11 +837,15 @@ mod tests {
             let code = format!("<w:r><w:instrText>{code}</w:instrText></w:r>");
             hits(&format!("{CLEAN}<w:p>{}{code}{}{}</w:p>", mark("begin"), mark("separate"), mark("end")), &[])
         };
-        for found_hits in [simple(" DOCPROPERTY Matter "), long(" Title "), long(" DOCPROPERTY Matter ")] {
-            assert_eq!(kinds(&found_hits), [("file_detail", "body")]);
+        for code in [" DOCPROPERTY Matter ", " Title ", " CREATEDATE ", "SAVEDATE\\@ yyyy", " PRINTDATE ", " EDITTIME ", " REVNUM ", " TEMPLATE "] {
+            for found_hits in [simple(code), long(code)] {
+                assert_eq!(kinds(&found_hits), [("file_detail", "body")], "{code}");
+            }
         }
-        for found_hits in [simple(" MERGEFIELD Title "), long(" MERGEFIELD Title "), long(" PAGE ")] {
-            assert_eq!(kinds(&found_hits), []);
+        for code in [" MERGEFIELD Title ", " PAGE ", " NUMPAGES ", " DATE "] {
+            for found_hits in [simple(code), long(code)] {
+                assert_eq!(kinds(&found_hits), [], "{code}");
+            }
         }
     }
 
@@ -840,6 +863,37 @@ mod tests {
         assert!(choices("[Name]", &fallback("Clean.")));
         assert!(choices("Clean.", &fallback("[Name]")));
         assert!(choices("[Name]", ""));
+    }
+
+    /// The converter refuses a file with no placeholder that it can use. This check must agree with it.
+    #[test]
+    fn a_placeholder_counts_only_where_the_converter_can_use_it() {
+        let run = |inside: &str| format!("<w:r>{inside}</w:r>");
+        let mark = |kind: &str| run(&format!("<w:fldChar w:fldCharType=\"{kind}\"/>"));
+        let text = run("<w:t>[Name]</w:t>");
+        let complex = format!("{}{}{}{text}{}", mark("begin"), run("<w:instrText>REF a</w:instrText>"), mark("separate"), mark("end"));
+        let control = |inside: &str| format!("<w:sdt><w:sdtPr><w:tag w:val=\"field:name\"/></w:sdtPr><w:sdtContent>{inside}</w:sdtContent></w:sdt>");
+        let clean = run("<w:t>Clean.</w:t>");
+        for (paragraph, usable) in [
+            (text.clone(), true),
+            (format!("<w:fldSimple w:instr=\"REF a\">{text}</w:fldSimple>"), false),
+            (format!("<w:fldSimple w:instr=\"REF a\">{clean}</w:fldSimple>{text}"), true),
+            (complex.clone(), false),
+            (format!("{complex}{text}"), true),
+            (format!("{}{}{}{}", mark("begin"), mark("separate"), control(&clean), mark("end")), false),
+            (control(&clean), true),
+            (run("<w:t>[Client</w:t><w:tab/><w:t>Name]</w:t>"), false),
+            (run("<w:t>[1]</w:t>"), false),
+            (run("<w:t>[1] [Name]</w:t>"), true),
+            (run(&format!("<w:t>[{}]</w:t>", "a".repeat(150))), true),
+            (run(&format!("<w:t>[{}]</w:t>", "a".repeat(151))), false),
+        ] {
+            let found_hits = hits(&format!("<w:p>{paragraph}</w:p>"), &[]);
+            assert_eq!(kinds(&found_hits), if usable { vec![] } else { vec![("no_placeholder", "body")] }, "{paragraph}");
+        }
+        // A field can go over more than one paragraph.
+        let over = format!("<w:p>{}{}</w:p><w:p>{text}</w:p><w:p>{}</w:p>", mark("begin"), mark("separate"), mark("end"));
+        assert_eq!(kinds(&hits(&over, &[])), [("no_placeholder", "body")]);
     }
 
     #[test]
@@ -869,6 +923,8 @@ mod tests {
         assert!(found(&link(&format!("document.xml#{EMAIL}"), ""), "email", "link"));
         let field = format!("{CLEAN}<w:p><w:r><w:instrText>HYPERLINK \"mailto:synthetic%40example%2einvalid\"</w:instrText></w:r></w:p>");
         assert!(found(&hits(&field, &[]), "email", "body"));
+        let both = link("https://example.invalid/4165550100%41?contact=synthetic%40example.invalid", " TargetMode=\"External\"");
+        assert!(found(&both, "email", "link") && found(&both, "telephone", "link"), "{both:?}");
     }
 
     #[test]
@@ -882,6 +938,12 @@ mod tests {
         assert_eq!(kinds(&hits(CLEAN, &[("word/fontTable.xml", &ty, fonts("Calibri"))])), []);
         for value in ["A1B2C3", "4165550100", "-4165550100", "416555.0100pt", "{12345678-1234-1234-1234-123456789012}"] {
             assert_eq!(kinds(&hits(&format!("{CLEAN}<w:p w:id=\"{value}\"/>"), &[])), [], "{value}");
+        }
+        let editor = |value: &str| hits(&format!("{CLEAN}<w:permStart w:id=\"4165550100\" w:ed=\"{value}\"/><w:permEnd w:id=\"4165550100\"/>"), &[]);
+        assert_eq!(kinds(&editor("firm")), []);
+        assert!(found(&editor("4165550100"), "telephone", "body") && found(&editor("A1B2C3"), "postal_code", "body"));
+        for colour in ["<w:color w:val=\"A1B2C3\"/>", "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"A1B2C3\"/>"] {
+            assert_eq!(kinds(&hits(&format!("{CLEAN}<w:p><w:r><w:rPr>{colour}</w:rPr></w:r></w:p>"), &[])), [], "{colour}");
         }
         assert!(found(&hits(CLEAN, &[(&format!("word/{EMAIL}.xml"), &ty, fonts("Calibri"))]), "email", "name of a part of the file"));
     }
