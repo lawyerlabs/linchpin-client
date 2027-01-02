@@ -165,7 +165,7 @@ impl Thread {
         format!(
             r#"<p>{current}</p><form method="post" action="{PANEL}">{fields}<input type="hidden" name="source" value=""><input type="hidden" name="question" value="">
         <details class="reveal"><summary>Change task and model</summary><fieldset><legend>Task and model</legend>{options}</fieldset>
-        <p>Switch back to resume this chat. Unsent text will be lost.</p>{change}</details></form>"#
+        <p>Switch back to resume this chat. Text that you typed but did not send will be lost.</p>{change}</details></form>"#
         )
     }
 }
@@ -230,5 +230,17 @@ mod tests {
         thread.update_tasks(Some(options(&["writer"], "c"))).unwrap();
         thread.switch_task(0).unwrap();
         assert!(thread.draft.is_none() && thread.pending.is_none());
+    }
+
+    #[test]
+    fn a_closed_chat_keeps_a_question_with_an_unknown_result_out_of_the_next_chat() {
+        for unknown in [false, true] {
+            let mut thread = general_ended(false);
+            let question = Question { source: "general-sample".into(), question: "Unanswered".into() };
+            thread.pending = unknown.then(|| (question, thread.request.clone()));
+            let mut next = Thread::new(None).unwrap();
+            thread.carry_refused_question(&mut next);
+            assert_eq!(next.draft.is_none(), unknown);
+        }
     }
 }

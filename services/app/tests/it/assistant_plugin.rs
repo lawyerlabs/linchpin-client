@@ -898,6 +898,42 @@ async fn retry_503_keeps_pending_and_retry_succeeds() {
     server.abort();
 }
 
+/// The first try has an unknown result. A refusal of the next one does not make the question unsent.
+#[tokio::test]
+async fn a_refused_retry_keeps_the_unknown_result_of_the_first_try() {
+    let RetryTestEnv { listener, app, origin, calls, _secret, .. } = retry_test_env().await;
+    let log = calls.clone();
+    let backend = Router::new().route("/healthz", get(|| async { StatusCode::NO_CONTENT })).route(
+        "/v1/turn",
+        post(move |Json(turn): Json<Value>| {
+            let mut calls = log.lock().unwrap();
+            calls.push(turn);
+            let status =
+                [StatusCode::SERVICE_UNAVAILABLE, StatusCode::TOO_MANY_REQUESTS, StatusCode::FORBIDDEN, StatusCode::CONFLICT][calls.len() - 1];
+            async move { (status, Json(json!({}))) }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, backend).await.unwrap() });
+    let (_, mut page) = ask(&app, PANEL, "", &origin).await;
+    for expected in ["could not confirm", "still cannot confirm", "still cannot confirm", "can no longer continue"] {
+        let (status, next) = ask(&app, PANEL, &submit(&page, "agreement-v1-p2", "Sent before?", "send"), &origin).await;
+        assert_eq!(status, 200, "{next}");
+        assert!(next.contains(expected) && next.contains("Sent before?") && !next.contains("was not sent"), "{next}");
+        page = next;
+    }
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert!(calls.iter().all(|call| call == &calls[0]), "{calls:?}");
+    }
+    // The new chat does not get the question, because it may have been sent.
+    assert!(page.contains("does not go to the new chat"), "{page}");
+    let (status, fresh) = ask(&app, PANEL, &submit(&page, "", "", "clear"), &origin).await;
+    assert_eq!(status, 200, "{fresh}");
+    assert!(fresh.contains(">Send<") && !fresh.contains("Sent before?"), "{fresh}");
+    server.abort();
+}
+
 #[tokio::test]
 async fn retry_403_clears_pending_and_shows_access_message() {
     let RetryTestEnv { listener, bearer, app, origin, calls, _secret } = retry_test_env().await;
