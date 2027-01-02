@@ -39,8 +39,8 @@ shell for these specific tasks only. Task 4 is the one exception to
    only the existing product WASM boot paths; do not embed or execute scripts
    sourced from a fetched workspace. Sign's service-owned recovery is unchanged.
 4. Load the pinned rich-text editor script from `linchpin-editor`, only in the
-   app that sends email replies, and only on a page that shows the editor. The
-   script is built from exact package versions, has its licences beside it, and
+   app that sends email replies and the app that manages tasks, and only on a
+   page that shows the editor. The script is built from exact package versions, has its licences beside it, and
    is served from the same origin. The server cleans each submission again.
    Without the script, the page shows a plain text box that can still be saved.
 
@@ -55,7 +55,7 @@ change to the product review boundary. These stay in Rust services and modules.
 Do not persist sensitive files, keys, notes, identity, or protected pages in
 browser storage or service-worker caches. Do not promise reload or restart
 recovery for Share. Do not relax script, connection, framing, or navigation
-restrictions to support these enhancements. Except for the app that task 4
+restrictions to support these enhancements. Except for the apps that task 4
 names, do not extend the exception to other apps. Do not extend it to general
 client-side frameworks.
 
