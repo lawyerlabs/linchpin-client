@@ -26,7 +26,7 @@ fn valid_uuid(id: &str) -> bool {
 fn upload_page(staff: &Staff, id: &str, name: &str, said: &str, status: StatusCode) -> Page {
     let main = format!(
         "<h1>New template</h1>{said}<p>Choose a Word file with placeholders in place of client information. The file and your corrections are sent to LawyerLabs for preparation.</p>\
-         <p>The check can miss names, facts in words and anything in a picture. It can also stop a file that is safe. Correct a stopped file in Word and choose it again.</p>\
+         <p>A picture, also a logo in the header, stops the file. The check can miss names and facts in words. It can also stop a file that is safe. Correct a stopped file in Word and choose it again.</p>\
          <form method=\"post\" action=\"{BASE}/upload\" enctype=\"multipart/form-data\">{}\
          <p><label for=\"template-name\">Template name</label><input id=\"template-name\" name=\"name\" maxlength=\"120\" value=\"{}\" required></p>\
          <p><label for=\"template-file\">Word file</label><input id=\"template-file\" type=\"file\" name=\"docx\" accept=\".docx\" required></p>\
@@ -49,7 +49,12 @@ pub(crate) async fn new(State(s): State<AppState>, headers: HeaderMap) -> Page {
 fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
     if let Fail::Refused { status, code, message, hits, .. } = fail {
         let status = StatusCode::from_u16(*status).unwrap_or(StatusCode::BAD_GATEWAY);
-        if code == "upload_screening" {
+        if matches!(code.as_str(), "upload_screening" | "message_screening") {
+            let (heading, words) = if code.as_str() == "upload_screening" {
+                ("The file was not sent", "Correct these and choose the file again. Equal text in the same place is listed one time.")
+            } else {
+                ("Your correction was not sent", "Correct it and send it again.")
+            };
             let rows: String = hits
                 .iter()
                 .map(|hit| {
@@ -60,13 +65,26 @@ fn error(staff: &Staff, fail: &Fail) -> (StatusCode, String) {
                         "telephone" => "Telephone number",
                         "postal_code" => "Postal code",
                         "likely_name" => "Possible name",
+                        "picture" => "Picture",
+                        "tracked_change" => "Tracked change",
+                        "comment" => "Comment",
+                        "file_detail" => "Field or part that uses the properties or data of the file. Change it to ordinary text",
+                        "alternate_text" => "Text that is different in other programs",
                         _ => "Possible client information",
                     };
+                    let place = hit.get("place").and_then(Value::as_str).unwrap_or("");
                     let sentence = hit.get("sentence").and_then(Value::as_str).unwrap_or("");
-                    format!("<li>{}: {}</li>", kind, html_escape(sentence))
+                    let mut row = kind.to_owned();
+                    if !place.is_empty() {
+                        row += &format!(" — {}", html_escape(place));
+                    }
+                    if !sentence.is_empty() {
+                        row += &format!(": {}", html_escape(sentence));
+                    }
+                    format!("<li>{row}</li>")
                 })
                 .collect();
-            return (status, format!("{}<ul>{rows}</ul>", alert("The file was not sent. Correct these in Word and choose the file again.")));
+            return (status, format!("<h2>{heading}</h2>{}<ul>{rows}</ul>", alert(words)));
         }
         if !message.is_empty() {
             return (status, alert(message));

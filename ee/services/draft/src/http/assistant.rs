@@ -159,6 +159,14 @@ fn conversion_view(id: &str, hosted_id: &str, mut value: Value) -> Outcome<Reply
     ok(Value::Object(output))
 }
 
+/// Nothing with a hit leaves the firm.
+fn screened(code: &str, hits: &[screen::Hit]) -> Outcome<()> {
+    if hits.is_empty() {
+        return Ok(());
+    }
+    Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":code,"hits":hits}})))
+}
+
 fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
     let name = body.name.trim();
     if !body.confirmed || name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
@@ -170,14 +178,13 @@ fn upload(service: &Service, token: &Secret, body: Upload) -> Outcome<Reply> {
         return Err(Error::refused("no_trusted_key").into());
     }
     let docx = STANDARD.decode(body.docx).map_err(|_| Fail::Invalid)?;
-    let hits = screen::check(&docx)?;
-    if !hits.is_empty() {
-        return Err(Fail::Assistant(StatusCode::UNPROCESSABLE_ENTITY, json!({"error":{"code":"upload_screening","hits":hits}})));
-    }
+    let (mut hits, copy) = screen::prepare(&docx)?;
+    hits.extend(screen::check_name(name)?);
+    screened("upload_screening", &hits)?;
     let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
     let grant = effect(service, token, &first, &body.caller)?;
-    let result = assistant.call(&hosted_id, Request::Upload { name, docx: &docx });
+    let result = assistant.call(&hosted_id, Request::Upload { name, docx: &copy });
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;
     conversion_view(&body.id, &hosted_id, result?)
 }
@@ -199,6 +206,7 @@ fn message(service: &Service, token: &Secret, body: Message) -> Outcome<Reply> {
     let (id, hosted_id) = scoped_id(&body.id, &person)?;
     let lock = assistant.lock(id)?;
     let _busy = lock.try_lock().map_err(|_| Fail::Store(Error::Conflict))?;
+    screened("message_screening", &screen::check_text(text)?)?;
     let grant = effect(service, token, &first, &body.caller)?;
     let result = assistant.call(&hosted_id, Request::Message(json!({"revision": body.revision, "text": text})));
     disclose(service, token, &grant, &id, &body.caller).map_err(|_| Fail::OutcomeUnknown)?;

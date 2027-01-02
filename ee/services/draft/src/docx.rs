@@ -31,7 +31,7 @@ const WML_STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
 const MATH: [&str; 2] = ["http://schemas.openxmlformats.org/officeDocument/2006/math", "http://purl.oclc.org/ooxml/officeDocument/math"];
 const TYPES_NS: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const MAIN_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+pub(crate) const MAIN_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 const RELS_TYPE: &str = "application/vnd.openxmlformats-package.relationships+xml";
 const HYPERLINK_TYPE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 
@@ -50,108 +50,334 @@ pub fn check_docx(docx: &[u8]) -> Result<(), Error> {
 
 /// The same check. It gives the addresses of the links to other places.
 pub(crate) fn check_links(docx: &[u8]) -> Result<BTreeSet<String>, Error> {
-    checked_document(docx).map(|(links, _)| links)
+    Package::open(docx).map(|package| package.links)
 }
 
-/// The checked main part, located by its declared content type rather than a fixed ZIP path.
-pub(crate) fn checked_document(docx: &[u8]) -> Result<(BTreeSet<String>, Vec<u8>), Error> {
-    if docx.is_empty() || docx.len() > MAX_DOCX_BYTES {
-        return Err(refused("too_large"));
+/// The declared content type and the bytes.
+type Part = (String, Vec<u8>);
+
+/// The parts of a file. `open` gives a checked one. After `read`, call `check`.
+pub(crate) struct Package {
+    pub links: BTreeSet<String>,
+    /// Each part except `[Content_Types].xml`, by name.
+    pub parts: BTreeMap<String, Part>,
+    /// The names of the parts that use a part, by its name in small letters. Only
+    /// `remove_file_details` fills it.
+    pub users: BTreeMap<String, BTreeSet<String>>,
+    /// The details of the file, by name in small letters, that stay because the document uses them.
+    pub kept_details: BTreeSet<String>,
+    budget: Budget,
+}
+
+impl Package {
+    pub(crate) fn open(docx: &[u8]) -> Result<Self, Error> {
+        let mut package = Self::read(docx)?;
+        package.check()?;
+        Ok(package)
     }
-    let mut archive = ZipArchive::new(Cursor::new(docx)).map_err(|_| refused("not_zip"))?;
-    if archive.is_empty() || archive.len() > MAX_ENTRIES {
-        return Err(refused("too_many_entries"));
-    }
-    // The archive keeps only the last of two equal names, so the loop below cannot see the first.
-    if archive.has_duplicate_names() {
-        return Err(refused("duplicate_name"));
-    }
-    let mut entries = BTreeMap::new();
-    let mut names = BTreeSet::new();
-    let mut expanded = 0usize;
-    for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|_| refused("not_zip"))?;
-        if entry.encrypted() {
-            return Err(refused("encrypted"));
+
+    /// Unpack a file within the limits and find the type of each part. The parts are not checked.
+    pub(crate) fn read(docx: &[u8]) -> Result<Self, Error> {
+        if docx.is_empty() || docx.len() > MAX_DOCX_BYTES {
+            return Err(refused("too_large"));
         }
-        let name = entry.name().map_err(|_| refused("bad_name"))?.into_owned();
-        check_name(&name)?;
-        if !names.insert(name.to_lowercase()) {
+        let mut archive = ZipArchive::new(Cursor::new(docx)).map_err(|_| refused("not_zip"))?;
+        if archive.is_empty() || archive.len() > MAX_ENTRIES {
+            return Err(refused("too_many_entries"));
+        }
+        // The archive keeps only the last of two equal names, so the loop below cannot see the first.
+        if archive.has_duplicate_names() {
             return Err(refused("duplicate_name"));
         }
-        let cap = MAX_ENTRY_BYTES.min(MAX_EXPANDED_BYTES - expanded);
-        let mut bytes = Vec::new();
-        entry.take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|_| refused("bad_entry"))?;
-        if bytes.len() > cap {
-            return Err(refused("expanded_too_large"));
+        let mut entries = BTreeMap::new();
+        let mut names = BTreeSet::new();
+        let mut expanded = 0usize;
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i).map_err(|_| refused("not_zip"))?;
+            if entry.encrypted() {
+                return Err(refused("encrypted"));
+            }
+            let name = entry.name().map_err(|_| refused("bad_name"))?.into_owned();
+            check_name(&name)?;
+            if !names.insert(name.to_lowercase()) {
+                return Err(refused("duplicate_name"));
+            }
+            let cap = MAX_ENTRY_BYTES.min(MAX_EXPANDED_BYTES - expanded);
+            let mut bytes = Vec::new();
+            entry.take(cap as u64 + 1).read_to_end(&mut bytes).map_err(|_| refused("bad_entry"))?;
+            if bytes.len() > cap {
+                return Err(refused("expanded_too_large"));
+            }
+            expanded += bytes.len();
+            entries.insert(name, bytes);
         }
-        expanded += bytes.len();
-        entries.insert(name, bytes);
+        let mut budget = Budget::default();
+        let mut defaults = Types::new();
+        let mut overrides = Types::new();
+        let types = entries.remove("[Content_Types].xml").ok_or_else(|| refused("no_content_types"))?;
+        parse_xml(&types, &mut budget, |depth, ns, name, attrs| {
+            if depth == 1 {
+                return expect_root(ns, name, TYPES_NS, "Types");
+            }
+            if depth != 2 || ns != TYPES_NS {
+                return Err(refused("bad_content_types"));
+            }
+            let ty = required(attrs, "ContentType")?;
+            // LibreOffice declares a default type for fonts also when the file has none. So a
+            // default type matters only for a part that uses it.
+            if name == "Override" && !known_type(ty) {
+                return Err(refused("unknown_type"));
+            }
+            let replaced = match name {
+                "Default" => defaults.insert(required(attrs, "Extension")?.to_ascii_lowercase(), ty.to_owned()),
+                "Override" => overrides.insert(required(attrs, "PartName")?.to_owned(), ty.to_owned()),
+                _ => return Err(refused("bad_content_types")),
+            };
+            if replaced.is_some() {
+                return Err(refused("bad_content_types"));
+            }
+            Ok(())
+        })?;
+        let mut parts = BTreeMap::new();
+        for (name, bytes) in entries {
+            let ty = overrides.get(&format!("/{name}")).or_else(|| defaults.get(&extension(&name))).ok_or_else(|| refused("part_without_type"))?;
+            parts.insert(name, (ty.clone(), bytes));
+        }
+        Ok(Self { links: BTreeSet::new(), parts, users: BTreeMap::new(), kept_details: BTreeSet::new(), budget })
     }
-    let mut budget = Budget::default();
-    let mut defaults = Types::new();
-    let mut overrides = Types::new();
-    let types = entries.get("[Content_Types].xml").ok_or_else(|| refused("no_content_types"))?;
-    parse_xml(types, &mut budget, |depth, ns, name, attrs| {
-        if depth == 1 {
-            return expect_root(ns, name, TYPES_NS, "Types");
+
+    /// Check each part.
+    pub(crate) fn check(&mut self) -> Result<(), Error> {
+        let Self { links, parts, budget, .. } = self;
+        let mut main = false;
+        for (name, (ty, bytes)) in parts {
+            let ext = extension(name);
+            if !known_type(ty) {
+                return Err(refused("unknown_type"));
+            }
+            if ty == MAIN_TYPE && std::mem::replace(&mut main, true) {
+                return Err(refused("two_main_parts"));
+            }
+            // A picture is not parsed below, so XML must not pass as one.
+            if ty.starts_with("image/") && !RASTER_STARTS.iter().any(|start| bytes.starts_with(start)) {
+                return Err(refused("not_a_picture"));
+            }
+            let rels = is_rels(name, ty);
+            if ext == "xml" || rels || ty.ends_with("+xml") || ty == "application/xml" {
+                parse_xml(bytes, budget, |depth, ns, local, attrs| {
+                    if depth == 1 && ty == MAIN_TYPE {
+                        expect_root(ns, local, WML, "document")?;
+                    }
+                    if rels && is_relationship(depth, ns, local)? {
+                        links.extend(check_relationship(attrs)?);
+                    }
+                    Ok(())
+                })?;
+            }
         }
-        if depth != 2 || ns != TYPES_NS {
-            return Err(refused("bad_content_types"));
+        if main { Ok(()) } else { Err(refused("no_main_part")) }
+    }
+
+    /// Remove the parts that hold names and data about the file and not its wording: document
+    /// properties, the preview picture, people, labels and custom XML data. Their type or the
+    /// relationship to them tells what they are, not their name. A part that the document uses in
+    /// another way stays, so that the file still opens.
+    pub(crate) fn remove_file_details(&mut self) -> Result<(), Error> {
+        let mut details = BTreeSet::new();
+        let mut budget = Budget::default();
+        for (name, (ty, bytes)) in &self.parts {
+            if is_rels(name, ty) {
+                let owner = rels_owner(name);
+                relationships(bytes, &mut budget, |attrs| {
+                    if let Some(target) = internal_target(&owner, attrs)? {
+                        if detail_relationship(required(attrs, "Type")?) {
+                            details.insert(target);
+                        } else {
+                            self.users.entry(target).or_default().insert(owner.to_lowercase());
+                        }
+                    }
+                    Ok(())
+                })?;
+            }
         }
-        let ty = required(attrs, "ContentType")?;
-        if !known_type(ty) {
-            return Err(refused("unknown_type"));
+        let mut removed: BTreeSet<String> = self
+            .parts
+            .iter()
+            .map(|(name, (ty, _))| (name.to_lowercase(), ty))
+            .filter(|(name, ty)| {
+                let named = || details.contains(name) || name.starts_with("docprops/") || name.starts_with("customxml/");
+                detail_type(ty) || (*ty == "application/xml" || ty.starts_with("image/")) && named()
+            })
+            .map(|(name, _)| name)
+            .collect();
+        // A detail stays if a part that stays uses it. That can keep the next one, so repeat.
+        loop {
+            let used = |name: &String| self.users.get(name).is_some_and(|users| users.iter().any(|user| !removed.contains(user)));
+            let kept: BTreeSet<String> = removed.iter().filter(|name| used(name)).cloned().collect();
+            if kept.is_empty() {
+                break;
+            }
+            removed.retain(|name| !kept.contains(name));
+            self.kept_details.extend(kept);
         }
-        let replaced = match name {
-            "Default" => defaults.insert(required(attrs, "Extension")?.to_ascii_lowercase(), ty.to_owned()),
-            "Override" => overrides.insert(required(attrs, "PartName")?.to_owned(), ty.to_owned()),
-            _ => return Err(refused("bad_content_types")),
-        };
-        if replaced.is_some() {
-            return Err(refused("bad_content_types"));
+        self.parts.retain(|name, (ty, _)| {
+            let owner = if is_rels(name, ty) { rels_owner(name) } else { name.clone() };
+            !removed.contains(&owner.to_lowercase())
+        });
+        let mut budget = Budget::default();
+        for (name, (ty, bytes)) in &mut self.parts {
+            if is_rels(name, ty) {
+                *bytes = without(&rels_owner(name), bytes, &mut budget, &removed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Write the remaining parts to a new file. The same parts always give the same bytes, so a
+    /// retry sends the same file.
+    pub(crate) fn write(&self) -> Result<Vec<u8>, Error> {
+        use quick_xml::escape::escape;
+        use std::io::Write;
+
+        let fail = || refused("bad_entry");
+        let mut types = format!("<Types xmlns=\"{TYPES_NS}\"><Default Extension=\"rels\" ContentType=\"{RELS_TYPE}\"/>");
+        let mut files = Vec::new();
+        for (name, (ty, bytes)) in &self.parts {
+            types += &format!("<Override PartName=\"/{}\" ContentType=\"{}\"/>", escape(name), escape(ty));
+            files.push((name.as_str(), bytes.as_slice()));
+        }
+        types += "</Types>";
+        files.insert(0, ("[Content_Types].xml", types.as_bytes()));
+
+        let options = zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+        let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            output.start_file(name, options).map_err(|_| fail())?;
+            output.write_all(bytes).map_err(|_| fail())?;
+        }
+        let docx = output.finish().map_err(|_| fail())?.into_inner();
+        check_docx(&docx)?;
+        Ok(docx)
+    }
+}
+
+/// Read each relationship of a relationship part.
+fn relationships(bytes: &[u8], budget: &mut Budget, mut each: impl FnMut(&Types) -> Result<(), Error>) -> Result<(), Error> {
+    parse_xml(bytes, budget, |depth, ns, local, attrs| if is_relationship(depth, ns, local)? { each(attrs) } else { Ok(()) })
+}
+
+/// A relationship part without the relationships to the removed parts.
+fn without(owner: &str, bytes: &[u8], budget: &mut Budget, removed: &BTreeSet<String>) -> Result<Vec<u8>, Error> {
+    use quick_xml::escape::escape;
+    let mut out = format!("<Relationships xmlns=\"{RELS_NS}\">");
+    relationships(bytes, budget, |attrs| {
+        if internal_target(owner, attrs)?.is_none_or(|target| !removed.contains(&target)) {
+            out += "<Relationship";
+            for key in ["Id", "Type", "Target", "TargetMode"] {
+                if let Some(value) = attrs.get(key) {
+                    out += &format!(" {key}=\"{}\"", escape(value));
+                }
+            }
+            out += "/>";
         }
         Ok(())
     })?;
-    let mut main = None;
-    let mut links = BTreeSet::new();
-    for (name, bytes) in &entries {
-        if name == "[Content_Types].xml" {
-            continue;
-        }
-        let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-        let ty = overrides.get(&format!("/{name}")).or_else(|| defaults.get(&ext)).ok_or_else(|| refused("part_without_type"))?;
-        if !known_type(ty) {
-            return Err(refused("unknown_type"));
-        }
-        if ty == MAIN_TYPE && main.replace(name.clone()).is_some() {
-            return Err(refused("two_main_parts"));
-        }
-        // A picture is not parsed below, so XML must not pass as one.
-        if ty.starts_with("image/") && !RASTER_STARTS.iter().any(|start| bytes.starts_with(start)) {
-            return Err(refused("not_a_picture"));
-        }
-        let rels = ext == "rels" || ty == RELS_TYPE;
-        if ext == "xml" || rels || ty.ends_with("+xml") || ty == "application/xml" {
-            parse_xml(bytes, &mut budget, |depth, ns, local, attrs| {
-                if depth == 1 && ty == MAIN_TYPE {
-                    expect_root(ns, local, WML, "document")?;
-                }
-                if rels {
-                    if depth == 1 {
-                        return expect_root(ns, local, RELS_NS, "Relationships");
-                    }
-                    if depth != 2 || ns != RELS_NS || local != "Relationship" {
-                        return Err(refused("bad_relationship"));
-                    }
-                    links.extend(check_relationship(attrs)?);
-                }
-                Ok(())
-            })?;
+    Ok((out + "</Relationships>").into_bytes())
+}
+
+/// False for the root. Anything else in a relationship part is refused.
+fn is_relationship(depth: usize, ns: &str, local: &str) -> Result<bool, Error> {
+    match depth {
+        1 => expect_root(ns, local, RELS_NS, "Relationships").map(|()| false),
+        2 if ns == RELS_NS && local == "Relationship" => Ok(true),
+        _ => Err(refused("bad_relationship")),
+    }
+}
+
+/// The part that a relationship part belongs to: "word/_rels/document.xml.rels" belongs to
+/// "word/document.xml", and "_rels/.rels" to the whole file, which has the name "".
+fn rels_owner(name: &str) -> String {
+    let (folder, file) = name.rsplit_once("_rels/").unwrap_or(("", name));
+    format!("{folder}{}", file.get(..file.len().saturating_sub(5)).unwrap_or(""))
+}
+
+/// The name, in small letters, of the part that a relationship names in this file.
+fn internal_target(owner: &str, attrs: &Types) -> Result<Option<String>, Error> {
+    if attrs.get("TargetMode").is_some_and(|mode| mode == "External") {
+        return Ok(None);
+    }
+    let folder = owner.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let target = percent_decoded(required(attrs, "Target")?.split('#').next().unwrap_or(""));
+    let full = target.strip_prefix('/').map_or_else(|| format!("{folder}/{target}"), str::to_owned);
+    let mut steps = Vec::new();
+    for step in full.split('/') {
+        match step {
+            "" | "." => {}
+            ".." => drop(steps.pop()),
+            step => steps.push(step),
         }
     }
-    let document = main.and_then(|name| entries.remove(&name)).ok_or_else(|| refused("no_main_part"))?;
-    Ok((links, document))
+    Ok(Some(steps.join("/").to_lowercase()))
+}
+
+/// The text of an address with each "%40" as its character.
+pub(crate) fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let digit = |at: usize| bytes.get(at).and_then(|b| char::from(*b).to_digit(16)).and_then(|d| u8::try_from(d).ok());
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(byte) = bytes.get(at) {
+        match (byte, digit(at + 1), digit(at + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push(high * 16 + low);
+                at += 3;
+            }
+            _ => {
+                out.push(*byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or("").to_ascii_lowercase()
+}
+
+fn is_rels(name: &str, ty: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".rels") || ty == RELS_TYPE
+}
+
+fn detail_type(ty: &str) -> bool {
+    matches!(
+        ty,
+        "application/vnd.openxmlformats-package.core-properties+xml"
+            | "application/vnd.openxmlformats-officedocument.extended-properties+xml"
+            | "application/vnd.openxmlformats-officedocument.custom-properties+xml"
+            | "application/vnd.openxmlformats-officedocument.customXml+xml"
+            | "application/vnd.openxmlformats-officedocument.customXmlProperties+xml"
+            | "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml"
+            | "application/vnd.ms-office.classificationlabels+xml"
+    )
+}
+
+/// The last word of the type is the same in each edition of the file format, but for the
+/// properties, which have two forms.
+fn detail_relationship(ty: &str) -> bool {
+    matches!(
+        ty.rsplit('/').next().unwrap_or(""),
+        "core-properties"
+            | "extended-properties"
+            | "extendedProperties"
+            | "custom-properties"
+            | "customProperties"
+            | "customXml"
+            | "customXmlProps"
+            | "thumbnail"
+            | "people"
+            | "classificationlabels"
+    )
 }
 
 fn check_name(name: &str) -> Result<(), Error> {
