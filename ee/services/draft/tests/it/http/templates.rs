@@ -599,7 +599,7 @@ fn assistant_message_screens_forbidden_text() {
     site.good(PERSON, "templates/conversions/upload", upload_body("[Test Field]", true));
     let msg = json!({"caller":PERSON,"id":CONVERSION,"revision":1,"text":"Dear John. My email is test@example.test and I charge $120/hr."});
     let refusal = site.post(PERSON, "templates/conversions/message", msg);
-    refusal.is(422, "upload_screening");
+    refusal.is(422, "message_screening");
     let body = refusal.json();
     let hits = body["error"]["hits"].as_array().unwrap();
     let kinds: std::collections::BTreeSet<_> = hits.iter().map(|h| h["kind"].as_str().unwrap()).collect();
